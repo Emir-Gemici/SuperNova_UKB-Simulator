@@ -327,7 +327,7 @@ def check_plain_flight_controller_protection() -> dict[str, Any]:
                 errors.append(f"Unexpected tracked firmware file count: {tracked_count}")
 
         st_res = subprocess.run(
-            ["git", "-C", str(PFC_DIR), "status", "--porcelain"],
+            ["git", "-C", str(PFC_DIR), "status", "--porcelain", "--", "."],
             capture_output=True,
             text=True,
             timeout=10,
