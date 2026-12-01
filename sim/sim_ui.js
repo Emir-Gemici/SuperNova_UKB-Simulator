@@ -63,8 +63,9 @@ root.innerHTML = `
     </dl>
     <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas></div>
     <div class="sim-row" aria-label="Kamera">${Object.entries(cameras).map(([id,label],i) => `<button data-camera="${id}">${i+1} · ${label}</button>`).join('')}</div>
-    <p class="sim-note">Etkin GPU · <output id="simGpu">Bekleniyor</output></p>
-    <button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
+    <div class="sim-row" aria-label="Ses ve grafik"><button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
+      <label class="sim-check">Ses <input id="simVolume" type="range" min="0" max="100" value="85" style="width:110px"></label>
+      <span class="sim-note">Etkin GPU · <output id="simGpu">Bekleniyor</output></span></div>
     <dl class="sim-metrics" aria-label="Uçuş telemetrisi">${metricCells(secondaryGauges)}</dl>
     <p class="sim-coach" id="simCoach"></p>
     <p id="simResult" class="sim-status"></p>
@@ -106,16 +107,37 @@ const show = (id, value) => {
 };
 const sim = new VTailFlightSim();
 const audio = new FlightAudio();
-elements.simSound.onclick = async () => {
+let userMuted = false;
+function syncSoundButton() {
+  elements.simSound.setAttribute('aria-pressed', String(audio.enabled));
+  show('simSound', audio.enabled ? 'Sesi kapat' : 'Sesi aç');
+}
+async function enableSound({ playConfirm = false } = {}) {
   try {
-    await audio.setEnabled(!audio.enabled);
-    elements.simSound.setAttribute('aria-pressed', String(audio.enabled));
-    show('simSound', audio.enabled ? 'Sesi kapat' : 'Sesi aç');
+    audio.setVolume(+elements.simVolume.value / 100);
+    await audio.setEnabled(true, { playConfirm });
+    syncSoundButton();
   } catch {
     await audio.setEnabled(false).catch(() => {});
     elements.simSound.setAttribute('aria-pressed', 'false');
     show('simSound', 'Ses açılamadı · yeniden dene');
   }
+}
+elements.simSound.onclick = async () => {
+  elements.simSound.blur();
+  if (audio.enabled) {
+    userMuted = true;
+    await audio.setEnabled(false).catch(() => {});
+    syncSoundButton();
+  } else {
+    userMuted = false;
+    await enableSound({ playConfirm: true });
+  }
+};
+elements.simVolume.oninput = () => {
+  const v = +elements.simVolume.value / 100;
+  audio.setVolume(v);
+  if (!userMuted && !audio.enabled && v > 0) enableSound();
 };
 let renderer, lesson, packet = null, lastPacketAt = -Infinity;
 let active = false, frame = 0, previousTime = null, lastDisplay = -Infinity;
@@ -299,6 +321,9 @@ function windChanged() { sim.setWind({preset:elements.simWind.value, gustEnabled
 elements.simWind.onchange = windChanged;
 elements.simGust.onchange = windChanged;
 const stage = root.querySelector('.sim-stage');
+root.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#simSound') && active && !userMuted && !audio.enabled) enableSound();
+});
 for (const control of [elements.simLesson, elements.simStart, elements.simSource, elements.simMode, elements.simWind]) {
   control.addEventListener('change', () => stage.focus({preventScroll:true}));
 }
@@ -307,7 +332,11 @@ window.addEventListener('keydown', e => {
   if (!active || document.hidden || e.metaKey || e.altKey || e.target.closest?.('input[type=text], input[type=number], textarea, select, [contenteditable=true]')) return;
   const mode = {Digit1:'los', Digit2:'chase', Digit3:'fpv'}[e.code];
   if (mode) { e.preventDefault(); setCamera(mode); }
-  else if (virtual() && flightKeys.has(e.code)) { e.preventDefault(); held.add(e.code); }
+  else if (virtual() && flightKeys.has(e.code)) {
+    e.preventDefault();
+    held.add(e.code);
+    if (!userMuted && !audio.enabled) enableSound();
+  }
 });
 window.addEventListener('keyup', e => held.delete(e.code));
 window.addEventListener('blur', () => held.clear());
