@@ -12,6 +12,7 @@
   - `sim_airfield.js` — Pist çevresindeki binalar ve 3D süpürülmüş çarpışma geometrisi.
   - `sim_renderer.js` — Saf WebGL2 3D sahne, animasyonlu çift motorlu V-Tail model, zemin gölgesi, rüzgar tulumu, LOS / Chase / FPV kameraları ve Canvas2D HUD.
   - `sim_scenarios.js` — Türkçe pilot eğitim dersleri, canlı koçluk uyarıları ve puanlama.
+  - `sim_audio.js` — **Sesi aç** düğmesiyle çalışan çevrimdışı motor, hava akışı ve çarpma sesleri.
   - `sim_ui.js` & `sim_styles.css` — Gerçek kumanda (`T8FB / COM7`), klavye, sanal çubuk ve gamepad girişleri, profil kaydet/yükle yönetimi ve `#secSim` kapsamlı koyu tema arayüzü.
   - `*.test.mjs` — Node.js birim ve uçuş regresyon testleri.
 - `tests/` — 4 katmanlı E2E test paketi (`run_e2e.py`, `test_server_api.py`, `test_physics_e2e.mjs`, `test_scenarios_e2e.mjs`, `test_browser_e2e.py`, `test_rc_freshness.py`).

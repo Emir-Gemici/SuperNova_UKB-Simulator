@@ -1,5 +1,19 @@
 # SuperNova — 3D V-Tail Uçuş Simülatörü Devir Raporu
 
+## Çevrimdışı uçuş sesi ve kalan üç fizik bulgusu · 1 Aralık 2026
+
+Simülasyon sekmesindeki **Sesi aç** düğmesi yerel Web Audio sentezini başlatır. İki pervanenin sesi hesaplanan devri, hava akışı sesi hava hızını izler. Bina veya zemin kırımında tek bir çarpma sesi üretilir. Sekme gizlendiğinde veya ses kapatıldığında ses durur. Sıfırlama önceki çarpma sesini keser. [Ses motoru](sim/sim_audio.js) · [Ses testi](sim/sim_audio.test.mjs)
+
+Önceki incelemede açık kalan **20, 21 ve 24** için model ve regresyonlar tamamlandı.
+
+- **20 · V-kuyruk.** Her iki kuyruk yüzeyinin sapması gövdeye doğrudan kuvvet uygular. Yunuslama ve sapma momentleri aynı kuvvetten, 0,50 m moment koluyla üretilir. Kuvvet sınırı, sabit yüzey ile hareketli kuyrukçuk alanını ve yerel hava akışını kullanır. Karşıt kumanda darbelerinde ilk alt adımda doğrusal ve açısal tepkinin yön değiştirdiği doğrulandı.
+- **21 · Motor ve pervane.** Devir zaman içinde değişir, itki devir oranının karesiyle ölçeklenir. Nominal hızlanma zaman sabiti 12 ms, yavaşlama zaman sabiti 120 ms seçildi. Bunlar simülatör varsayımlarıdır. Gerçek motor ve pervane üzerinde ölçüm gerekir. Emniyet kesmesinde motor itkisi sıfırlanır. Görsel ve ses kalan pervane devrini izler.
+- **24 · Anlık yük.** Havada kütle veya kanat alanı değiştirildiğinde kuvvet örneği simülasyon saatini ilerletmeden yeniden hesaplanır. 6 kg'dan 12 kg'a geçişte yük aynı anda yarıya indi. Aynı durumda kanat alanını iki katına çıkarmak önceki yük değerini geri verdi. [Uçuş regresyonları](sim/sim_flight_regressions.test.mjs)
+
+**Doğrulama.** Altı dosyalık Node koşusu 136/136 geçti. Python derlemesi çıkış 0, seri veri güncelliği testi 1/1 geçti. Canlı sunucu ana sayfa, 28 alanlı telemetri ve yedi JS/CSS dosyası için HTTP 200 döndürdü. Tam E2E koşusu 91 geçti, 1 başarısız, 54 çalışmadı, 0 CDN ihlali verdi. Altıncı ders sözleşmesine ait önceki `T1-F10-04` sonucu ve Playwright sürücüsünde Windows erişim engeli sürüyor. Ses durum geçişleri otomatik testle doğrulandı. Fiziksel hoparlör, tarayıcının etkin RTX adaptörü ve gerçek uçak verilerine karşı kalibrasyon ölçülmedi. [Tam yerel rapor](tests/full_report.json)
+
+**Antigravity için devir istemi.** Çalışmaları `O:\SuperNova` içinde sürdür. Yeni değişiklikleri doğruladıktan sonra `Emir-Gemici/SuperNova_UKB-Simulator` deposuna da kaydet ve uzak commit kimliğini doğrula. Etkileşimli Windows oturumunda **Sesi aç** ile motor, hava akışı ve kırım sesini dinle. RTX seçimini “Etkin GPU” satırından kaydet. Kalibrasyonda ölçülmüş motor geçiş süresi ve uçuş telemetrisini kullan.
+
 ## Bina çarpışmaları, uçuş fiziği ve GPU doğrulaması · 1 Aralık 2026
 
 **Pilotun gördüğü sonuç.** İki bina artık çizim ve fizik için aynı cephe, cam, taban ve çatı parçalarını kullanıyor. Motor, her fizik alt adımında uçağın gövdesi, kanadı, kuyruğu, iniş takımı ve motor gruplarının yaklaşık temas hacimlerini hareket boyunca tarıyor. Bina temasında uçuş saati ve hareket ilk temas anında duruyor, itki kesiliyor, uçak görüntüsünün yerini kısa bir patlama ve duman efekti alıyor. Ders hangi binaya çarpıldığını ve 0/100 puanı gösteriyor. Uçuş devam ederken önceden alınmış bir ders puanı varsa bina çarpışması sonucu onun yerini alıyor. Yeniden başlatınca kırım kaydı temizleniyor. [Harita ve çarpışma geometrisi](sim/sim_airfield.js) · [Uçuş regresyonları](sim/sim_flight_regressions.test.mjs)

@@ -1,5 +1,6 @@
 import { DEFAULT_AIRCRAFT_PARAMS, computePerformanceMetrics, VTailFlightSim, WIND_PRESETS } from './sim_physics.js';
 import { VTailRenderer } from './sim_renderer.js';
+import { FlightAudio } from './sim_audio.js';
 import { SCENARIOS, FlightLesson } from './sim_scenarios.js';
 
 const root = document.getElementById('secSim');
@@ -63,6 +64,7 @@ root.innerHTML = `
     <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas></div>
     <div class="sim-row" aria-label="Kamera">${Object.entries(cameras).map(([id,label],i) => `<button data-camera="${id}">${i+1} · ${label}</button>`).join('')}</div>
     <p class="sim-note">Etkin GPU · <output id="simGpu">Bekleniyor</output></p>
+    <button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
     <dl class="sim-metrics" aria-label="Uçuş telemetrisi">${metricCells(secondaryGauges)}</dl>
     <p class="sim-coach" id="simCoach"></p>
     <p id="simResult" class="sim-status"></p>
@@ -103,6 +105,18 @@ const show = (id, value) => {
   if (el.textContent !== value) el.textContent = value;
 };
 const sim = new VTailFlightSim();
+const audio = new FlightAudio();
+elements.simSound.onclick = async () => {
+  try {
+    await audio.setEnabled(!audio.enabled);
+    elements.simSound.setAttribute('aria-pressed', String(audio.enabled));
+    show('simSound', audio.enabled ? 'Sesi kapat' : 'Sesi aç');
+  } catch {
+    await audio.setEnabled(false).catch(() => {});
+    elements.simSound.setAttribute('aria-pressed', 'false');
+    show('simSound', 'Ses açılamadı · yeniden dene');
+  }
+};
 let renderer, lesson, packet = null, lastPacketAt = -Infinity;
 let active = false, frame = 0, previousTime = null, lastDisplay = -Infinity;
 let camera = 'chase', armed = false, padPresent = false;
@@ -252,6 +266,7 @@ function clearVirtual() {
   for (const k of ['Gaz','Roll','Pitch','Yaw']) elements['sim'+k].value = 0;
 }
 function resetFlight() {
+  audio.reset();
   const spec = SCENARIOS.find(s => s.id === elements.simLesson.value);
   clearVirtual();
   elements.startLabel.hidden = spec.id !== 'free';
@@ -360,10 +375,12 @@ function tick(now) {
   }
   renderer.setScenarioObjects(lesson.objects());
   renderer.render(s,dt,{scenarioId:lesson.lesson.id, showStallOverlay:true});
+  audio.update(s);
   if (now-lastDisplay >= 80) { drawReadouts(s,input); lastDisplay=now; }
   frame=requestAnimationFrame(tick);
 }
 function syncLoop() {
+  audio.setActive(active && !document.hidden).catch(() => {});
   cancelAnimationFrame(frame);
   previousTime=null; held.clear();
   if (!active || document.hidden) return;

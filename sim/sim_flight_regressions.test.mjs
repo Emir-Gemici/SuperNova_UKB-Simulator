@@ -25,6 +25,51 @@ function airfieldPass(overrides, hz = 60, profile = null) {
   return { sim, lesson, state: sim.getState() };
 }
 
+test('Opposite V-tail commands produce opposite immediate linear and angular responses', () => {
+  function pulse(pitch, yaw) {
+    const sim = airborne();
+    sim.setInput({pitch, yaw, throttle: 0});
+    sim.step(0.0001);
+    return sim.getState();
+  }
+  const up = pulse(-0.25, 0), down = pulse(0.25, 0);
+  assert.ok(up.velocity.verticalSpeedMs < down.velocity.verticalSpeedMs);
+  assert.ok(up.pose.pitchDeg > down.pose.pitchDeg);
+  const left = pulse(0, -0.25), right = pulse(0, 0.25);
+  assert.ok(left.pose.east > right.pose.east);
+  assert.ok(left.pose.forward[0] < right.pose.forward[0]);
+});
+
+test('Rotor speed and thrust rise over time and wind down after closing the throttle', () => {
+  const sim = airborne({up: 20, airspeedMs: 0});
+  sim.setInput({throttle: 1});
+  sim.step(0.0001);
+  const first = sim.getState().surfaces;
+  assert.ok(first.propRpm > 0 && first.propRpm < 500);
+  assert.ok(first.motor1ThrustN < 0.1);
+  sim.step(0.05);
+  const full = sim.getState().surfaces;
+  assert.ok(full.propRpm > 9000 && full.motor1ThrustN > 27);
+  sim.setInput({throttle: 0});
+  sim.step(0.05);
+  const coast = sim.getState().surfaces;
+  assert.ok(coast.propRpm > 0 && coast.propRpm < full.propRpm);
+  assert.ok(coast.motor1ThrustN > 0 && coast.motor1ThrustN < full.motor1ThrustN);
+  sim.setInput({failsafe: true});
+  sim.step(0.001);
+  assert.equal(sim.getState().surfaces.motor1ThrustN, 0);
+});
+
+test('Airborne load updates at the same simulation time when mass or wing area changes', () => {
+  const sim = airborne(), initial = sim.getState();
+  sim.setAircraftParams({massKg: 12});
+  close(sim.getState().velocity.gForce, initial.velocity.gForce / 2, 1e-8);
+  sim.setAircraftParams({wingAreaM2: 0.70});
+  close(sim.getState().velocity.gForce, initial.velocity.gForce, 1e-8);
+  assert.deepEqual(sim.getState().pose, initial.pose);
+  assert.equal(sim.getState().status.flightTimeS, initial.status.flightTimeS);
+});
+
 test('Both facades stop the aircraft on first contact, with zero score until reset', () => {
   for (const [east, id] of [[75, 1], [100, 2]]) {
     for (const hz of [30, 60, 240]) {

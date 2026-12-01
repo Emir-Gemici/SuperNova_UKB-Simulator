@@ -443,9 +443,28 @@ function airframeForce(p, aero, up, u, v, w, speed, alpha, beta, stallSeverity) 
     -dragPerSpeed * w - liftPerSpeed * u];
 }
 
-function motorThrust(p, throttle, forwardSpeed) {
+function motorThrust(p, rotorRatio, forwardSpeed) {
   const lapse = Math.max(0.2, 1 - 0.012 * Math.max(0, forwardSpeed));
-  return p.maxThrustPerMotorN * Math.pow(throttle, 1.5) * lapse;
+  return p.maxThrustPerMotorN * rotorRatio ** 2 * lapse;
+}
+
+// Effective control forces at the centre of the modelled V-tail, 0.50 m aft of the CG.
+const TAIL_ARM_M = 0.50;
+function tailForce(p, aero, surfaces, u, totalThrust) {
+  const pressure = 0.5 * p.rho * (Math.max(0, u) ** 2 + 0.7 * totalThrust / (p.rho * 0.12));
+  const pressureArea = pressure * p.wingAreaM2;
+  const elevator = (surfaces.leftTaileron + surfaces.rightTaileron) * aero.elevDihedralFactor;
+  const rudder = (surfaces.leftTaileron - surfaces.rightTaileron) * aero.rudDihedralFactor;
+  const right = -pressureArea * p.wingspanM * 0.16 * rudder / TAIL_ARM_M;
+  const down = pressureArea * p.meanChordM * 1.28 * elevator / TAIL_ARM_M;
+  const rad = p.vTailDihedralDeg * DEG2RAD;
+  const sin = Math.sin(rad), cos = Math.cos(rad);
+  // Planform of one fixed fin plus its hinged taileron.
+  const limit = pressure * (0.26 * 0.10 + 0.25 * 0.06) * p.clMax;
+  const symmetric = down / (2 * cos), differential = right / (2 * sin);
+  const peakPanel = Math.max(Math.abs(symmetric + differential), Math.abs(symmetric - differential));
+  const scale = peakPanel > limit ? limit / peakPanel : 1;
+  return { right: right * scale, down: down * scale };
 }
 
 // Fraction of this integration interval at first ground contact.
@@ -587,6 +606,7 @@ export class VTailFlightSim {
     this._gForce = 1.0;
     this._wingNormalN = 0;
     this._landingArmed = !onGroundInit;
+    this._rotorRatio = 0;
 
     this._accelNed = [0, 0, 0];
 
@@ -631,8 +651,11 @@ export class VTailFlightSim {
     const beta = speed > 0.5 ? Math.asin(clamp(v / speed, -1, 1)) : 0;
     const force = airframeForce(p, this._aero, up, u, v, w, speed, airflowAlpha(u,v,w,false), beta, this._stallSeverity);
     this._wingNormalN = -force[2];
-    this._gForce = this._wingNormalN / (p.massKg * p.gravity);
-    const thrust = motorThrust(p, this._lastSurfaces.throttle, u);
+    const thrust = this._fcState < FLIGHT_STATES.WAITING_TO_DISARM ? motorThrust(p, this._rotorRatio, u) : 0;
+    const tail = tailForce(p, this._aero, this._lastSurfaces, u, 2 * thrust);
+    force[1] += tail.right;
+    force[2] += tail.down;
+    this._gForce = -force[2] / (p.massKg * p.gravity);
     this._lastSurfaces.motor1ThrustN = this._lastSurfaces.motor2ThrustN = thrust;
     force[0] += 2 * thrust;
     this._accelNed = bodyToNed(axes, force.map(f => f / p.massKg));
@@ -934,30 +957,38 @@ export class VTailFlightSim {
       const wasStalled = this._stalled;
       if (!wasStalled && Math.abs(alphaDeg) > P.stallAlphaDeg && airspeed > 1.0) {
         this._stalled = true;
-        // Deterministic wing drop sign from slight roll/sideslip bias
-        this._wingDropDir = Math.sign(euler.rollDeg * DEG2RAD + betaRad) || 1;
+        this._wingDropDir = Math.sign(euler.rollDeg * DEG2RAD + betaRad);
       } else if (wasStalled && Math.abs(alphaDeg) < Math.max(4.0, P.stallAlphaDeg - 1.5)) {
         this._stalled = false;
         this._wingDropDir = 0;
+      }
+      // A symmetric accelerated entry can retain level wings. Apply the trainer's
+      // low-speed wing-drop cue if separation persists below its 1 g stall speed.
+      if (this._stalled && !this._wingDropDir && airspeed < P.stallSpeed1gMs) {
+        this._wingDropDir = Math.sign(euler.rollDeg * DEG2RAD + betaRad) || 1;
       }
       this._stallSeverity = this._stalled ? clamp((Math.abs(alphaDeg) - (P.stallAlphaDeg - 0.5)) / 8.0, 0.05, 1.0) : 0;
     }
 
     // Twin motor thrust with realistic efflux lapse
-    const thrustPerMotor = motorThrust(P, ctrl.throttleOut, u);
+    // Nominal ESC response estimates. The 50 ms static-thrust acceptance point
+    // constrains spin-up; coast-down is slower with the throttle closed.
+    const demandedRatio = ctrl.throttleOut ** 0.75;
+    const rotorTau = demandedRatio > this._rotorRatio ? 0.012 : 0.12;
+    this._rotorRatio += (demandedRatio - this._rotorRatio) * -Math.expm1(-dtSub / rotorTau);
+    const thrustPerMotor = this._fcState < FLIGHT_STATES.WAITING_TO_DISARM ? motorThrust(P, this._rotorRatio, u) : 0;
     const totalThrust = 2 * thrustPerMotor;
 
     const qBar = 0.5 * P.rho * airspeed * airspeed;
-    // Propwash augments dynamic pressure over tail/wing surfaces
-    const qPropTail = 0.5 * P.rho * (Math.max(0, u) * Math.max(0, u) + (0.35 * (2 * totalThrust)) / (P.rho * 0.12));
+    const tail = tailForce(P, A, ctrl, u, totalThrust);
 
     // Aerodynamic forces in stability/wind -> Body FRD
     const [fxAero, fyAero, fzAero] = airframeForce(P, A, up, u, v, w, airspeed, alphaRad, betaRad, this._stallSeverity);
     this._wingNormalN = -fzAero;
 
     const fxBody = totalThrust + fxAero;
-    const fyBody = fyAero;
-    const fzBody = fzAero;
+    const fyBody = fyAero + tail.right;
+    const fzBody = fzAero + tail.down;
 
     // Rotate aerodynamic+thrust force to NED and add gravity
     const fTotalNed = bodyToNed(axes, [fxBody, fyBody, fzBody]);
@@ -1031,8 +1062,6 @@ export class VTailFlightSim {
     const inv2V = airspeed > 2.0 ? 1 / (2 * airspeed) : 0;
     const qSb = qBar * P.wingAreaM2 * P.wingspanM;
     const qSc = qBar * P.wingAreaM2 * P.meanChordM;
-    const qTailSb = qPropTail * P.wingAreaM2 * P.wingspanM;
-    const qTailSc = qPropTail * P.wingAreaM2 * P.meanChordM;
 
     const aileronAuth = 1 - 0.45 * this._stallSeverity;
     const pHat = p * P.wingspanM * inv2V;
@@ -1054,14 +1083,10 @@ export class VTailFlightSim {
       qSb * clRoll +
       this._wingDropDir * this._stallSeverity * lowSpeedDropFactor * 0.055 * qSb;
 
-    // V-Tail effective elevator & rudder authority scaled by dihedral angle
-    const netElev = (ctrl.leftTaileron + ctrl.rightTaileron) * A.elevDihedralFactor;
-    const netRud = (ctrl.leftTaileron - ctrl.rightTaileron) * A.rudDihedralFactor;
-
     // Pitch moment (M): natural cruise trim cm0 + stability + damping + elevator (with propwash)
     const stallNoseDrop = this._stalled ? -0.04 * this._stallSeverity : 0;
     const cmPitch = A.cm0 + CM_ALPHA * Math.sin(alphaRad) - 11.5 * qHat + stallNoseDrop;
-    const mAero = qSc * cmPitch + qTailSc * (1.28 * netElev);
+    const mAero = qSc * cmPitch + TAIL_ARM_M * tail.down;
 
     // Yaw moment (N): weathercock + adverse yaw + yaw damping + rudder (with propwash)
     const cnYaw =
@@ -1069,7 +1094,7 @@ export class VTailFlightSim {
       0.035 * ctrl.uRoll -
       0.28 * rHat -
       0.02 * pHat;
-    const nAero = qSb * cnYaw + qTailSb * (0.16 * netRud);
+    const nAero = qSb * cnYaw - TAIL_ARM_M * tail.right;
 
     const tauX = lAero + groundTorqueBody[0];
     const tauY = mAero + groundTorqueBody[1];
@@ -1146,7 +1171,7 @@ export class VTailFlightSim {
       throttle: ctrl.throttleOut,
       motor1ThrustN: thrustPerMotor,
       motor2ThrustN: thrustPerMotor,
-      propRpm: ctrl.throttleOut > 0 ? Math.round(900 + 8600 * ctrl.throttleOut) : 0,
+      propRpm: Math.round(9500 * this._rotorRatio),
     };
     const nextUp = -this._posNed[2];
     const gearHit = contactFraction(up - P.gearHeightM, nextUp - P.gearHeightM);
@@ -1224,6 +1249,7 @@ export class VTailFlightSim {
 
   _stopAtImpact(startPos, startQuat, fraction, dtSub) {
     this._crashed = true;
+    this._rotorRatio = 0;
     this._posNed = startPos.map((x, i) => x + fraction * (this._posNed[i] - x));
     this._quat = normalizeQuat(startQuat.map((x, i) => x + fraction * (this._quat[i] - x)));
     this._velNed = [0, 0, 0];
