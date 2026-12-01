@@ -1,0 +1,26 @@
+# Arduino CLI, compiler cache & local toolchains
+.arduino/
+build/
+tools/
+tmp/
+
+# Local backup of upstream plainFlightController git history
+.plainFlightController-upstream.git/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Generated test reports & logs
+tests/*_report*.json
+*.log
+
+# Private repo helper script
+supernova-davet.ps1
+
+# OS artifacts
+.DS_Store
+Thumbs.db

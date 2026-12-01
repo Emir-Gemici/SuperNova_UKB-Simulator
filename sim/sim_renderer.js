@@ -1,0 +1,3550 @@
+/**
+ * SuperNova V-Tail 3D Flight Simulator — Pure WebGL2 Scene, V-Tail UAV Model,
+ * Cameras (LOS / Chase / FPV) & Canvas2D HUD Overlay.
+ *
+ * Pure offline ES module: zero external dependencies, zero CDN URLs,
+ * no static import of sim_physics.js (consumes simState contract directly).
+ *
+ * Coordinate System (PROJECT.md § Interface Contracts 1):
+ *   Aerospace { north, east, up } -> WebGL right-handed Y-up [east, up, -north]
+ *   Aircraft local frame: +X = right wing, +Y = dorsal up, -Z = nose (forward), +Z = tail (aft)
+ */
+
+import { AIRFIELD_BUILDINGS } from './sim_airfield.js';
+
+export const CAMERA_MODES = Object.freeze({
+  LOS: 'los',
+  CHASE: 'chase',
+  FPV: 'fpv',
+});
+
+export const LOS_PILOT_POS = Object.freeze({
+  north: -110,
+  east: -28,
+  up: 1.7,
+  webglPos: Object.freeze([-28, 1.7, 110]),
+});
+
+export const RUNWAY_SPEC = Object.freeze({
+  northMin: -120,
+  northMax: 120,
+  lengthM: 240,
+  widthM: 18,
+  thresholdNorth: -120,
+  departureNorth: 120,
+});
+
+export const VTAIL_GEOMETRY = Object.freeze({
+  wingspanM: 1.4,
+  meanChordM: 0.25,
+  dihedralDeg: 45,
+  tailRootOffset: Object.freeze([0.03, 0.02, 0.50]),
+  tailHingeZLocal: 0.035,
+  maxAileronRad: (25 * Math.PI) / 180,
+  maxTaileronRad: (28 * Math.PI) / 180,
+});
+
+const SUN_DIR_VEC = new Float32Array([0.45, 0.62, -0.64]);
+{
+  const inv = 1 / Math.hypot(SUN_DIR_VEC[0], SUN_DIR_VEC[1], SUN_DIR_VEC[2]);
+  SUN_DIR_VEC[0] *= inv;
+  SUN_DIR_VEC[1] *= inv;
+  SUN_DIR_VEC[2] *= inv;
+}
+
+const FOG_COLOR = new Float32Array([0.62, 0.79, 0.91]);
+const WHITE_TINT = new Float32Array([1, 1, 1, 1]);
+const ZERO_EMISSIVE = new Float32Array([0, 0, 0]);
+const DEFAULT_UNIT_AXIS_X = [1, 0, 0];
+const DEFAULT_UNIT_AXIS_Y = [0, 1, 0];
+const DEFAULT_UNIT_AXIS_Z = [0, 0, 1];
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+
+function cleanZero(v) {
+  return v === 0 ? 0 : v;
+}
+
+function finiteOr(val, fallback = 0) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+// ============================================================================
+// Shaders (GLSL ES 3.00)
+// ============================================================================
+
+export const VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aColor;
+layout(location = 3) in vec2 aUv;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+uniform mat3 uNormalMat;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vColor;
+out vec2 vUv;
+
+void main() {
+  vec4 worldPos = uModel * vec4(aPosition, 1.0);
+  vWorldPos = worldPos.xyz;
+  vNormal = normalize(uNormalMat * aNormal);
+  vColor = aColor;
+  vUv = aUv;
+  gl_Position = uViewProj * worldPos;
+}
+`;
+
+export const FRAGMENT_SHADER_SRC = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec3 vColor;
+in vec2 vUv;
+
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform vec4 uTint;
+uniform vec3 uEmissive;
+uniform float uSpecPower;
+uniform float uSpecStrength;
+uniform float uUseTexture;
+uniform float uRunwayMaterial;
+uniform sampler2D uTex;
+
+out vec4 fragColor;
+
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 L = normalize(uSunDir);
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 H = normalize(L + V);
+
+  float ndotl = max(dot(N, L), 0.0);
+  float hemi = 0.5 + 0.5 * N.y;
+  vec3 ambient = mix(vec3(0.22, 0.27, 0.22), vec3(0.36, 0.48, 0.62), hemi);
+
+  vec3 base = vColor * uTint.rgb;
+  if (uRunwayMaterial > 0.5) {
+    vec2 texel = vWorldPos.xz * 22.0;
+    float grain = fract(sin(dot(floor(texel), vec2(12.9898, 78.233))) * 43758.5453);
+    float detail = 1.0 - smoothstep(0.25, 1.0, max(fwidth(texel.x), fwidth(texel.y)));
+    base *= 1.0 + (grain - 0.5) * detail * 0.24;
+  }
+  if (uUseTexture > 0.5) {
+    vec4 texel = texture(uTex, vUv);
+    base *= texel.rgb;
+  }
+
+  float spec = pow(max(dot(N, H), 0.0), max(uSpecPower, 2.0)) * uSpecStrength * step(0.01, ndotl);
+  vec3 lit = base * (ambient + vec3(0.95, 0.92, 0.86) * ndotl * 0.85)
+           + vec3(1.0, 0.98, 0.94) * spec
+           + uEmissive;
+
+  float dist = length(uCamPos - vWorldPos);
+  float fogFactor = 1.0 - exp(-uFogDensity * dist * dist);
+  vec3 finalRgb = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  fragColor = vec4(finalRgb, uTint.a);
+}
+`;
+
+export const GROUND_VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+
+out vec3 vWorldPos;
+
+void main() {
+  vec4 wp = uModel * vec4(aPosition, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = uViewProj * wp;
+}
+`;
+
+export const GROUND_SHADER_SRC = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform vec4 uBuildings[${AIRFIELD_BUILDINGS.length * 2}];
+
+out vec4 fragColor;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float gridLine(vec2 coord, float spacing, float width) {
+  vec2 p = coord / spacing;
+  vec2 g = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), vec2(1e-4));
+  float d = min(g.x, g.y);
+  return 1.0 - smoothstep(0.0, width, d);
+}
+
+void main() {
+  vec2 xz = vWorldPos.xz;
+  float dist = length(uCamPos - vWorldPos);
+
+  // Coarse 25m agricultural patches + 5m mowed turf cues
+  vec2 patchCell = floor(xz / 25.0);
+  float patchTone = mix(hash21(patchCell), valueNoise(xz * 0.032), 0.78);
+  vec3 grassA = vec3(0.22, 0.39, 0.13);
+  vec3 grassB = vec3(0.28, 0.47, 0.16);
+  vec3 col = mix(grassA, grassB, patchTone);
+
+  // Mowed runway-parallel strips every 5 m
+  float strip = 0.5 + 0.5 * sin(xz.x * 1.256637);
+  col = mix(col, col * vec3(1.06, 1.08, 1.02), strip * 0.22);
+
+  // Fine blade variation attenuated by distance
+  float micro = valueNoise(xz * 0.75);
+  float microFade = 1.0 - smoothstep(25.0, 120.0, dist);
+  col *= mix(1.0, 0.88 + 0.24 * micro, microFade);
+
+  // Anti-aliased 5m & 25m speed/altitude grid lines via fwidth()
+  float g5 = gridLine(xz, 5.0, 1.25) * (1.0 - smoothstep(45.0, 170.0, dist));
+  float g25 = gridLine(xz, 25.0, 1.35) * (1.0 - smoothstep(140.0, 460.0, dist));
+  col = mix(col, vec3(0.35, 0.56, 0.20), g5 * 0.22);
+  col = mix(col, vec3(0.42, 0.63, 0.24), g25 * 0.28);
+
+  // Gravel/packed shoulder framing runway [-120..120] x [-9..9]
+  float dx = max(abs(xz.x) - 9.0, 0.0);
+  float dz = max(abs(xz.y) - 120.0, 0.0);
+  float rwyDist = length(vec2(dx, dz));
+  float shoulder = 1.0 - smoothstep(0.5, 4.5, rwyDist);
+  col = mix(col, vec3(0.27, 0.31, 0.25), shoulder * 0.55);
+
+  float ndotl = max(uSunDir.y, 0.0);
+  // Intersect the ray toward the sun with the footprint over the building height.
+  float shadow = 0.0;
+  for (int i = 0; i < ${AIRFIELD_BUILDINGS.length}; i++) {
+    vec4 footprint = uBuildings[2*i];
+    vec2 a = (footprint.xy - footprint.zw - xz) / uSunDir.xz;
+    vec2 b = (footprint.xy + footprint.zw - xz) / uSunDir.xz;
+    vec2 nearFace = min(a,b), farFace = max(a,b);
+    float enter = max(0.0, max(nearFace.x, nearFace.y));
+    float leave = min(uBuildings[2*i+1].x / uSunDir.y, min(farFace.x, farFace.y));
+    float penumbra = 0.08 + enter * 0.009;
+    shadow = max(shadow, smoothstep(-penumbra, penumbra, leave-enter));
+  }
+  vec3 lit = col * (0.40 + 0.72 * ndotl * (1.0 - shadow));
+
+  float fogFactor = 1.0 - exp(-uFogDensity * dist * dist);
+  vec3 finalRgb = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  fragColor = vec4(finalRgb, 1.0);
+}
+`;
+
+export const SKY_VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+
+out vec3 vLocalDir;
+
+void main() {
+  vLocalDir = aPosition;
+  gl_Position = uViewProj * uModel * vec4(aPosition, 1.0);
+}
+`;
+
+export const SKY_SHADER_SRC = `#version 300 es
+precision highp float;
+
+in vec3 vLocalDir;
+
+uniform vec3 uSunDir;
+uniform vec3 uFogColor;
+uniform float uTime;
+
+out vec4 fragColor;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float skyValueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 4; i++) {
+    v += a * skyValueNoise(p);
+    p = p * 2.04 + vec2(13.1, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+void main() {
+  vec3 dir = normalize(vLocalDir);
+  float h = clamp(dir.y, 0.0, 1.0);
+
+  vec3 zenith = vec3(0.07, 0.24, 0.54);
+  vec3 midSky = vec3(0.17, 0.49, 0.88);
+  vec3 skyCol = mix(uFogColor, midSky, pow(h, 0.45));
+  skyCol = mix(skyCol, zenith, smoothstep(0.22, 0.92, h));
+
+  // Below horizon blend
+  if (dir.y < 0.0) {
+    skyCol = mix(uFogColor, vec3(0.28, 0.39, 0.24), clamp(-dir.y * 5.0, 0.0, 1.0));
+  }
+
+  // Sun disc & corona
+  float sunCos = max(dot(dir, normalize(uSunDir)), 0.0);
+  skyCol += vec3(1.0, 0.92, 0.72) * pow(sunCos, 16.0) * 0.26;
+  skyCol += vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9996, sunCos) * 1.4;
+
+  // Procedural cloud wisps above horizon
+  if (dir.y > 0.03) {
+    vec2 cloudUv = dir.xz / (dir.y + 0.16) * 0.72 + vec2(uTime * 0.004, uTime * 0.002);
+    float c = fbm(cloudUv);
+    float cloudMask = smoothstep(0.50, 0.76, c) * smoothstep(0.03, 0.20, dir.y);
+    vec3 cloudCol = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.98, 0.92), pow(sunCos, 4.0) * 0.5);
+    skyCol = mix(skyCol, cloudCol, cloudMask * 0.65);
+  }
+
+  fragColor = vec4(skyCol, 1.0);
+}
+`;
+
+export const SHADOW_VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPosition;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+
+out vec2 vLocalXZ;
+
+void main() {
+  vLocalXZ = aPosition.xz;
+  gl_Position = uViewProj * uModel * vec4(aPosition, 1.0);
+}
+`;
+
+export const SHADOW_SHADER_SRC = `#version 300 es
+precision highp float;
+
+in vec2 vLocalXZ;
+
+uniform float uBlur;
+uniform float uAlpha;
+
+out vec4 fragColor;
+
+float sdBox(vec2 p, vec2 b) {
+  vec2 d = abs(p) - b;
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+
+void main() {
+  // Normalized unit quad [-1, 1] maps to [-1.15m, +1.15m] at scale=1
+  vec2 p = vLocalXZ * 1.15;
+
+  // Fuselage silhouette (-0.52 nose to +0.58 tail)
+  float dFuse = sdBox(p - vec2(0.0, 0.03), vec2(0.065, 0.53));
+  // Main 1.4m wing (x in [-0.70, +0.70], z in [-0.11, +0.14])
+  float dWing = sdBox(p - vec2(0.0, 0.015), vec2(0.70, 0.125));
+  // V-tail projected footprint (x in [-0.21, +0.21], z in [0.43, 0.59])
+  float dTail = sdBox(p - vec2(0.0, 0.51), vec2(0.21, 0.08));
+
+  float d = min(dFuse, min(dWing, dTail));
+  float mask = 1.0 - smoothstep(-uBlur, uBlur, d);
+  float alpha = mask * uAlpha;
+  if (alpha < 0.004) discard;
+  fragColor = vec4(0.03, 0.05, 0.08, alpha);
+}
+`;
+
+// ============================================================================
+// Coordinate & Matrix Math (Column-Major Float32Array(16))
+// ============================================================================
+
+export function aerospaceToWebgl(v) {
+  if (Array.isArray(v)) {
+    const n = finiteOr(v[0], 0);
+    const e = finiteOr(v[1], 0);
+    const u = finiteOr(v[2], 0);
+    return [cleanZero(e), cleanZero(u), cleanZero(-n)];
+  }
+  if (v && typeof v === 'object') {
+    const n = finiteOr(v.north, 0);
+    const e = finiteOr(v.east, 0);
+    const u = finiteOr(v.up, 0);
+    return [cleanZero(e), cleanZero(u), cleanZero(-n)];
+  }
+  return [0, 0, 0];
+}
+
+export function mat4Identity(out = new Float32Array(16)) {
+  out[0] = 1; out[1] = 0; out[2] = 0; out[3] = 0;
+  out[4] = 0; out[5] = 1; out[6] = 0; out[7] = 0;
+  out[8] = 0; out[9] = 0; out[10] = 1; out[11] = 0;
+  out[12] = 0; out[13] = 0; out[14] = 0; out[15] = 1;
+  return out;
+}
+
+export function mat4Multiply(a, b, out = new Float32Array(16)) {
+  const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
+  const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
+  const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11];
+  const a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+
+  const b00 = b[0], b01 = b[1], b02 = b[2], b03 = b[3];
+  const b10 = b[4], b11 = b[5], b12 = b[6], b13 = b[7];
+  const b20 = b[8], b21 = b[9], b22 = b[10], b23 = b[11];
+  const b30 = b[12], b31 = b[13], b32 = b[14], b33 = b[15];
+
+  out[0] = a00 * b00 + a10 * b01 + a20 * b02 + a30 * b03;
+  out[1] = a01 * b00 + a11 * b01 + a21 * b02 + a31 * b03;
+  out[2] = a02 * b00 + a12 * b01 + a22 * b02 + a32 * b03;
+  out[3] = a03 * b00 + a13 * b01 + a23 * b02 + a33 * b03;
+
+  out[4] = a00 * b10 + a10 * b11 + a20 * b12 + a30 * b13;
+  out[5] = a01 * b10 + a11 * b11 + a21 * b12 + a31 * b13;
+  out[6] = a02 * b10 + a12 * b11 + a22 * b12 + a32 * b13;
+  out[7] = a03 * b10 + a13 * b11 + a23 * b12 + a33 * b13;
+
+  out[8] = a00 * b20 + a10 * b21 + a20 * b22 + a30 * b23;
+  out[9] = a01 * b20 + a11 * b21 + a21 * b22 + a31 * b23;
+  out[10] = a02 * b20 + a12 * b21 + a22 * b22 + a32 * b23;
+  out[11] = a03 * b20 + a13 * b21 + a23 * b22 + a33 * b23;
+
+  out[12] = a00 * b30 + a10 * b31 + a20 * b32 + a30 * b33;
+  out[13] = a01 * b30 + a11 * b31 + a21 * b32 + a31 * b33;
+  out[14] = a02 * b30 + a12 * b31 + a22 * b32 + a32 * b33;
+  out[15] = a03 * b30 + a13 * b31 + a23 * b32 + a33 * b33;
+  return out;
+}
+
+export function mat4Translate(m, v, out = new Float32Array(16)) {
+  const x = v[0], y = v[1], z = v[2];
+  if (out !== m) {
+    out.set(m);
+  }
+  out[12] = m[0] * x + m[4] * y + m[8] * z + m[12];
+  out[13] = m[1] * x + m[5] * y + m[9] * z + m[13];
+  out[14] = m[2] * x + m[6] * y + m[10] * z + m[14];
+  out[15] = m[3] * x + m[7] * y + m[11] * z + m[15];
+  return out;
+}
+
+export function mat4Scale(m, v, out = new Float32Array(16)) {
+  const sx = v[0], sy = v[1], sz = v[2];
+  out[0] = m[0] * sx; out[1] = m[1] * sx; out[2] = m[2] * sx; out[3] = m[3] * sx;
+  out[4] = m[4] * sy; out[5] = m[5] * sy; out[6] = m[6] * sy; out[7] = m[7] * sy;
+  out[8] = m[8] * sz; out[9] = m[9] * sz; out[10] = m[10] * sz; out[11] = m[11] * sz;
+  out[12] = m[12]; out[13] = m[13]; out[14] = m[14]; out[15] = m[15];
+  return out;
+}
+
+export function mat4RotateX(m, rad, out = new Float32Array(16)) {
+  const s = Math.sin(rad), c = Math.cos(rad);
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  if (out !== m) {
+    out[0] = m[0]; out[1] = m[1]; out[2] = m[2]; out[3] = m[3];
+    out[12] = m[12]; out[13] = m[13]; out[14] = m[14]; out[15] = m[15];
+  }
+  out[4] = a10 * c + a20 * s;
+  out[5] = a11 * c + a21 * s;
+  out[6] = a12 * c + a22 * s;
+  out[7] = a13 * c + a23 * s;
+  out[8] = a20 * c - a10 * s;
+  out[9] = a21 * c - a11 * s;
+  out[10] = a22 * c - a12 * s;
+  out[11] = a23 * c - a13 * s;
+  return out;
+}
+
+export function mat4RotateY(m, rad, out = new Float32Array(16)) {
+  const s = Math.sin(rad), c = Math.cos(rad);
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  if (out !== m) {
+    out[4] = m[4]; out[5] = m[5]; out[6] = m[6]; out[7] = m[7];
+    out[12] = m[12]; out[13] = m[13]; out[14] = m[14]; out[15] = m[15];
+  }
+  out[0] = a00 * c - a20 * s;
+  out[1] = a01 * c - a21 * s;
+  out[2] = a02 * c - a22 * s;
+  out[3] = a03 * c - a23 * s;
+  out[8] = a00 * s + a20 * c;
+  out[9] = a01 * s + a21 * c;
+  out[10] = a02 * s + a22 * c;
+  out[11] = a03 * s + a23 * c;
+  return out;
+}
+
+export function mat4RotateZ(m, rad, out = new Float32Array(16)) {
+  const s = Math.sin(rad), c = Math.cos(rad);
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  if (out !== m) {
+    out[8] = m[8]; out[9] = m[9]; out[10] = m[10]; out[11] = m[11];
+    out[12] = m[12]; out[13] = m[13]; out[14] = m[14]; out[15] = m[15];
+  }
+  out[0] = a00 * c + a10 * s;
+  out[1] = a01 * c + a11 * s;
+  out[2] = a02 * c + a12 * s;
+  out[3] = a03 * c + a13 * s;
+  out[4] = a10 * c - a00 * s;
+  out[5] = a11 * c - a01 * s;
+  out[6] = a12 * c - a02 * s;
+  out[7] = a13 * c - a03 * s;
+  return out;
+}
+
+export function mat4Perspective(fovYRad, aspect, near, far, out = new Float32Array(16)) {
+  const safeAspect = Math.max(1e-5, Number(aspect) || 1);
+  const safeFov = clamp(Number(fovYRad) || (60 * DEG2RAD), 0.02, Math.PI - 0.02);
+  const f = 1 / Math.tan(safeFov * 0.5);
+  const nf = 1 / (near - far);
+
+  out[0] = f / safeAspect; out[1] = 0; out[2] = 0; out[3] = 0;
+  out[4] = 0; out[5] = f; out[6] = 0; out[7] = 0;
+  out[8] = 0; out[9] = 0; out[10] = (far + near) * nf; out[11] = -1;
+  out[12] = 0; out[13] = 0; out[14] = 2 * far * near * nf; out[15] = 0;
+  return out;
+}
+
+export function mat4LookAt(eye, target, upHint = DEFAULT_UNIT_AXIS_Y, out = new Float32Array(16)) {
+  const ex = eye[0], ey = eye[1], ez = eye[2];
+  let zx = ex - target[0];
+  let zy = ey - target[1];
+  let zz = ez - target[2];
+  let zLen = Math.hypot(zx, zy, zz);
+  if (zLen < 1e-8) {
+    zx = 0; zy = 0; zz = 1;
+  } else {
+    zx /= zLen; zy /= zLen; zz /= zLen;
+  }
+
+  let ux = upHint?.[0] ?? 0;
+  let uy = upHint?.[1] ?? 1;
+  let uz = upHint?.[2] ?? 0;
+  let uLen = Math.hypot(ux, uy, uz);
+  if (uLen < 1e-8) {
+    ux = 0; uy = 1; uz = 0;
+  } else {
+    ux /= uLen; uy /= uLen; uz /= uLen;
+  }
+
+  // Collinearity pole fallback so cross(up, z) never becomes NaN
+  const dotUZ = Math.abs(ux * zx + uy * zy + uz * zz);
+  if (dotUZ > 0.999) {
+    if (Math.abs(zz) > 0.99) {
+      ux = 1; uy = 0; uz = 0;
+    } else {
+      ux = 0; uy = 0; uz = -1;
+    }
+  }
+
+  let xx = uy * zz - uz * zy;
+  let xy = uz * zx - ux * zz;
+  let xz = ux * zy - uy * zx;
+  const xLen = Math.hypot(xx, xy, xz);
+  if (xLen < 1e-8) {
+    xx = 1; xy = 0; xz = 0;
+  } else {
+    xx /= xLen; xy /= xLen; xz /= xLen;
+  }
+
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+
+  out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+  out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+  out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+  out[12] = -(xx * ex + xy * ey + xz * ez);
+  out[13] = -(yx * ex + yy * ey + yz * ez);
+  out[14] = -(zx * ex + zy * ey + zz * ez);
+  out[15] = 1;
+  return out;
+}
+
+export function transformPointMat4(m, p, out = [0, 0, 0]) {
+  const px = p[0], py = p[1], pz = p[2];
+  const x = m[0] * px + m[4] * py + m[8] * pz + m[12];
+  const y = m[1] * px + m[5] * py + m[9] * pz + m[13];
+  const z = m[2] * px + m[6] * py + m[10] * pz + m[14];
+  const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
+  if (Math.abs(w) > 1e-8 && w !== 1) {
+    out[0] = x / w;
+    out[1] = y / w;
+    out[2] = z / w;
+  } else {
+    out[0] = x;
+    out[1] = y;
+    out[2] = z;
+  }
+  return out;
+}
+
+export function projectWorldToScreen(worldPos, viewProj, width, height) {
+  const px = worldPos[0], py = worldPos[1], pz = worldPos[2];
+  const cx = viewProj[0] * px + viewProj[4] * py + viewProj[8] * pz + viewProj[12];
+  const cy = viewProj[1] * px + viewProj[5] * py + viewProj[9] * pz + viewProj[13];
+  const cz = viewProj[2] * px + viewProj[6] * py + viewProj[10] * pz + viewProj[14];
+  const cw = viewProj[3] * px + viewProj[7] * py + viewProj[11] * pz + viewProj[15];
+
+  if (cw <= 1e-5 || !Number.isFinite(cw)) {
+    return { x: NaN, y: NaN, ndcX: NaN, ndcY: NaN, ndcZ: NaN, inFront: false, visible: false };
+  }
+  const ndcX = cx / cw;
+  const ndcY = cy / cw;
+  const ndcZ = cz / cw;
+  const x = (ndcX * 0.5 + 0.5) * width;
+  const y = (0.5 - ndcY * 0.5) * height;
+  const visible = ndcX >= -1 && ndcX <= 1 && ndcY >= -1 && ndcY <= 1 && ndcZ >= -1 && ndcZ <= 1;
+  return { x, y, ndcX, ndcY, ndcZ, inFront: true, visible };
+}
+
+function isValidVec3(v) {
+  return Array.isArray(v) && v.length >= 3 &&
+    Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) &&
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 1e-10;
+}
+
+function isFiniteVec3(v) {
+  return Array.isArray(v) && v.length >= 3 &&
+    Number.isFinite(Number(v[0])) && Number.isFinite(Number(v[1])) && Number.isFinite(Number(v[2])) &&
+    v[0] !== null && v[1] !== null && v[2] !== null &&
+    v[0] !== '' && v[1] !== '' && v[2] !== '';
+}
+
+export function buildAircraftBasisMatrix(pose, out = new Float32Array(16)) {
+  let px = 0, py = 0, pz = 0;
+  if (pose && isFiniteVec3(pose.webglPos)) {
+    px = Number(pose.webglPos[0]);
+    py = Number(pose.webglPos[1]);
+    pz = Number(pose.webglPos[2]);
+  } else if (pose) {
+    const wp = aerospaceToWebgl(pose);
+    px = wp[0]; py = wp[1]; pz = wp[2];
+  }
+
+  let bx0, bx1, bx2;
+  let by0, by1, by2;
+  let bz0, bz1, bz2;
+
+  if (pose && isValidVec3(pose.forward)) {
+    // +Z_local = -forward (aft)
+    const fx = pose.forward[0], fy = pose.forward[1], fz = pose.forward[2];
+    const fInv = 1 / Math.hypot(fx, fy, fz);
+    bz0 = -fx * fInv; bz1 = -fy * fInv; bz2 = -fz * fInv;
+
+    let resolved = false;
+
+    if (isValidVec3(pose.upVec)) {
+      const ux = pose.upVec[0], uy = pose.upVec[1], uz = pose.upVec[2];
+      // bX = upVec x bZ
+      bx0 = uy * bz2 - uz * bz1;
+      bx1 = uz * bz0 - ux * bz2;
+      bx2 = ux * bz1 - uy * bz0;
+      const bxLen = Math.hypot(bx0, bx1, bx2);
+      if (bxLen > 1e-6) {
+        bx0 /= bxLen; bx1 /= bxLen; bx2 /= bxLen;
+        // bY = bZ x bX
+        by0 = bz1 * bx2 - bz2 * bx1;
+        by1 = bz2 * bx0 - bz0 * bx2;
+        by2 = bz0 * bx1 - bz1 * bx0;
+        const byLen = Math.hypot(by0, by1, by2) || 1;
+        by0 /= byLen; by1 /= byLen; by2 /= byLen;
+        resolved = true;
+      } else if (isValidVec3(pose.right)) {
+        const rx = pose.right[0], ry = pose.right[1], rz = pose.right[2];
+        // bY = bZ x right
+        by0 = bz1 * rz - bz2 * ry;
+        by1 = bz2 * rx - bz0 * rz;
+        by2 = bz0 * ry - bz1 * rx;
+        const byLen = Math.hypot(by0, by1, by2);
+        if (byLen > 1e-6) {
+          by0 /= byLen; by1 /= byLen; by2 /= byLen;
+          // Re-orthogonalize bX = normalize(bY x bZ)
+          bx0 = by1 * bz2 - by2 * bz1;
+          bx1 = by2 * bz0 - by0 * bz2;
+          bx2 = by0 * bz1 - by1 * bz0;
+          const bxLen2 = Math.hypot(bx0, bx1, bx2) || 1;
+          bx0 /= bxLen2; bx1 /= bxLen2; bx2 /= bxLen2;
+          resolved = true;
+        }
+      }
+    } else if (isValidVec3(pose.right)) {
+      const rx = pose.right[0], ry = pose.right[1], rz = pose.right[2];
+      // bY = bZ x right
+      by0 = bz1 * rz - bz2 * ry;
+      by1 = bz2 * rx - bz0 * rz;
+      by2 = bz0 * ry - bz1 * rx;
+      const byLen = Math.hypot(by0, by1, by2);
+      if (byLen > 1e-6) {
+        by0 /= byLen; by1 /= byLen; by2 /= byLen;
+        // Re-orthogonalize bX = normalize(bY x bZ)
+        bx0 = by1 * bz2 - by2 * bz1;
+        bx1 = by2 * bz0 - by0 * bz2;
+        bx2 = by0 * bz1 - by1 * bz0;
+        const bxLen2 = Math.hypot(bx0, bx1, bx2) || 1;
+        bx0 /= bxLen2; bx1 /= bxLen2; bx2 /= bxLen2;
+        resolved = true;
+      }
+    }
+
+    if (!resolved) {
+      // Safe non-collinear world up fallback: [0,1,0], or [1,0,0] if |dot(bZ, [0,1,0])| > 0.99
+      const sx = Math.abs(bz1) > 0.99 ? 1 : 0;
+      const sy = Math.abs(bz1) > 0.99 ? 0 : 1;
+      const sz = 0;
+      bx0 = sy * bz2 - sz * bz1;
+      bx1 = sz * bz0 - sx * bz2;
+      bx2 = sx * bz1 - sy * bz0;
+      const bxLen = Math.hypot(bx0, bx1, bx2) || 1;
+      bx0 /= bxLen; bx1 /= bxLen; bx2 /= bxLen;
+
+      by0 = bz1 * bx2 - bz2 * bx1;
+      by1 = bz2 * bx0 - bz0 * bx2;
+      by2 = bz0 * bx1 - bz1 * bx0;
+      const byLen = Math.hypot(by0, by1, by2) || 1;
+      by0 /= byLen; by1 /= byLen; by2 /= byLen;
+    }
+  } else {
+    // Euler fallback: yaw (0=North/-Z, 90=East/+X), pitch (+=nose up), roll (+=right wing down)
+    const psi = finiteOr(pose?.yawDeg, 0) * DEG2RAD;
+    const theta = finiteOr(pose?.pitchDeg, 0) * DEG2RAD;
+    const phi = finiteOr(pose?.rollDeg, 0) * DEG2RAD;
+
+    const sp = Math.sin(psi), cp = Math.cos(psi);
+    const st = Math.sin(theta), ct = Math.cos(theta);
+    const sf = Math.sin(phi), cf = Math.cos(phi);
+
+    const f0x = sp * ct, f0y = st, f0z = -cp * ct;
+    const r0x = cp, r0y = 0, r0z = sp;
+    const u0x = -sp * st, u0y = ct, u0z = cp * st;
+
+    bx0 = r0x * cf - u0x * sf;
+    bx1 = r0y * cf - u0y * sf;
+    bx2 = r0z * cf - u0z * sf;
+
+    by0 = r0x * sf + u0x * cf;
+    by1 = r0y * sf + u0y * cf;
+    by2 = r0z * sf + u0z * cf;
+
+    bz0 = -f0x;
+    bz1 = -f0y;
+    bz2 = -f0z;
+  }
+
+  out[0] = bx0; out[1] = bx1; out[2] = bx2; out[3] = 0;
+  out[4] = by0; out[5] = by1; out[6] = by2; out[7] = 0;
+  out[8] = bz0; out[9] = bz1; out[10] = bz2; out[11] = 0;
+  out[12] = px; out[13] = py; out[14] = pz; out[15] = 1;
+  return out;
+}
+
+function mat3NormalFromMat4(m4, out9 = new Float32Array(9)) {
+  const a00 = m4[0], a01 = m4[1], a02 = m4[2];
+  const a10 = m4[4], a11 = m4[5], a12 = m4[6];
+  const a20 = m4[8], a21 = m4[9], a22 = m4[10];
+
+  const b01 = a22 * a11 - a12 * a21;
+  const b11 = -a22 * a10 + a12 * a20;
+  const b21 = a21 * a10 - a11 * a20;
+
+  let det = a00 * b01 + a01 * b11 + a02 * b21;
+  if (Math.abs(det) < 1e-10) {
+    out9[0] = 1; out9[1] = 0; out9[2] = 0;
+    out9[3] = 0; out9[4] = 1; out9[5] = 0;
+    out9[6] = 0; out9[7] = 0; out9[8] = 1;
+    return out9;
+  }
+  det = 1 / det;
+
+  // Inverse-transpose of upper-left 3x3 (column-major)
+  out9[0] = b01 * det;
+  out9[1] = b11 * det;
+  out9[2] = b21 * det;
+  out9[3] = (-a22 * a01 + a02 * a21) * det;
+  out9[4] = (a22 * a00 - a02 * a20) * det;
+  out9[5] = (-a21 * a00 + a01 * a20) * det;
+  out9[6] = (a12 * a01 - a02 * a11) * det;
+  out9[7] = (-a12 * a00 + a02 * a10) * det;
+  out9[8] = (a11 * a00 - a01 * a10) * det;
+  return out9;
+}
+
+// ============================================================================
+// Pure Kinematics, Camera & Scene Helper Functions (Exported for Unit Tests)
+// ============================================================================
+
+/**
+ * Dynamic dihedral V-tail hinge transform in aircraft-local coordinates.
+ * Places fin at root offset (±0.03, +0.02, +0.50), rotates ±dihedralDeg around Z,
+ * shifts to hinge line z_fin = +0.035, rotates deflectionRad around fin-local +X,
+ * and shifts back so the hinge line remains invariant under deflection.
+ * Backward-compatible: 3rd argument accepts either dihedralDeg (number, default 45)
+ * or an output Float32Array(16).
+ */
+export function getVTailHingeTransform(side, deflectionRad = 0, dihedralDegOrOut = VTAIL_GEOMETRY.dihedralDeg, maybeOut = null) {
+  let dihedralDeg = VTAIL_GEOMETRY.dihedralDeg;
+  let out = maybeOut;
+  if (dihedralDegOrOut instanceof Float32Array || Array.isArray(dihedralDegOrOut)) {
+    out = dihedralDegOrOut;
+  } else if (dihedralDegOrOut !== undefined && dihedralDegOrOut !== null) {
+    dihedralDeg = clamp(finiteOr(dihedralDegOrOut, VTAIL_GEOMETRY.dihedralDeg), 15, 75);
+  }
+  if (!out) {
+    out = new Float32Array(16);
+  }
+
+  const isRight = side === 'right' || side === 'R' || side === 1;
+  const rx = isRight ? VTAIL_GEOMETRY.tailRootOffset[0] : -VTAIL_GEOMETRY.tailRootOffset[0];
+  const ry = VTAIL_GEOMETRY.tailRootOffset[1];
+  const rz = VTAIL_GEOMETRY.tailRootOffset[2];
+  const dihedralRad = (isRight ? 1 : -1) * dihedralDeg * DEG2RAD;
+  const hz = VTAIL_GEOMETRY.tailHingeZLocal;
+
+  mat4Identity(out);
+  mat4Translate(out, [rx, ry, rz], out);
+  mat4RotateZ(out, dihedralRad, out);
+  mat4Translate(out, [0, 0, hz], out);
+  mat4RotateX(out, finiteOr(deflectionRad, 0), out);
+  mat4Translate(out, [0, 0, -hz], out);
+  return out;
+}
+
+export function computeVTailSurfaceAnglesRad(surfaces) {
+  // sim_physics.js uses physical trailing-edge-UP convention (+ = TE UP, [-1..1])
+  // In aircraft local space (+Z aft, +Y dorsal up), Rx(+theta) tilts +Z down (-Y),
+  // so positive TE-UP corresponds to negative Rx angle for all 4 surfaces.
+  const la = clamp(Number(surfaces?.leftAileron) || 0, -1, 1);
+  const ra = clamp(Number(surfaces?.rightAileron) || 0, -1, 1);
+  const lt = clamp(Number(surfaces?.leftTaileron) || 0, -1, 1);
+  const rt = clamp(Number(surfaces?.rightTaileron) || 0, -1, 1);
+
+  return {
+    leftAileronRad: cleanZero(-la * VTAIL_GEOMETRY.maxAileronRad),
+    rightAileronRad: cleanZero(-ra * VTAIL_GEOMETRY.maxAileronRad),
+    leftTaileronRad: cleanZero(-lt * VTAIL_GEOMETRY.maxTaileronRad),
+    rightTaileronRad: cleanZero(-rt * VTAIL_GEOMETRY.maxTaileronRad),
+  };
+}
+
+export function computeWindsockTransform(velocity, timeSeconds = 0) {
+  const wv = velocity?.windVector;
+  let flowX = 0;
+  let flowZ = 1;
+  let windSpeedMs = finiteOr(velocity?.windSpeedMs, NaN);
+  const hasVec = Array.isArray(wv) && wv.length >= 2;
+  const wn = hasVec ? finiteOr(wv[0], 0) : 0;
+  const we = hasVec ? finiteOr(wv[1], 0) : 0;
+  const mag = Math.hypot(wn, we);
+
+  if (hasVec) {
+    if (!Number.isFinite(windSpeedMs)) {
+      windSpeedMs = mag;
+    }
+    if (mag > 0.05) {
+      flowX = we / mag;
+      flowZ = -wn / mag;
+    }
+  }
+
+  if (!Number.isFinite(windSpeedMs)) {
+    windSpeedMs = 0;
+  }
+  windSpeedMs = Math.max(0, windSpeedMs);
+
+  const windDirDeg = finiteOr(velocity?.windDirDeg, NaN);
+  if ((!hasVec || mag <= 0.05) && Number.isFinite(windDirDeg)) {
+    // Matches sim_physics.js windDirDeg convention: vector TO direction (0=North, 90=East, 180=South)
+    const toRad = windDirDeg * DEG2RAD;
+    const flowN = Math.cos(toRad);
+    const flowE = Math.sin(toRad);
+    flowX = flowE;
+    flowZ = -flowN;
+  }
+
+  const yawRad = cleanZero(Math.atan2(flowX, flowZ));
+  const normWind = clamp(windSpeedMs / 10.0, 0, 1);
+  const droopRad = lerp(1.22, 0.06, smoothstep(0, 1, normWind));
+  const t = finiteOr(timeSeconds, 0);
+  const freq = 4.5 + windSpeedMs * 0.6;
+  const amp = 0.075 * normWind;
+  const phase = Number.isFinite(t * freq) ? (t * freq) % (Math.PI * 2) : 0;
+
+  const segmentAnglesRad = [
+    droopRad + amp * Math.sin(phase),
+    amp * Math.sin(phase - 1.15),
+    amp * Math.sin(phase - 2.30),
+    amp * Math.sin(phase - 3.45),
+    amp * Math.sin(phase - 4.60),
+  ];
+
+  return {
+    positionWebgl: [14, 0, 85],
+    mastHeightM: 4.5,
+    yawRad,
+    droopRad,
+    windSpeedMs,
+    normWind,
+    segmentAnglesRad,
+  };
+}
+
+export function computeGroundShadowParams(pose, geom = null) {
+  let px = 0, py = 0, pz = 0;
+  if (pose && isFiniteVec3(pose.webglPos)) {
+    px = Number(pose.webglPos[0]);
+    py = Number(pose.webglPos[1]);
+    pz = Number(pose.webglPos[2]);
+  } else if (pose) {
+    const wp = aerospaceToWebgl(pose);
+    px = wp[0]; py = wp[1]; pz = wp[2];
+  }
+
+  let headingRad = 0;
+  if (pose && isValidVec3(pose.forward)) {
+    const fx = pose.forward[0];
+    const fz = pose.forward[2];
+    if (Math.hypot(fx, fz) > 1e-4) {
+      headingRad = cleanZero(Math.atan2(-fx, -fz));
+    } else if (Number.isFinite(Number(pose.yawDeg))) {
+      headingRad = cleanZero(-Number(pose.yawDeg) * DEG2RAD);
+    }
+  } else if (pose && Number.isFinite(Number(pose.yawDeg))) {
+    headingRad = cleanZero(-Number(pose.yawDeg) * DEG2RAD);
+  }
+
+  const wingspanM = clamp(finiteOr(geom?.wingspanM, 1.4), 0.6, 5.0);
+  const wingAreaM2 = clamp(finiteOr(geom?.wingAreaM2, 0.35), 0.1, 3.0);
+  const spanScale = clamp(finiteOr(geom?.spanScale, wingspanM / 1.4), 0.4, 4.0);
+  const meanChordM = wingAreaM2 / wingspanM;
+  const chordScale = clamp(finiteOr(geom?.chordScale, meanChordM / 0.25), 0.3, 4.0);
+
+  const altAGL = Math.max(0, py);
+  const aglScale = clamp(1.0 + altAGL * 0.018, 1.0, 3.5);
+  const scaleX = aglScale * spanScale;
+  const scaleZ = aglScale * (0.6 + 0.4 * chordScale);
+  const scale = scaleX;
+  const blur = 0.03 + clamp(altAGL * 0.012, 0, 0.35);
+  const alpha = clamp(0.62 * Math.exp(-altAGL / 42.0), 0.04, 0.62);
+
+  return {
+    positionWebgl: [px, 0.03, pz],
+    headingRad,
+    altAGL,
+    scale,
+    scaleX,
+    scaleZ,
+    blur,
+    alpha,
+  };
+}
+
+export function computeGroundShadowMatrix(pose, outOrGeom = new Float32Array(16), maybeOut = null) {
+  let geom = null;
+  let out = maybeOut;
+  if (outOrGeom instanceof Float32Array || Array.isArray(outOrGeom)) {
+    out = outOrGeom;
+  } else {
+    geom = outOrGeom || null;
+  }
+  if (!out) {
+    out = new Float32Array(16);
+  }
+
+  const p = computeGroundShadowParams(pose, geom);
+  mat4Identity(out);
+  mat4Translate(out, p.positionWebgl, out);
+  mat4RotateY(out, p.headingRad, out);
+  mat4Scale(out, [p.scaleX, 1, p.scaleZ], out);
+  return out;
+}
+
+export function computeLosFovDeg(distanceM) {
+  const d = Math.max(1, Number(distanceM) || 1);
+  const rawDeg = 2 * Math.atan(0.7 / (d * 0.048)) * RAD2DEG;
+  return clamp(rawDeg, 8, 52);
+}
+
+const _camBasisScratch = new Float32Array(16);
+
+export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null) {
+  const safeMode = mode === CAMERA_MODES.LOS || mode === CAMERA_MODES.CHASE || mode === CAMERA_MODES.FPV
+    ? mode
+    : CAMERA_MODES.CHASE;
+  const pose = simState?.pose;
+  const m = buildAircraftBasisMatrix(pose, _camBasisScratch);
+
+  const px = m[12], py = m[13], pz = m[14];
+  const ux = m[4], uy = m[5], uz = m[6];
+  const fx = -m[8], fy = -m[9], fz = -m[10];
+
+  const dt = clamp(Number(dtSeconds) || 0, 0, 0.1);
+  let snap = !prevCamState || !prevCamState.initialized || prevCamState.mode !== safeMode || dt === 0;
+  if (!snap && Array.isArray(prevCamState.lastAircraftPos)) {
+    const dx = px - prevCamState.lastAircraftPos[0];
+    const dy = py - prevCamState.lastAircraftPos[1];
+    const dz = pz - prevCamState.lastAircraftPos[2];
+    if (Math.hypot(dx, dy, dz) > 25.0) {
+      snap = true;
+    }
+  }
+
+  const out = outState || {
+    mode: safeMode,
+    eye: [0, 0, 0],
+    target: [0, 0, 0],
+    up: [0, 1, 0],
+    fovDeg: 60,
+    near: 0.15,
+    far: 2500,
+    distanceM: 0,
+    initialized: true,
+    lastAircraftPos: [0, 0, 0],
+  };
+
+  out.mode = safeMode;
+  out.initialized = true;
+  out.lastAircraftPos[0] = px;
+  out.lastAircraftPos[1] = py;
+  out.lastAircraftPos[2] = pz;
+
+  if (safeMode === CAMERA_MODES.LOS) {
+    const ex = LOS_PILOT_POS.webglPos[0];
+    const ey = LOS_PILOT_POS.webglPos[1];
+    const ez = LOS_PILOT_POS.webglPos[2];
+    out.eye[0] = ex; out.eye[1] = ey; out.eye[2] = ez;
+
+    const alphaTarget = snap ? 1 : (1 - Math.exp(-dt / 0.08));
+    out.target[0] = snap ? px : lerp(prevCamState.target[0], px, alphaTarget);
+    out.target[1] = snap ? py : lerp(prevCamState.target[1], py, alphaTarget);
+    out.target[2] = snap ? pz : lerp(prevCamState.target[2], pz, alphaTarget);
+
+    out.up[0] = 0; out.up[1] = 1; out.up[2] = 0;
+    const distanceM = Math.hypot(px - ex, py - ey, pz - ez);
+    const targetFov = computeLosFovDeg(distanceM);
+    const alphaFov = snap ? 1 : (1 - Math.exp(-dt / 0.12));
+    out.fovDeg = snap ? targetFov : lerp(prevCamState.fovDeg, targetFov, alphaFov);
+    out.near = 0.5;
+    out.far = 2500;
+    out.distanceM = distanceM;
+  } else if (safeMode === CAMERA_MODES.CHASE) {
+    let wux = lerp(0, ux, 0.25);
+    let wuy = lerp(1, uy, 0.25);
+    let wuz = lerp(0, uz, 0.25);
+    if (Math.abs(fy) > 0.96) {
+      wux = 0; wuy = 0; wuz = -1;
+    }
+    const wuLen = Math.hypot(wux, wuy, wuz) || 1;
+    wux /= wuLen; wuy /= wuLen; wuz /= wuLen;
+
+    const desEyeX = px - fx * 4.2 + wux * 1.15;
+    const desEyeY = Math.max(0.45, py - fy * 4.2 + wuy * 1.15);
+    const desEyeZ = pz - fz * 4.2 + wuz * 1.15;
+
+    const desTgtX = px + fx * 1.8;
+    const desTgtY = py + fy * 1.8 + 0.25;
+    const desTgtZ = pz + fz * 1.8;
+
+    const aEye = snap ? 1 : (1 - Math.exp(-dt / 0.14));
+    const aTgt = snap ? 1 : (1 - Math.exp(-dt / 0.07));
+    const aUp = snap ? 1 : (1 - Math.exp(-dt / 0.16));
+
+    out.eye[0] = snap ? desEyeX : lerp(prevCamState.eye[0], desEyeX, aEye);
+    out.eye[1] = Math.max(0.45, snap ? desEyeY : lerp(prevCamState.eye[1], desEyeY, aEye));
+    out.eye[2] = snap ? desEyeZ : lerp(prevCamState.eye[2], desEyeZ, aEye);
+
+    out.target[0] = snap ? desTgtX : lerp(prevCamState.target[0], desTgtX, aTgt);
+    out.target[1] = snap ? desTgtY : lerp(prevCamState.target[1], desTgtY, aTgt);
+    out.target[2] = snap ? desTgtZ : lerp(prevCamState.target[2], desTgtZ, aTgt);
+
+    let nx = snap ? wux : lerp(prevCamState.up[0], wux, aUp);
+    let ny = snap ? wuy : lerp(prevCamState.up[1], wuy, aUp);
+    let nz = snap ? wuz : lerp(prevCamState.up[2], wuz, aUp);
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    out.up[0] = nx / nLen; out.up[1] = ny / nLen; out.up[2] = nz / nLen;
+
+    out.fovDeg = 60;
+    out.near = 0.15;
+    out.far = 2500;
+    out.distanceM = Math.hypot(out.eye[0] - px, out.eye[1] - py, out.eye[2] - pz);
+  } else {
+    // FPV / Cockpit view
+    const ex = px + fx * 0.55 + ux * 0.12;
+    const ey = py + fy * 0.55 + uy * 0.12;
+    const ez = pz + fz * 0.55 + uz * 0.12;
+
+    out.eye[0] = ex; out.eye[1] = ey; out.eye[2] = ez;
+    out.target[0] = ex + fx * 50.0;
+    out.target[1] = ey + fy * 50.0;
+    out.target[2] = ez + fz * 50.0;
+    out.up[0] = ux; out.up[1] = uy; out.up[2] = uz;
+
+    out.fovDeg = 72;
+    out.near = 0.15;
+    out.far = 2500;
+    out.distanceM = Math.hypot(ex - px, ey - py, ez - pz);
+  }
+
+  return out;
+}
+
+export function wrapDeg360(deg) {
+  const v = finiteOr(deg, 0) % 360;
+  return v < 0 ? v + 360 : v;
+}
+
+export function wrapSignedDeg180(deg) {
+  return (((finiteOr(deg, 0) + 180) % 360) + 360) % 360 - 180;
+}
+
+export function computeHudTelemetryModel(simState, scenarioObjects = null, cameraInfo = null, uiOptions = null, out = null) {
+  const pose = simState?.pose || {};
+  const vel = simState?.velocity || {};
+  const surf = simState?.surfaces || {};
+  const fc = simState?.fc || {};
+  const status = simState?.status || {};
+
+  const north = finiteOr(pose.north, 0);
+  const east = finiteOr(pose.east, 0);
+  const up = finiteOr(pose.up, 0);
+  const yawDeg = wrapDeg360(pose.yawDeg);
+  const pitchDeg = finiteOr(pose.pitchDeg, 0);
+  const rollDeg = finiteOr(pose.rollDeg, 0);
+
+  const airspeedMs = Math.max(0, finiteOr(vel.airspeedMs, 0));
+  const airspeedKmh = finiteOr(vel.airspeedKmh, airspeedMs * 3.6);
+  const verticalSpeedMs = finiteOr(vel.verticalSpeedMs, 0);
+  const aoaDeg = finiteOr(vel.aoaDeg, 0);
+  const windSpeedMs = Math.max(0, finiteOr(vel.windSpeedMs, 0));
+  const windDirDeg = wrapDeg360(vel.windDirDeg);
+  const throttlePct = Math.round(clamp(finiteOr(surf.throttle, 0), 0, 1) * 100);
+
+  const stallAlphaDeg = finiteOr(status.stallAlphaDeg, 15);
+  const stalled = Boolean(status.stalled);
+  const lowSpeed = !status.onGround && simState?.performance?.stallMarginMs < 2;
+  const altAglM = Math.max(0, up);
+
+  // Active navigation target: scenarioObjects.targetPoint or runway threshold { north: -120, east: 0, up: 0 }
+  const tp = scenarioObjects?.targetPoint;
+  const hasScenarioTarget = Boolean(tp && isFiniteVec3([tp.north, tp.east, 0]));
+  const tgtNorth = hasScenarioTarget ? Number(tp.north) : RUNWAY_SPEC.thresholdNorth;
+  const tgtEast = hasScenarioTarget ? Number(tp.east) : 0;
+  const tgtUp = hasScenarioTarget ? finiteOr(tp.up, 0) : 0;
+
+  const dN = tgtNorth - north;
+  const dE = tgtEast - east;
+  const dU = tgtUp - up;
+  const targetBearingDeg = wrapDeg360(Math.atan2(dE, dN) * RAD2DEG);
+  const targetRelBearingDeg = wrapSignedDeg180(targetBearingDeg - yawDeg);
+  const targetDistanceM = finiteOr(Math.hypot(dN, dE, dU), 0);
+  const targetLabel = hasScenarioTarget ? 'HEDEF' : 'PİST';
+
+  const mode = cameraInfo?.mode || CAMERA_MODES.CHASE;
+  const rawFov = finiteOr(cameraInfo?.fovDeg, 60);
+  const fovDeg = rawFov > 0 ? rawFov : 60;
+  const distanceM = finiteOr(cameraInfo?.distanceM, 0);
+  const headingTowardPilot = Boolean(status.headingTowardPilot);
+
+  const showStallOverlay = uiOptions?.showStallOverlay !== false;
+  const stallWarningText = stalled && showStallOverlay ? 'STALL UYARISI — BURNU İNDİR + GAZ VER!' : '';
+  const reverseCueText = mode === CAMERA_MODES.LOS && headingTowardPilot
+    ? '⇄ TERS GELİŞ (Uçak Size Doğru)'
+    : '';
+
+  const m = out || {};
+  m.airspeedMs = airspeedMs;
+  m.airspeedKmh = airspeedKmh;
+  m.altitudeAglM = altAglM;
+  m.verticalSpeedMs = verticalSpeedMs;
+  m.aoaDeg = aoaDeg;
+  m.rollDeg = rollDeg;
+  m.pitchDeg = pitchDeg;
+  m.yawDeg = yawDeg;
+  m.windSpeedMs = windSpeedMs;
+  m.windDirDeg = windDirDeg;
+  m.throttlePct = throttlePct;
+  m.stalled = stalled;
+  m.stallAlphaDeg = stallAlphaDeg;
+  m.lowSpeed = lowSpeed;
+  m.stallWarningText = stallWarningText;
+  m.targetBearingDeg = targetBearingDeg;
+  m.targetRelBearingDeg = targetRelBearingDeg;
+  m.targetDistanceM = targetDistanceM;
+  m.targetLabel = targetLabel;
+  m.headingTowardPilot = headingTowardPilot;
+  m.reverseCueText = reverseCueText;
+  m.fcStateName = fc.stateName || (fc.armed ? 'ARMED' : 'DISARMED');
+  m.fcModeName = fc.modeName || 'MANUAL';
+  m.armed = Boolean(fc.armed);
+  m.failsafe = Boolean(fc.failsafe || fc.lostComms || fc.state === 10);
+  m.inGroundEffect = Boolean(status.inGroundEffect);
+  m.onGround = Boolean(status.onGround);
+  m.crashed = Boolean(status.crashed);
+  m.cameraMode = mode;
+  m.fovDeg = fovDeg;
+  m.distanceM = distanceM;
+  m.bannerText = uiOptions?.bannerText || '';
+  return m;
+}
+
+export function computeLockHudModel(lockInfo, targetUav = null, viewProj = null, width = 1280, height = 720) {
+  const w = Math.max(1, finiteOr(width, 1280));
+  const h = Math.max(1, finiteOr(height, 720));
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const boxW = clamp(w * 0.46, Math.min(160, w - 24), 440);
+  const boxH = clamp(h * 0.46, Math.min(120, h - 24), 320);
+  const lockBox = {
+    x: cx - boxW * 0.5,
+    y: cy - boxH * 0.5,
+    w: boxW,
+    h: boxH,
+    cx,
+    cy,
+  };
+
+  if (!lockInfo || !lockInfo.active) {
+    return {
+      active: false,
+      inBox: false,
+      locked: false,
+      progressS: 0,
+      requiredS: 4.0,
+      progressRatio: 0,
+      distanceM: 0,
+      boxColor: '#38bdf8',
+      statusLabel: '',
+      lockBox,
+      targetIndicator: null,
+    };
+  }
+
+  const requiredS = Math.max(0.1, finiteOr(lockInfo.requiredS, 4.0));
+  const progressS = clamp(finiteOr(lockInfo.progressS, 0), 0, requiredS);
+  const progressRatio = clamp(progressS / requiredS, 0, 1);
+  const locked = Boolean(lockInfo.locked || progressRatio >= 1);
+  const inBox = Boolean(lockInfo.inBox || locked);
+  const boxColor = locked ? '#4ade80' : inBox ? '#facc15' : '#38bdf8';
+  const statusLabel = locked
+    ? 'KİLİTLENDİ ✓'
+    : `KİLİTLENİYOR ${progressS.toFixed(1)} / ${requiredS.toFixed(1)} s`;
+
+  const distanceM = Math.max(0, finiteOr(lockInfo.distanceM, 0));
+
+  let targetIndicator = null;
+  const pad = 22;
+  const hasExplicitX = lockInfo.targetScreenX !== null && lockInfo.targetScreenX !== undefined &&
+    lockInfo.targetScreenX !== '' && Number.isFinite(Number(lockInfo.targetScreenX));
+  const hasExplicitY = lockInfo.targetScreenY !== null && lockInfo.targetScreenY !== undefined &&
+    lockInfo.targetScreenY !== '' && Number.isFinite(Number(lockInfo.targetScreenY));
+
+  if (hasExplicitX && hasExplicitY) {
+    const rawX = Number(lockInfo.targetScreenX);
+    const rawY = Number(lockInfo.targetScreenY);
+    const onScreen = rawX >= 0 && rawX <= w && rawY >= 0 && rawY <= h;
+    targetIndicator = {
+      x: rawX,
+      y: rawY,
+      drawX: clamp(rawX, pad, Math.max(pad, w - pad)),
+      drawY: clamp(rawY, pad, Math.max(pad, h - pad)),
+      onScreen,
+      offScreen: !onScreen,
+      inFront: true,
+      arrowAngleRad: Math.atan2(rawY - cy, rawX - cx),
+    };
+  } else if (targetUav && viewProj && viewProj.length >= 16) {
+    let worldPos = null;
+    if (isFiniteVec3(targetUav.webglPos)) {
+      worldPos = [Number(targetUav.webglPos[0]), Number(targetUav.webglPos[1]), Number(targetUav.webglPos[2])];
+    } else if (isFiniteVec3([targetUav.north, targetUav.east, targetUav.up ?? 0])) {
+      worldPos = aerospaceToWebgl(targetUav);
+    }
+
+    if (worldPos) {
+      const proj = projectWorldToScreen(worldPos, viewProj, w, h);
+      if (proj.inFront) {
+        const onScreen = proj.x >= 0 && proj.x <= w && proj.y >= 0 && proj.y <= h;
+        targetIndicator = {
+          x: proj.x,
+          y: proj.y,
+          drawX: clamp(proj.x, pad, Math.max(pad, w - pad)),
+          drawY: clamp(proj.y, pad, Math.max(pad, h - pad)),
+          onScreen,
+          offScreen: !onScreen,
+          inFront: true,
+          arrowAngleRad: Math.atan2(proj.y - cy, proj.x - cx),
+        };
+      } else {
+        // Behind camera: project direction onto viewport edge
+        const px = worldPos[0], py = worldPos[1], pz = worldPos[2];
+        const clipX = viewProj[0] * px + viewProj[4] * py + viewProj[8] * pz + viewProj[12];
+        const clipY = viewProj[1] * px + viewProj[5] * py + viewProj[9] * pz + viewProj[13];
+        const dirX = clipX;
+        const dirY = -clipY;
+        const ang = (Math.abs(dirX) + Math.abs(dirY)) > 1e-6 ? Math.atan2(dirY, dirX) : Math.PI * 0.5;
+        const halfW = Math.max(1, cx - pad);
+        const halfH = Math.max(1, cy - pad);
+        const cosA = Math.cos(ang), sinA = Math.sin(ang);
+        const tEdge = Math.min(
+          Math.abs(cosA) > 1e-5 ? halfW / Math.abs(cosA) : 1e6,
+          Math.abs(sinA) > 1e-5 ? halfH / Math.abs(sinA) : 1e6
+        );
+        const edgeX = clamp(cx + cosA * tEdge, pad, Math.max(pad, w - pad));
+        const edgeY = clamp(cy + sinA * tEdge, pad, Math.max(pad, h - pad));
+        targetIndicator = {
+          x: edgeX,
+          y: edgeY,
+          drawX: edgeX,
+          drawY: edgeY,
+          onScreen: false,
+          offScreen: true,
+          inFront: false,
+          arrowAngleRad: ang,
+        };
+      }
+    }
+  }
+
+  return {
+    active: true,
+    inBox,
+    locked,
+    progressS,
+    requiredS,
+    progressRatio,
+    distanceM,
+    boxColor,
+    statusLabel,
+    lockBox,
+    targetIndicator,
+  };
+}
+
+// ============================================================================
+// Procedural Mesh Builders (Static Vertex Buffers, Zero Runtime Allocations)
+// ============================================================================
+
+function createMeshBuilder() {
+  return { pos: [], norm: [], col: [], uv: [], idx: [], vCount: 0 };
+}
+
+function pushVertex(b, px, py, pz, nx, ny, nz, r, g, bl, u = 0, v = 0) {
+  b.pos.push(px, py, pz);
+  b.norm.push(nx, ny, nz);
+  b.col.push(r, g, bl);
+  b.uv.push(u, v);
+  return b.vCount++;
+}
+
+function pushQuad(b, p0, p1, p2, p3, r, g, bl, uv0 = [0, 0], uv1 = [1, 0], uv2 = [1, 1], uv3 = [0, 1]) {
+  const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+  const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  nx /= len; ny /= len; nz /= len;
+
+  const i0 = pushVertex(b, p0[0], p0[1], p0[2], nx, ny, nz, r, g, bl, uv0[0], uv0[1]);
+  const i1 = pushVertex(b, p1[0], p1[1], p1[2], nx, ny, nz, r, g, bl, uv1[0], uv1[1]);
+  const i2 = pushVertex(b, p2[0], p2[1], p2[2], nx, ny, nz, r, g, bl, uv2[0], uv2[1]);
+  const i3 = pushVertex(b, p3[0], p3[1], p3[2], nx, ny, nz, r, g, bl, uv3[0], uv3[1]);
+  b.idx.push(i0, i1, i2, i0, i2, i3);
+}
+
+function pushBox(b, cx, cy, cz, hx, hy, hz, colTop, colSide = colTop, colBottom = colTop) {
+  const x0 = cx - hx, x1 = cx + hx;
+  const y0 = cy - hy, y1 = cy + hy;
+  const z0 = cz - hz, z1 = cz + hz;
+  // +Y top
+  pushQuad(b, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], colTop[0], colTop[1], colTop[2]);
+  // -Y bottom
+  pushQuad(b, [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], colBottom[0], colBottom[1], colBottom[2]);
+  // +Z aft/front
+  pushQuad(b, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], colSide[0], colSide[1], colSide[2]);
+  // -Z forward
+  pushQuad(b, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], colSide[0], colSide[1], colSide[2]);
+  // +X right
+  pushQuad(b, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], colSide[0], colSide[1], colSide[2]);
+  // -X left
+  pushQuad(b, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], colSide[0], colSide[1], colSide[2]);
+}
+
+function pushFrustumZ(b, z0, r0, z1, r1, segs, col0, col1 = col0, cap0 = true, cap1 = true) {
+  const ring0 = [];
+  const ring1 = [];
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    ring0.push([ca * r0, sa * r0, z0, ca, sa]);
+    ring1.push([ca * r1, sa * r1, z1, ca, sa]);
+  }
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    const a0 = ring0[i], a1 = ring0[j], b1 = ring1[j], b0 = ring1[i];
+    const i0 = pushVertex(b, a0[0], a0[1], a0[2], a0[3], a0[4], 0, col0[0], col0[1], col0[2]);
+    const i1 = pushVertex(b, a1[0], a1[1], a1[2], a1[3], a1[4], 0, col0[0], col0[1], col0[2]);
+    const i2 = pushVertex(b, b1[0], b1[1], b1[2], b1[3], b1[4], 0, col1[0], col1[1], col1[2]);
+    const i3 = pushVertex(b, b0[0], b0[1], b0[2], b0[3], b0[4], 0, col1[0], col1[1], col1[2]);
+    b.idx.push(i0, i1, i2, i0, i2, i3);
+  }
+  if (cap0 && r0 > 1e-4) {
+    const cIdx = pushVertex(b, 0, 0, z0, 0, 0, -1, col0[0], col0[1], col0[2]);
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const v0 = pushVertex(b, ring0[j][0], ring0[j][1], z0, 0, 0, -1, col0[0], col0[1], col0[2]);
+      const v1 = pushVertex(b, ring0[i][0], ring0[i][1], z0, 0, 0, -1, col0[0], col0[1], col0[2]);
+      b.idx.push(cIdx, v0, v1);
+    }
+  }
+  if (cap1 && r1 > 1e-4) {
+    const cIdx = pushVertex(b, 0, 0, z1, 0, 0, 1, col1[0], col1[1], col1[2]);
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const v0 = pushVertex(b, ring1[i][0], ring1[i][1], z1, 0, 0, 1, col1[0], col1[1], col1[2]);
+      const v1 = pushVertex(b, ring1[j][0], ring1[j][1], z1, 0, 0, 1, col1[0], col1[1], col1[2]);
+      b.idx.push(cIdx, v0, v1);
+    }
+  }
+}
+
+function pushSphere(b, cx, cy, cz, r, latSegs, lonSegs, col) {
+  const start = b.vCount;
+  for (let lat = 0; lat <= latSegs; lat++) {
+    const v = lat / latSegs;
+    const phi = v * Math.PI;
+    const sp = Math.sin(phi), cp = Math.cos(phi);
+    for (let lon = 0; lon <= lonSegs; lon++) {
+      const u = lon / lonSegs;
+      const theta = u * Math.PI * 2;
+      const nx = sp * Math.cos(theta);
+      const ny = cp;
+      const nz = sp * Math.sin(theta);
+      pushVertex(b, cx + r * nx, cy + r * ny, cz + r * nz, nx, ny, nz, col[0], col[1], col[2], u, v);
+    }
+  }
+  const stride = lonSegs + 1;
+  for (let lat = 0; lat < latSegs; lat++) {
+    for (let lon = 0; lon < lonSegs; lon++) {
+      const a = start + lat * stride + lon;
+      const c = a + stride;
+      b.idx.push(a, c, a + 1, a + 1, c, c + 1);
+    }
+  }
+}
+
+function buildSkyDomeData() {
+  const b = createMeshBuilder();
+  const latSegs = 20, lonSegs = 28, R = 1600;
+  for (let lat = 0; lat <= latSegs; lat++) {
+    const phi = (lat / latSegs) * Math.PI;
+    const sp = Math.sin(phi), cp = Math.cos(phi);
+    for (let lon = 0; lon <= lonSegs; lon++) {
+      const theta = (lon / lonSegs) * Math.PI * 2;
+      const x = R * sp * Math.cos(theta);
+      const y = R * cp;
+      const z = R * sp * Math.sin(theta);
+      pushVertex(b, x, y, z, 0, 1, 0, 1, 1, 1);
+    }
+  }
+  const stride = lonSegs + 1;
+  for (let lat = 0; lat < latSegs; lat++) {
+    for (let lon = 0; lon < lonSegs; lon++) {
+      const a = lat * stride + lon;
+      const c = a + stride;
+      // Inside-facing winding
+      b.idx.push(a, a + 1, c, a + 1, c + 1, c);
+    }
+  }
+  return b;
+}
+
+function buildGroundQuadData() {
+  const b = createMeshBuilder();
+  const N = 12, half = 1200;
+  for (let iz = 0; iz <= N; iz++) {
+    const z = -half + (iz / N) * (half * 2);
+    for (let ix = 0; ix <= N; ix++) {
+      const x = -half + (ix / N) * (half * 2);
+      pushVertex(b, x, 0, z, 0, 1, 0, 1, 1, 1);
+    }
+  }
+  const stride = N + 1;
+  for (let iz = 0; iz < N; iz++) {
+    for (let ix = 0; ix < N; ix++) {
+      const a = iz * stride + ix;
+      const c = a + stride;
+      b.idx.push(a, c, a + 1, a + 1, c, c + 1);
+    }
+  }
+  return b;
+}
+
+function buildUnitShadowQuadData() {
+  const b = createMeshBuilder();
+  pushQuad(b, [-1, 0, 1], [1, 0, 1], [1, 0, -1], [-1, 0, -1], 1, 1, 1);
+  return b;
+}
+
+function buildRunwayStaticData() {
+  const b = createMeshBuilder();
+  const asphalt = [0.14, 0.17, 0.21];
+  const rubber = [0.10, 0.12, 0.15];
+  const white = [0.91, 0.94, 0.97];
+  const cyanGuide = [0.13, 0.83, 0.93];
+  const greenGuide = [0.22, 0.85, 0.45];
+
+  // Subdivided asphalt deck along Z for crisp depth & lighting
+  const zSegs = 24;
+  for (let i = 0; i < zSegs; i++) {
+    const z0 = -120 + (i / zSegs) * 240;
+    const z1 = -120 + ((i + 1) / zSegs) * 240;
+    pushQuad(b, [-9, 0.012, z1], [9, 0.012, z1], [9, 0.012, z0], [-9, 0.012, z0], asphalt[0], asphalt[1], asphalt[2]);
+  }
+  // Subtle rubber touchdown wear strips
+  pushQuad(b, [-3.2, 0.014, 102], [3.2, 0.014, 102], [3.2, 0.014, 66], [-3.2, 0.014, 66], rubber[0], rubber[1], rubber[2]);
+  pushQuad(b, [-3.2, 0.014, -66], [3.2, 0.014, -66], [3.2, 0.014, -102], [-3.2, 0.014, -102], rubber[0], rubber[1], rubber[2]);
+
+  // White edge lines
+  pushQuad(b, [-8.72, 0.016, 119.5], [-8.38, 0.016, 119.5], [-8.38, 0.016, -119.5], [-8.72, 0.016, -119.5], white[0], white[1], white[2]);
+  pushQuad(b, [8.38, 0.016, 119.5], [8.72, 0.016, 119.5], [8.72, 0.016, -119.5], [8.38, 0.016, -119.5], white[0], white[1], white[2]);
+
+  // Threshold piano keys (6 bars each end)
+  for (const zCenter of [113.5, -113.5]) {
+    for (let k = -3; k <= 2; k++) {
+      const xCenter = (k + 0.5) * 2.4;
+      pushQuad(
+        b,
+        [xCenter - 0.55, 0.018, zCenter + 4.8],
+        [xCenter + 0.55, 0.018, zCenter + 4.8],
+        [xCenter + 0.55, 0.018, zCenter - 4.8],
+        [xCenter - 0.55, 0.018, zCenter - 4.8],
+        white[0], white[1], white[2]
+      );
+    }
+  }
+
+  // Touchdown aiming blocks
+  for (const zCenter of [82, -82]) {
+    for (const sx of [-4.2, 4.2]) {
+      pushQuad(
+        b,
+        [sx - 0.8, 0.018, zCenter + 5],
+        [sx + 0.8, 0.018, zCenter + 5],
+        [sx + 0.8, 0.018, zCenter - 5],
+        [sx - 0.8, 0.018, zCenter - 5],
+        white[0], white[1], white[2]
+      );
+    }
+  }
+
+  // Dashed centerline
+  for (let z = -96; z <= 96; z += 16) {
+    pushQuad(b, [-0.28, 0.018, z + 4.0], [0.28, 0.018, z + 4.0], [0.28, 0.018, z - 4.0], [-0.28, 0.018, z - 4.0], white[0], white[1], white[2]);
+  }
+
+  // Approach guide chevrons south of threshold (north = -165..-125 -> z = +125..+165) pointing -Z
+  for (let i = 0; i < 4; i++) {
+    const zTip = 128 + i * 10;
+    const c = i === 0 ? greenGuide : cyanGuide;
+    // Left chevron leg
+    pushQuad(b, [-3.4, 0.022, zTip + 4.2], [-2.5, 0.022, zTip + 4.2], [0.0, 0.022, zTip], [-0.5, 0.022, zTip], c[0], c[1], c[2]);
+    // Right chevron leg
+    pushQuad(b, [2.5, 0.022, zTip + 4.2], [3.4, 0.022, zTip + 4.2], [0.5, 0.022, zTip], [0.0, 0.022, zTip], c[0], c[1], c[2]);
+  }
+
+  // Runway distance sign posts along east = -11.5 m (facing runway/pilot)
+  const postCol = [0.35, 0.40, 0.48];
+  for (const zPos of [100, 50, 0, -50, -100]) {
+    pushBox(b, -11.5, 0.45, zPos - 0.85, 0.05, 0.45, 0.05, postCol);
+    pushBox(b, -11.5, 0.45, zPos + 0.85, 0.05, 0.45, 0.05, postCol);
+  }
+
+  return b;
+}
+
+function buildRunwayLightsData() {
+  const b = createMeshBuilder();
+  const green = [0.13, 0.90, 0.35];
+  const warm = [1.0, 0.92, 0.52];
+  const red = [0.95, 0.25, 0.25];
+
+  // Threshold (z = +120) green lights across width
+  for (let x = -9; x <= 9; x += 3) {
+    pushBox(b, x, 0.12, 120.4, 0.14, 0.12, 0.14, green);
+  }
+  // Departure end (z = -120) red lights across width
+  for (let x = -9; x <= 9; x += 3) {
+    pushBox(b, x, 0.12, -120.4, 0.14, 0.12, 0.14, red);
+  }
+  // Side edge lights every 30 m
+  for (let z = -90; z <= 90; z += 30) {
+    pushBox(b, -9.45, 0.13, z, 0.14, 0.13, 0.14, warm);
+    pushBox(b, 9.45, 0.13, z, 0.14, 0.13, 0.14, warm);
+  }
+  return b;
+}
+
+function buildAirfieldBuildingsData() {
+  const mesh = createMeshBuilder();
+  for (const building of AIRFIELD_BUILDINGS) {
+    for (const { center, half, color } of building.solids) {
+      pushBox(mesh, center[1], -center[2], -center[0], half[1], half[2], half[0], color);
+    }
+  }
+  return mesh;
+}
+
+function buildDistanceSignsData() {
+  // 5 distance signboards at north = [-100, -50, 0, +50, +100] -> z = [+100, +50, 0, -50, -100]
+  // UV atlas has 5 horizontal tiles: u in [i/5, (i+1)/5]
+  const b = createMeshBuilder();
+  const zList = [100, 50, 0, -50, -100];
+  for (let i = 0; i < zList.length; i++) {
+    const z = zList[i];
+    const u0 = i / 5;
+    const u1 = (i + 1) / 5;
+    // Double-sided signboard at x = -11.5 facing both +X (runway) and -X (LOS pilot at east=-28!)
+    pushQuad(b, [-11.45, 0.55, z + 1.1], [-11.45, 0.55, z - 1.1], [-11.45, 1.35, z - 1.1], [-11.45, 1.35, z + 1.1], 1, 1, 1, [u0, 1], [u1, 1], [u1, 0], [u0, 0]);
+    pushQuad(b, [-11.55, 0.55, z - 1.1], [-11.55, 0.55, z + 1.1], [-11.55, 1.35, z + 1.1], [-11.55, 1.35, z - 1.1], 1, 1, 1, [u0, 1], [u1, 1], [u1, 0], [u0, 0]);
+  }
+  return b;
+}
+
+function buildHillsData() {
+  const b = createMeshBuilder();
+  const segs = 40;
+  const baseR = 820;
+  const ridgeCol = [0.24, 0.36, 0.25];
+  const peakCol = [0.34, 0.44, 0.38];
+
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const am = 0.5 * (a0 + a1);
+    const hPeak = 22 + 24 * Math.abs(Math.sin(a0 * 3.0 + 0.7)) + 16 * Math.max(0, Math.cos(a0 * 5.0 - 1.1));
+    const rOuter = baseR + 180 + 70 * Math.sin(a0 * 4.0);
+
+    const p0 = [Math.cos(a0) * baseR, 0, Math.sin(a0) * baseR];
+    const p1 = [Math.cos(a1) * baseR, 0, Math.sin(a1) * baseR];
+    const pm = [Math.cos(am) * (baseR + 75), hPeak, Math.sin(am) * (baseR + 75)];
+    const pOut0 = [Math.cos(a0) * rOuter, 0, Math.sin(a0) * rOuter];
+    const pOut1 = [Math.cos(a1) * rOuter, 0, Math.sin(a1) * rOuter];
+
+    // Inner slope facing runway
+    const idx0 = pushVertex(b, p0[0], p0[1], p0[2], -Math.cos(am), 0.4, -Math.sin(am), ridgeCol[0], ridgeCol[1], ridgeCol[2]);
+    const idx1 = pushVertex(b, p1[0], p1[1], p1[2], -Math.cos(am), 0.4, -Math.sin(am), ridgeCol[0], ridgeCol[1], ridgeCol[2]);
+    const idxm = pushVertex(b, pm[0], pm[1], pm[2], -Math.cos(am), 0.7, -Math.sin(am), peakCol[0], peakCol[1], peakCol[2]);
+    b.idx.push(idx0, idxm, idx1);
+
+    // Outer skirt
+    const o0 = pushVertex(b, pOut0[0], pOut0[1], pOut0[2], Math.cos(am), 0.4, Math.sin(am), ridgeCol[0], ridgeCol[1], ridgeCol[2]);
+    const o1 = pushVertex(b, pOut1[0], pOut1[1], pOut1[2], Math.cos(am), 0.4, Math.sin(am), ridgeCol[0], ridgeCol[1], ridgeCol[2]);
+    b.idx.push(o1, idxm, o0);
+  }
+  return b;
+}
+
+function buildWindsockMastData() {
+  const b = createMeshBuilder();
+  const white = [0.92, 0.94, 0.97];
+  const red = [0.92, 0.22, 0.20];
+  // Vertical striped mast (9 bands of 0.5m -> 4.5m total)
+  for (let i = 0; i < 9; i++) {
+    const y0 = i * 0.5;
+    const y1 = y0 + 0.5;
+    const col = i % 2 === 0 ? red : white;
+    pushBox(b, 0, (y0 + y1) * 0.5, 0, 0.055, 0.25, 0.055, col);
+  }
+  // Top swivel cap
+  pushBox(b, 0, 4.55, 0, 0.08, 0.05, 0.08, [0.35, 0.42, 0.50]);
+  return b;
+}
+
+function buildWindsockSegmentData(r0, r1, len, col) {
+  const b = createMeshBuilder();
+  pushFrustumZ(b, 0, r0, len, r1, 10, col, col, false, false);
+  return b;
+}
+
+function buildAircraftFuselageData() {
+  const b = createMeshBuilder();
+  const whiteTop = [0.89, 0.91, 0.94];
+  const darkBelly = [0.28, 0.34, 0.42];
+  const orangeNose = [0.98, 0.45, 0.09];
+  const canopyCol = [0.06, 0.09, 0.16];
+  const nacelleCol = [0.20, 0.25, 0.33];
+
+  // Streamlined Fuselage sections along Z (-0.52 nose .. +0.58 tail)
+  const sections = [
+    { z: -0.52, rx: 0.015, ry: 0.015, cy: 0.00, colTop: orangeNose, colBot: orangeNose },
+    { z: -0.40, rx: 0.052, ry: 0.046, cy: 0.00, colTop: orangeNose, colBot: orangeNose },
+    { z: -0.22, rx: 0.068, ry: 0.058, cy: 0.00, colTop: whiteTop, colBot: darkBelly },
+    { z: 0.12, rx: 0.068, ry: 0.058, cy: 0.00, colTop: whiteTop, colBot: darkBelly },
+    { z: 0.34, rx: 0.044, ry: 0.040, cy: 0.01, colTop: whiteTop, colBot: darkBelly },
+    { z: 0.58, rx: 0.026, ry: 0.026, cy: 0.02, colTop: whiteTop, colBot: darkBelly },
+  ];
+
+  const segs = 8;
+  for (let s = 0; s < sections.length - 1; s++) {
+    const A = sections[s], B = sections[s + 1];
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = (j / segs) * Math.PI * 2;
+      const sinMid = Math.sin(0.5 * (a0 + a1));
+      const cA = sinMid >= 0 ? A.colTop : A.colBot;
+      const cB = sinMid >= 0 ? B.colTop : B.colBot;
+
+      const p0 = [Math.cos(a0) * A.rx, A.cy + Math.sin(a0) * A.ry, A.z];
+      const p1 = [Math.cos(a1) * A.rx, A.cy + Math.sin(a1) * A.ry, A.z];
+      const p2 = [Math.cos(a1) * B.rx, B.cy + Math.sin(a1) * B.ry, B.z];
+      const p3 = [Math.cos(a0) * B.rx, B.cy + Math.sin(a0) * B.ry, B.z];
+
+      const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+      const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+
+      const i0 = pushVertex(b, p0[0], p0[1], p0[2], nx, ny, nz, cA[0], cA[1], cA[2]);
+      const i1 = pushVertex(b, p1[0], p1[1], p1[2], nx, ny, nz, cA[0], cA[1], cA[2]);
+      const i2 = pushVertex(b, p2[0], p2[1], p2[2], nx, ny, nz, cB[0], cB[1], cB[2]);
+      const i3 = pushVertex(b, p3[0], p3[1], p3[2], nx, ny, nz, cB[0], cB[1], cB[2]);
+      b.idx.push(i0, i1, i2, i0, i2, i3);
+    }
+  }
+  const aft = sections[sections.length - 1];
+  pushBox(b, 0, aft.cy, aft.z, aft.rx * 0.7, aft.ry * 0.7, 0.01, whiteTop);
+
+  // Dorsal glossy canopy
+  pushBox(b, 0, 0.058, -0.21, 0.044, 0.028, 0.125, canopyCol, canopyCol, canopyCol);
+
+  // Landing gear skids/wheel strut cue underneath
+  pushBox(b, 0, -0.095, -0.14, 0.012, 0.045, 0.015, nacelleCol);
+  pushBox(b, 0, -0.145, -0.14, 0.018, 0.032, 0.032, [0.1, 0.12, 0.15]);
+
+  return b;
+}
+
+function buildAircraftWingData() {
+  const b = createMeshBuilder();
+  const leftWingCol = [0.15, 0.39, 0.92];
+  const rightWingCol = [0.23, 0.51, 0.96];
+  const bellyWingCol = [0.12, 0.23, 0.54];
+  const bellyStripe = [0.98, 0.80, 0.08];
+  const redTip = [0.94, 0.27, 0.27];
+  const greenTip = [0.13, 0.77, 0.37];
+
+  function addWingPanel(x0, x1, z0, z1, topCol, botCol) {
+    const y0 = 0.012 + Math.abs(x0) * 0.024;
+    const y1 = 0.012 + Math.abs(x1) * 0.024;
+    const h = 0.015;
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+    const ya = x0 < x1 ? y0 : y1;
+    const yb = x0 < x1 ? y1 : y0;
+    pushQuad(b, [xa, ya + h, z1], [xb, yb + h, z1], [xb, yb + h, z0], [xa, ya + h, z0], topCol[0], topCol[1], topCol[2]);
+    pushQuad(b, [xa, ya - h, z0], [xb, yb - h, z0], [xb, yb - h, z1], [xa, ya - h, z1], botCol[0], botCol[1], botCol[2]);
+    pushQuad(b, [xb, yb - h, z0], [xa, ya - h, z0], [xa, ya + h, z0], [xb, yb + h, z0], topCol[0], topCol[1], topCol[2]);
+    pushQuad(b, [xa, ya - h, z1], [xb, yb - h, z1], [xb, yb + h, z1], [xa, ya + h, z1], topCol[0], topCol[1], topCol[2]);
+    pushQuad(b, [xa, ya - h, z0], [xa, ya - h, z1], [xa, ya + h, z1], [xa, ya + h, z0], topCol[0], topCol[1], topCol[2]);
+    pushQuad(b, [xb, yb - h, z1], [xb, yb - h, z0], [xb, yb + h, z0], [xb, yb + h, z1], topCol[0], topCol[1], topCol[2]);
+  }
+
+  // Inboard full chord [-0.34, +0.34]
+  addWingPanel(-0.34, -0.04, -0.11, 0.14, leftWingCol, bellyWingCol);
+  addWingPanel(0.04, 0.34, -0.11, 0.14, rightWingCol, bellyWingCol);
+  // Mid-outboard leading box [-0.59, -0.34] & [0.34, 0.59] (cutout for moving ailerons)
+  addWingPanel(-0.59, -0.34, -0.11, 0.085, leftWingCol, bellyStripe);
+  addWingPanel(0.34, 0.59, -0.11, 0.085, rightWingCol, bellyStripe);
+  // RED left wingtip [-0.70, -0.59]
+  addWingPanel(-0.70, -0.59, -0.095, 0.13, redTip, redTip);
+  // GREEN right wingtip [0.59, 0.70]
+  addWingPanel(0.59, 0.70, -0.095, 0.13, greenTip, greenTip);
+
+  return b;
+}
+
+function buildAircraftNacelleData() {
+  const b = createMeshBuilder();
+  const nacelleCol = [0.20, 0.25, 0.33];
+  const cowlCol = [0.58, 0.64, 0.72];
+  // Centered at [0, 0, 0] (placed at wing mount [±0.28*spanScale, 0.022, -0.10 - 0.11*(chordScale-1)])
+  pushBox(b, 0, 0, 0, 0.032, 0.030, 0.09, nacelleCol, nacelleCol, nacelleCol);
+  pushBox(b, 0, 0, -0.095, 0.026, 0.025, 0.015, cowlCol, cowlCol, cowlCol);
+  return b;
+}
+
+function buildVTailFinData(side) {
+  const b = createMeshBuilder();
+  const isRight = side === 'right';
+  const col = isRight ? [0.98, 0.75, 0.14] : [0.96, 0.62, 0.04];
+  const dir = isRight ? 1 : -1;
+  // Fin-local coordinates: x in [0, ±0.26], z in [-0.065, +0.035] up to hinge z = +0.035
+  pushBox(b, dir * 0.13, 0, -0.015, 0.13, 0.008, 0.050, col, col, col);
+  return b;
+}
+
+function buildTargetUavBodyData() {
+  // High-contrast orange (#f97316) & crimson (#dc2626) Teknofest Savaşan İHA Target UAV
+  const b = createMeshBuilder();
+  const orange = [0.98, 0.45, 0.09];
+  const crimson = [0.86, 0.15, 0.15];
+  const darkBelly = [0.18, 0.12, 0.14];
+  const canopyCol = [0.05, 0.07, 0.12];
+  const cowlCol = [0.24, 0.24, 0.28];
+
+  const sections = [
+    { z: -0.56, rx: 0.016, ry: 0.016, cy: 0.00, colTop: crimson, colBot: crimson },
+    { z: -0.42, rx: 0.054, ry: 0.048, cy: 0.00, colTop: crimson, colBot: crimson },
+    { z: -0.22, rx: 0.070, ry: 0.060, cy: 0.00, colTop: orange, colBot: darkBelly },
+    { z: 0.14, rx: 0.070, ry: 0.060, cy: 0.00, colTop: orange, colBot: darkBelly },
+    { z: 0.38, rx: 0.042, ry: 0.038, cy: 0.01, colTop: orange, colBot: darkBelly },
+    { z: 0.62, rx: 0.024, ry: 0.024, cy: 0.02, colTop: crimson, colBot: darkBelly },
+  ];
+
+  const segs = 8;
+  for (let s = 0; s < sections.length - 1; s++) {
+    const A = sections[s], B = sections[s + 1];
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = (j / segs) * Math.PI * 2;
+      const sinMid = Math.sin(0.5 * (a0 + a1));
+      const cA = sinMid >= 0 ? A.colTop : A.colBot;
+      const cB = sinMid >= 0 ? B.colTop : B.colBot;
+
+      const p0 = [Math.cos(a0) * A.rx, A.cy + Math.sin(a0) * A.ry, A.z];
+      const p1 = [Math.cos(a1) * A.rx, A.cy + Math.sin(a1) * A.ry, A.z];
+      const p2 = [Math.cos(a1) * B.rx, B.cy + Math.sin(a1) * B.ry, B.z];
+      const p3 = [Math.cos(a0) * B.rx, B.cy + Math.sin(a0) * B.ry, B.z];
+
+      const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+      const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+
+      const i0 = pushVertex(b, p0[0], p0[1], p0[2], nx, ny, nz, cA[0], cA[1], cA[2]);
+      const i1 = pushVertex(b, p1[0], p1[1], p1[2], nx, ny, nz, cA[0], cA[1], cA[2]);
+      const i2 = pushVertex(b, p2[0], p2[1], p2[2], nx, ny, nz, cB[0], cB[1], cB[2]);
+      const i3 = pushVertex(b, p3[0], p3[1], p3[2], nx, ny, nz, cB[0], cB[1], cB[2]);
+      b.idx.push(i0, i1, i2, i0, i2, i3);
+    }
+  }
+  const aft = sections[sections.length - 1];
+  pushBox(b, 0, aft.cy, aft.z, aft.rx * 0.7, aft.ry * 0.7, 0.01, crimson);
+  pushBox(b, 0, 0.058, -0.20, 0.044, 0.028, 0.125, canopyCol, canopyCol, canopyCol);
+  pushBox(b, 0, 0.0, -0.57, 0.026, 0.026, 0.015, cowlCol, cowlCol, cowlCol);
+
+  // Main wing (1.45 m span, high-contrast orange with crimson outer tips)
+  pushBox(b, 0, 0.018, 0.02, 0.56, 0.016, 0.125, orange, orange, darkBelly);
+  pushBox(b, -0.64, 0.022, 0.025, 0.09, 0.015, 0.11, crimson, crimson, crimson);
+  pushBox(b, 0.64, 0.022, 0.025, 0.09, 0.015, 0.11, crimson, crimson, crimson);
+
+  // Conventional high-visibility crimson horizontal & vertical tailplane
+  pushBox(b, 0, 0.025, 0.56, 0.25, 0.010, 0.065, crimson, crimson, darkBelly);
+  pushBox(b, 0, 0.11, 0.56, 0.010, 0.095, 0.065, crimson, orange, crimson);
+
+  return b;
+}
+
+function buildUnitSphereData(radius, col) {
+  const b = createMeshBuilder();
+  pushSphere(b, 0, 0, 0, radius, 8, 12, col);
+  return b;
+}
+
+function buildAileronData() {
+  const b = createMeshBuilder();
+  // Local to hinge line at z = 0: span x in [-0.12, +0.12], chord z in [0, +0.055]
+  pushBox(b, 0, 0, 0.0275, 0.12, 0.011, 0.0275, [0.58, 0.77, 0.99], [0.85, 0.92, 1.0], [0.22, 0.38, 0.72]);
+  return b;
+}
+
+function buildTaileronData(side) {
+  const b = createMeshBuilder();
+  // In fin-local space centered at hinge z = +0.035 -> trailing edge z in [0.035, 0.095]
+  const dir = side === 'right' ? 1 : -1;
+  const cx = dir * 0.13;
+  pushBox(b, cx, 0, 0.065, 0.125, 0.008, 0.030, [0.99, 0.88, 0.28], [1.0, 0.95, 0.55], [0.96, 0.70, 0.08]);
+  return b;
+}
+
+function buildPropBladesData() {
+  const b = createMeshBuilder();
+  // 2-blade propeller along X in local XY plane (radius 0.12 m), centered at [0,0,0]
+  const bladeCol = [0.14, 0.17, 0.22];
+  const tipCol = [0.98, 0.80, 0.08];
+  pushBox(b, 0, 0, 0, 0.095, 0.011, 0.004, bladeCol);
+  pushBox(b, -0.108, 0, 0, 0.014, 0.010, 0.004, tipCol);
+  pushBox(b, 0.108, 0, 0, 0.014, 0.010, 0.004, tipCol);
+  // Hub spinner
+  pushBox(b, 0, 0, -0.008, 0.014, 0.014, 0.014, [0.85, 0.88, 0.92]);
+  return b;
+}
+
+function buildPropBlurDiscData() {
+  const b = createMeshBuilder();
+  const segs = 20, r = 0.12;
+  const col = [0.98, 0.82, 0.18];
+  const cFront = pushVertex(b, 0, 0, 0.001, 0, 0, 1, col[0], col[1], col[2]);
+  const cBack = pushVertex(b, 0, 0, -0.001, 0, 0, -1, col[0], col[1], col[2]);
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const f0 = pushVertex(b, Math.cos(a0) * r, Math.sin(a0) * r, 0.001, 0, 0, 1, col[0], col[1], col[2]);
+    const f1 = pushVertex(b, Math.cos(a1) * r, Math.sin(a1) * r, 0.001, 0, 0, 1, col[0], col[1], col[2]);
+    b.idx.push(cFront, f0, f1);
+    const b0 = pushVertex(b, Math.cos(a0) * r, Math.sin(a0) * r, -0.001, 0, 0, -1, col[0], col[1], col[2]);
+    const b1 = pushVertex(b, Math.cos(a1) * r, Math.sin(a1) * r, -0.001, 0, 0, -1, col[0], col[1], col[2]);
+    b.idx.push(cBack, b1, b0);
+  }
+  return b;
+}
+
+function buildGateRingData() {
+  const b = createMeshBuilder();
+  const segs = 16;
+  const R = 1.0, tube = 0.075;
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const xm = Math.cos(0.5 * (a0 + a1)) * R;
+    const ym = Math.sin(0.5 * (a0 + a1)) * R;
+    const dx = Math.cos(a1) * R - Math.cos(a0) * R;
+    const dy = Math.sin(a1) * R - Math.sin(a0) * R;
+    const segLen = Math.hypot(dx, dy);
+    // Build segment box oriented tangentially in XY plane
+    const tx = dx / segLen, ty = dy / segLen;
+    const nx = -ty, ny = tx;
+    const halfL = segLen * 0.54;
+    const p0 = [xm - tx * halfL - nx * tube, ym - ty * halfL - ny * tube, tube];
+    const p1 = [xm + tx * halfL - nx * tube, ym + ty * halfL - ny * tube, tube];
+    const p2 = [xm + tx * halfL + nx * tube, ym + ty * halfL + ny * tube, tube];
+    const p3 = [xm - tx * halfL + nx * tube, ym - ty * halfL + ny * tube, tube];
+    const q0 = [p0[0], p0[1], -tube];
+    const q1 = [p1[0], p1[1], -tube];
+    const q2 = [p2[0], p2[1], -tube];
+    const q3 = [p3[0], p3[1], -tube];
+    pushQuad(b, p0, p1, p2, p3, 1, 1, 1);
+    pushQuad(b, q3, q2, q1, q0, 1, 1, 1);
+    pushQuad(b, q0, q1, p1, p0, 1, 1, 1);
+    pushQuad(b, p3, p2, q2, q3, 1, 1, 1);
+  }
+  return b;
+}
+
+function buildArrowData() {
+  const b = createMeshBuilder();
+  // Forward chevron arrow pointing -Z
+  pushBox(b, 0, 0, 0.15, 0.08, 0.05, 0.25, [1, 1, 1]);
+  // Left & right swept arrowhead blades
+  pushBox(b, -0.11, 0, -0.22, 0.07, 0.045, 0.18, [1, 1, 1]);
+  pushBox(b, 0.11, 0, -0.22, 0.07, 0.045, 0.18, [1, 1, 1]);
+  pushBox(b, 0, 0, -0.34, 0.09, 0.05, 0.12, [1, 1, 1]);
+  return b;
+}
+
+function buildBeaconPillarData() {
+  const b = createMeshBuilder();
+  // Vertical translucent beacon pillar along Y [0..14]
+  pushBox(b, 0, 7.0, 0, 0.22, 7.0, 0.22, [1, 1, 1]);
+  return b;
+}
+
+function buildDiamondData() {
+  const b = createMeshBuilder();
+  const top = [0, 0.85, 0], bot = [0, -0.85, 0];
+  const pts = [[0.55, 0, 0], [0, 0, 0.55], [-0.55, 0, 0], [0, 0, -0.55]];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    pushQuad(b, pts[i], pts[j], top, top, 1, 1, 1);
+    pushQuad(b, pts[j], pts[i], bot, bot, 1, 1, 1);
+  }
+  return b;
+}
+
+// ============================================================================
+// WebGL2 Renderer & Canvas2D HUD Class
+// ============================================================================
+
+export class VTailRenderer {
+  constructor(webglCanvas, hudCanvas) {
+    this.webglCanvas = webglCanvas || null;
+    this.hudCanvas = hudCanvas || null;
+    this.hudCtx = this.hudCanvas?.getContext?.('2d') ?? null;
+
+    this.gl = null;
+    this.glAvailable = false;
+    this.glError = null;
+    this.gpuName = 'WebGL2 kullanılamıyor';
+    this.disposed = false;
+
+    this.cameraMode = CAMERA_MODES.CHASE;
+    this.cssWidth = 0;
+    this.cssHeight = 0;
+    this.dpr = 1;
+
+    this.scenarioObjects = { gates: [], targetPoint: null, targetUav: null, lockInfo: null };
+    this._geom = {
+      wingspanM: 1.4,
+      wingAreaM2: 0.35,
+      meanChordM: 0.25,
+      vTailDihedralDeg: 45,
+      spanScale: 1.0,
+      chordScale: 1.0,
+    };
+    this._timeS = 0;
+    this._impactStart = null;
+    this._propAngleRad = 0;
+
+    // Pre-allocated scratch matrices/vectors/state (zero per-frame GC churn)
+    this._mProj = mat4Identity();
+    this._mView = mat4Identity();
+    this._mViewProj = mat4Identity();
+    this._mModel = mat4Identity();
+    this._mPart = mat4Identity();
+    this._mTmpA = mat4Identity();
+    this._mNormal = new Float32Array(9);
+    this._vCamPos = new Float32Array(3);
+    this._tintScratch = new Float32Array(4);
+    this._emissiveScratch = new Float32Array(3);
+
+    this._camState = {
+      mode: CAMERA_MODES.CHASE,
+      eye: [0, 2, 5],
+      target: [0, 0, 0],
+      up: [0, 1, 0],
+      fovDeg: 60,
+      near: 0.15,
+      far: 2500,
+      distanceM: 4.5,
+      initialized: false,
+      lastAircraftPos: [0, 0, 0],
+    };
+
+    this._hudModel = {};
+    this._hudGradCache = { h: 0, skyGrad: null, gndGrad: null };
+
+    // GL resource tracking for idempotent dispose()
+    this._programs = [];
+    this._shaders = [];
+    this._vaos = [];
+    this._buffers = [];
+    this._textures = [];
+
+    this._initWebGL2();
+    if (!this.glAvailable) {
+      this._drawDiagnosticOverlay();
+    }
+  }
+
+  _initWebGL2() {
+    if (!this.webglCanvas || typeof this.webglCanvas.getContext !== 'function') {
+      this.glError = 'WebGL2 canvas elementi bulunamadı.';
+      return;
+    }
+
+    try {
+      const gl = this.webglCanvas.getContext('webgl2', {
+        antialias: true,
+        alpha: false,
+        depth: true,
+        powerPreference: 'high-performance',
+      });
+
+      if (!gl) {
+        this.glError = 'Tarayıcı veya GPU WebGL2 bağlamını başlatamadı.';
+        return;
+      }
+
+      this.gl = gl;
+      const info = gl.getExtension?.('WEBGL_debug_renderer_info');
+      const name = info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+      this.gpuName = name || 'Tarayıcı kart adını paylaşmıyor';
+
+      // Compile 4 shader programs
+      this._progMain = this._createProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
+      this._uMain = {
+        viewProj: gl.getUniformLocation(this._progMain, 'uViewProj'),
+        model: gl.getUniformLocation(this._progMain, 'uModel'),
+        normalMat: gl.getUniformLocation(this._progMain, 'uNormalMat'),
+        sunDir: gl.getUniformLocation(this._progMain, 'uSunDir'),
+        camPos: gl.getUniformLocation(this._progMain, 'uCamPos'),
+        fogColor: gl.getUniformLocation(this._progMain, 'uFogColor'),
+        fogDensity: gl.getUniformLocation(this._progMain, 'uFogDensity'),
+        tint: gl.getUniformLocation(this._progMain, 'uTint'),
+        emissive: gl.getUniformLocation(this._progMain, 'uEmissive'),
+        specPower: gl.getUniformLocation(this._progMain, 'uSpecPower'),
+        specStrength: gl.getUniformLocation(this._progMain, 'uSpecStrength'),
+        useTexture: gl.getUniformLocation(this._progMain, 'uUseTexture'),
+        runwayMaterial: gl.getUniformLocation(this._progMain, 'uRunwayMaterial'),
+        tex: gl.getUniformLocation(this._progMain, 'uTex'),
+      };
+      gl.useProgram(this._progMain);
+      gl.uniform1i(this._uMain.tex, 0);
+
+      this._progGround = this._createProgram(gl, GROUND_VERTEX_SHADER_SRC, GROUND_SHADER_SRC);
+      gl.useProgram(this._progGround);
+      gl.uniform4fv(gl.getUniformLocation(this._progGround, 'uBuildings[0]'), new Float32Array(
+        AIRFIELD_BUILDINGS.flatMap(b => [b.east, -b.north, b.halfEast, b.halfNorth, b.height, 0, 0, 0])));
+      this._uGround = {
+        viewProj: gl.getUniformLocation(this._progGround, 'uViewProj'),
+        model: gl.getUniformLocation(this._progGround, 'uModel'),
+        sunDir: gl.getUniformLocation(this._progGround, 'uSunDir'),
+        camPos: gl.getUniformLocation(this._progGround, 'uCamPos'),
+        fogColor: gl.getUniformLocation(this._progGround, 'uFogColor'),
+        fogDensity: gl.getUniformLocation(this._progGround, 'uFogDensity'),
+      };
+
+      this._progSky = this._createProgram(gl, SKY_VERTEX_SHADER_SRC, SKY_SHADER_SRC);
+      this._uSky = {
+        viewProj: gl.getUniformLocation(this._progSky, 'uViewProj'),
+        model: gl.getUniformLocation(this._progSky, 'uModel'),
+        sunDir: gl.getUniformLocation(this._progSky, 'uSunDir'),
+        fogColor: gl.getUniformLocation(this._progSky, 'uFogColor'),
+        time: gl.getUniformLocation(this._progSky, 'uTime'),
+      };
+
+      this._progShadow = this._createProgram(gl, SHADOW_VERTEX_SHADER_SRC, SHADOW_SHADER_SRC);
+      this._uShadow = {
+        viewProj: gl.getUniformLocation(this._progShadow, 'uViewProj'),
+        model: gl.getUniformLocation(this._progShadow, 'uModel'),
+        blur: gl.getUniformLocation(this._progShadow, 'uBlur'),
+        alpha: gl.getUniformLocation(this._progShadow, 'uAlpha'),
+      };
+
+      // Upload static scene & aircraft VAOs
+      this._meshSky = this._uploadMesh(gl, buildSkyDomeData(), true);
+      this._meshGround = this._uploadMesh(gl, buildGroundQuadData(), true);
+      this._meshShadow = this._uploadMesh(gl, buildUnitShadowQuadData(), true);
+      this._meshRunway = this._uploadMesh(gl, buildRunwayStaticData());
+      this._meshBuildings = this._uploadMesh(gl, buildAirfieldBuildingsData());
+      this._meshImpact = this._uploadMesh(gl, buildUnitSphereData(1, [1, 1, 1]));
+      this._meshRunwayLights = this._uploadMesh(gl, buildRunwayLightsData());
+      this._meshSigns = this._uploadMesh(gl, buildDistanceSignsData());
+      this._meshHills = this._uploadMesh(gl, buildHillsData());
+      this._meshWindsockMast = this._uploadMesh(gl, buildWindsockMastData());
+      this._meshWindsockSegs = [
+        this._uploadMesh(gl, buildWindsockSegmentData(0.18, 0.158, 0.34, [0.98, 0.45, 0.09])),
+        this._uploadMesh(gl, buildWindsockSegmentData(0.158, 0.136, 0.34, [0.96, 0.98, 0.99])),
+        this._uploadMesh(gl, buildWindsockSegmentData(0.136, 0.114, 0.34, [0.98, 0.45, 0.09])),
+        this._uploadMesh(gl, buildWindsockSegmentData(0.114, 0.092, 0.34, [0.96, 0.98, 0.99])),
+        this._uploadMesh(gl, buildWindsockSegmentData(0.092, 0.070, 0.34, [0.98, 0.45, 0.09])),
+      ];
+
+      this._meshAircraftFuselage = this._uploadMesh(gl, buildAircraftFuselageData());
+      this._meshAircraftWing = this._uploadMesh(gl, buildAircraftWingData());
+      this._meshAircraftNacelle = this._uploadMesh(gl, buildAircraftNacelleData());
+      this._meshVTailFinL = this._uploadMesh(gl, buildVTailFinData('left'));
+      this._meshVTailFinR = this._uploadMesh(gl, buildVTailFinData('right'));
+      this._meshTargetUavBody = this._uploadMesh(gl, buildTargetUavBodyData());
+      this._meshNavLeft = this._uploadMesh(gl, buildUnitSphereData(0.022, [0.98, 0.25, 0.25]));
+      this._meshNavRight = this._uploadMesh(gl, buildUnitSphereData(0.022, [0.18, 0.92, 0.42]));
+      this._meshAileron = this._uploadMesh(gl, buildAileronData());
+      this._meshTaileronL = this._uploadMesh(gl, buildTaileronData('left'));
+      this._meshTaileronR = this._uploadMesh(gl, buildTaileronData('right'));
+      this._meshPropBlades = this._uploadMesh(gl, buildPropBladesData());
+      this._meshPropBlur = this._uploadMesh(gl, buildPropBlurDiscData());
+      this._meshGateRing = this._uploadMesh(gl, buildGateRingData());
+      this._meshGateArrow = this._uploadMesh(gl, buildArrowData());
+      this._meshBeaconPillar = this._uploadMesh(gl, buildBeaconPillarData());
+      this._meshDiamond = this._uploadMesh(gl, buildDiamondData());
+
+      this._signsTexture = this._createDistanceSignsTexture(gl);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.clearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0);
+
+      this.glAvailable = true;
+      this.glError = null;
+      this.resize();
+    } catch (err) {
+      this.glAvailable = false;
+      this.glError = err?.message || String(err);
+    }
+  }
+
+  _compileShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    if (!sh) throw new Error('WebGL2 shader nesnesi oluşturulamadı.');
+    this._shaders.push(sh);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh) || 'Bilinmeyen shader derleme hatası';
+      throw new Error(`Shader derleme hatası: ${log}`);
+    }
+    return sh;
+  }
+
+  _createProgram(gl, vsSrc, fsSrc) {
+    const vs = this._compileShader(gl, gl.VERTEX_SHADER, vsSrc);
+    const fs = this._compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    if (!prog) throw new Error('WebGL2 program nesnesi oluşturulamadı.');
+    this._programs.push(prog);
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(prog) || 'Bilinmeyen program link hatası';
+      throw new Error(`Program link hatası: ${log}`);
+    }
+    return prog;
+  }
+
+  _uploadMesh(gl, mesh, posOnly = false) {
+    const vao = gl.createVertexArray();
+    this._vaos.push(vao);
+    gl.bindVertexArray(vao);
+
+    const vboPos = gl.createBuffer();
+    this._buffers.push(vboPos);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.pos), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+
+    if (!posOnly) {
+      const vboNorm = gl.createBuffer();
+      this._buffers.push(vboNorm);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.norm), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+
+      const vboCol = gl.createBuffer();
+      this._buffers.push(vboCol);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vboCol);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.col), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+
+      const vboUv = gl.createBuffer();
+      this._buffers.push(vboUv);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vboUv);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.uv), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
+    }
+
+    const ebo = gl.createBuffer();
+    this._buffers.push(ebo);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    const useUint32 = mesh.vCount > 65535;
+    gl.bufferData(
+      gl.ELEMENT_ARRAY_BUFFER,
+      useUint32 ? new Uint32Array(mesh.idx) : new Uint16Array(mesh.idx),
+      gl.STATIC_DRAW
+    );
+
+    gl.bindVertexArray(null);
+    return {
+      vao,
+      count: mesh.idx.length,
+      indexType: useUint32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
+    };
+  }
+
+  _createDistanceSignsTexture(gl) {
+    const tex = gl.createTexture();
+    this._textures.push(tex);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const doc = globalThis.document;
+    if (doc && typeof doc.createElement === 'function') {
+      const c = doc.createElement('canvas');
+      c.width = 512;
+      c.height = 128;
+      const ctx = c.getContext?.('2d');
+      if (ctx) {
+        const labels = ['-100m', '-50m', '0m', '+50m', '+100m'];
+        const tileW = 512 / 5;
+        for (let i = 0; i < 5; i++) {
+          const x = i * tileW;
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(x, 0, tileW, 128);
+          ctx.strokeStyle = '#facc15';
+          ctx.lineWidth = 4;
+          ctx.strokeRect(x + 4, 4, tileW - 8, 120);
+          ctx.fillStyle = '#facc15';
+          ctx.font = 'bold 28px Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(labels[i], x + tileW * 0.5, 64);
+        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        return tex;
+      }
+    }
+
+    // Fallback solid 2x2 texture when offscreen DOM canvas is unavailable
+    const fallback = new Uint8Array([
+      250, 204, 21, 255, 250, 204, 21, 255,
+      250, 204, 21, 255, 250, 204, 21, 255,
+    ]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, fallback);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
+  resize() {
+    if (this.disposed) return false;
+    const canvas = this.webglCanvas || this.hudCanvas;
+    if (!canvas) return false;
+
+    let w = 0;
+    let h = 0;
+    if (typeof canvas.getBoundingClientRect === 'function') {
+      const rect = canvas.getBoundingClientRect();
+      w = Number(rect?.width) || 0;
+      h = Number(rect?.height) || 0;
+    }
+    if (w <= 0 || h <= 0) {
+      w = Number(canvas.clientWidth) || Number(canvas.width) || 0;
+      h = Number(canvas.clientHeight) || Number(canvas.height) || 0;
+    }
+    if (w <= 0 || h <= 0) {
+      return false;
+    }
+
+    const rawDpr = globalThis.window?.devicePixelRatio || 1;
+    const dpr = clamp(Number(rawDpr) || 1, 1, 2);
+    const pxW = Math.max(1, Math.round(w * dpr));
+    const pxH = Math.max(1, Math.round(h * dpr));
+
+    this.cssWidth = w;
+    this.cssHeight = h;
+    this.dpr = dpr;
+
+    if (this.webglCanvas) {
+      if (this.webglCanvas.width !== pxW) this.webglCanvas.width = pxW;
+      if (this.webglCanvas.height !== pxH) this.webglCanvas.height = pxH;
+    }
+    if (this.hudCanvas) {
+      if (this.hudCanvas.width !== pxW) this.hudCanvas.width = pxW;
+      if (this.hudCanvas.height !== pxH) this.hudCanvas.height = pxH;
+    }
+
+    if (this.hudCtx && typeof this.hudCtx.setTransform === 'function') {
+      this.hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    if (this.glAvailable && this.gl) {
+      this.gl.viewport(0, 0, pxW, pxH);
+    }
+    if (!this.glAvailable) {
+      this._drawDiagnosticOverlay();
+    }
+    return true;
+  }
+
+  setCameraMode(mode) {
+    if (mode !== CAMERA_MODES.LOS && mode !== CAMERA_MODES.CHASE && mode !== CAMERA_MODES.FPV) {
+      return false;
+    }
+    if (this.cameraMode !== mode) {
+      this.cameraMode = mode;
+      this._camState.initialized = false;
+    }
+    return true;
+  }
+
+  setAircraftGeometry(cfg) {
+    if (!cfg || typeof cfg !== 'object') {
+      this._geom.wingspanM = 1.4;
+      this._geom.wingAreaM2 = 0.35;
+      this._geom.meanChordM = 0.25;
+      this._geom.vTailDihedralDeg = 45;
+      this._geom.spanScale = 1.0;
+      this._geom.chordScale = 1.0;
+      return this.getAircraftGeometry();
+    }
+
+    const rawSpan = cfg.wingspanM !== undefined ? finiteOr(cfg.wingspanM, this._geom.wingspanM) : this._geom.wingspanM;
+    const rawArea = cfg.wingAreaM2 !== undefined ? finiteOr(cfg.wingAreaM2, this._geom.wingAreaM2) : this._geom.wingAreaM2;
+    const rawDih = cfg.vTailDihedralDeg !== undefined ? finiteOr(cfg.vTailDihedralDeg, this._geom.vTailDihedralDeg) : this._geom.vTailDihedralDeg;
+
+    const wingspanM = clamp(rawSpan, 0.6, 5.0);
+    const wingAreaM2 = clamp(rawArea, 0.1, 3.0);
+    const vTailDihedralDeg = clamp(rawDih, 15, 75);
+    const meanChordM = wingAreaM2 / wingspanM;
+
+    this._geom.wingspanM = wingspanM;
+    this._geom.wingAreaM2 = wingAreaM2;
+    this._geom.meanChordM = meanChordM;
+    this._geom.vTailDihedralDeg = vTailDihedralDeg;
+    this._geom.spanScale = wingspanM / 1.4;
+    this._geom.chordScale = meanChordM / 0.25;
+    return this.getAircraftGeometry();
+  }
+
+  getAircraftGeometry() {
+    return {
+      wingspanM: this._geom.wingspanM,
+      wingAreaM2: this._geom.wingAreaM2,
+      meanChordM: this._geom.meanChordM,
+      vTailDihedralDeg: this._geom.vTailDihedralDeg,
+      spanScale: this._geom.spanScale,
+      chordScale: this._geom.chordScale,
+    };
+  }
+
+  setScenarioObjects(objects) {
+    const inGates = Array.isArray(objects?.gates) ? objects.gates : [];
+    const outGates = this.scenarioObjects.gates;
+    outGates.length = 0;
+    for (let i = 0; i < inGates.length; i++) {
+      const g = inGates[i];
+      if (!g) continue;
+      outGates.push({
+        north: finiteOr(g.north, 0),
+        east: finiteOr(g.east, 0),
+        up: finiteOr(g.up, 0),
+        yawDeg: finiteOr(g.yawDeg, 0),
+        radiusM: Math.max(1, finiteOr(g.radiusM, 8)),
+        active: Boolean(g.active),
+        passed: Boolean(g.passed),
+      });
+    }
+
+    const tp = objects?.targetPoint;
+    if (tp && isFiniteVec3([tp.north, tp.east, 0])) {
+      this.scenarioObjects.targetPoint = {
+        north: Number(tp.north),
+        east: Number(tp.east),
+        up: finiteOr(tp.up, 0),
+      };
+    } else {
+      this.scenarioObjects.targetPoint = null;
+    }
+
+    const tu = objects?.targetUav;
+    if (tu && (isFiniteVec3(tu.webglPos) || isFiniteVec3([tu.north, tu.east, tu.up ?? 0]))) {
+      const wp = isFiniteVec3(tu.webglPos)
+        ? [Number(tu.webglPos[0]), Number(tu.webglPos[1]), Number(tu.webglPos[2])]
+        : aerospaceToWebgl(tu);
+      this.scenarioObjects.targetUav = {
+        webglPos: wp,
+        forward: isValidVec3(tu.forward) ? [tu.forward[0], tu.forward[1], tu.forward[2]] : null,
+        right: isValidVec3(tu.right) ? [tu.right[0], tu.right[1], tu.right[2]] : null,
+        upVec: isValidVec3(tu.upVec) ? [tu.upVec[0], tu.upVec[1], tu.upVec[2]] : null,
+        north: finiteOr(tu.north, -wp[2]),
+        east: finiteOr(tu.east, wp[0]),
+        up: finiteOr(tu.up, wp[1]),
+        rollDeg: finiteOr(tu.rollDeg, 0),
+        pitchDeg: finiteOr(tu.pitchDeg, 0),
+        yawDeg: finiteOr(tu.yawDeg, 0),
+        propRpm: Math.max(0, finiteOr(tu.propRpm, 5800)),
+      };
+    } else {
+      this.scenarioObjects.targetUav = null;
+    }
+
+    const li = objects?.lockInfo;
+    if (li && typeof li === 'object') {
+      const hasDist = li.distanceM !== null && li.distanceM !== undefined && li.distanceM !== '' && Number.isFinite(Number(li.distanceM));
+      const hasSX = li.targetScreenX !== null && li.targetScreenX !== undefined && li.targetScreenX !== '' && Number.isFinite(Number(li.targetScreenX));
+      const hasSY = li.targetScreenY !== null && li.targetScreenY !== undefined && li.targetScreenY !== '' && Number.isFinite(Number(li.targetScreenY));
+      this.scenarioObjects.lockInfo = {
+        active: Boolean(li.active),
+        inBox: Boolean(li.inBox),
+        progressS: Math.max(0, finiteOr(li.progressS, 0)),
+        requiredS: Math.max(0.1, finiteOr(li.requiredS, 4.0)),
+        distanceM: hasDist ? Math.max(0, Number(li.distanceM)) : null,
+        locked: Boolean(li.locked),
+        targetScreenX: hasSX ? Number(li.targetScreenX) : null,
+        targetScreenY: hasSY ? Number(li.targetScreenY) : null,
+      };
+    } else {
+      this.scenarioObjects.lockInfo = null;
+    }
+  }
+
+  getCameraInfo() {
+    return {
+      mode: this.cameraMode,
+      fovDeg: this._camState.fovDeg,
+      distanceM: this._camState.distanceM,
+    };
+  }
+
+  render(simState, dtSeconds = 1 / 60, uiOptions = {}) {
+    if (this.disposed) return;
+
+    if (this.cssWidth <= 0 || this.cssHeight <= 0) {
+      if (!this.resize()) {
+        return;
+      }
+    }
+
+    const dt = clamp(Number(dtSeconds) || 0, 0, 0.1);
+    this._timeS += dt;
+    const impact = simState?.status?.impact;
+    if (!impact) this._impactStart = null;
+    else if (this._impactStart === null) this._impactStart = this._timeS;
+
+    // Update camera state regardless of GL availability so getCameraInfo() stays accurate
+    computeCameraPose(this.cameraMode, simState, this._camState, dt, this._camState);
+
+    if (!this.glAvailable || !this.gl) {
+      this._drawDiagnosticOverlay();
+      return;
+    }
+
+    const gl = this.gl;
+    const aspect = this.cssWidth / Math.max(1, this.cssHeight);
+
+    mat4Perspective(this._camState.fovDeg * DEG2RAD, aspect, this._camState.near, this._camState.far, this._mProj);
+    mat4LookAt(this._camState.eye, this._camState.target, this._camState.up, this._mView);
+    mat4Multiply(this._mProj, this._mView, this._mViewProj);
+
+    this._vCamPos[0] = this._camState.eye[0];
+    this._vCamPos[1] = this._camState.eye[1];
+    this._vCamPos[2] = this._camState.eye[2];
+
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // 1. Sky dome (centered on camera, no depth write)
+    gl.useProgram(this._progSky);
+    gl.depthMask(false);
+    mat4Identity(this._mModel);
+    mat4Translate(this._mModel, this._camState.eye, this._mModel);
+    gl.uniformMatrix4fv(this._uSky.viewProj, false, this._mViewProj);
+    gl.uniformMatrix4fv(this._uSky.model, false, this._mModel);
+    gl.uniform3fv(this._uSky.sunDir, SUN_DIR_VEC);
+    gl.uniform3fv(this._uSky.fogColor, FOG_COLOR);
+    gl.uniform1f(this._uSky.time, this._timeS);
+    gl.bindVertexArray(this._meshSky.vao);
+    gl.drawElements(gl.TRIANGLES, this._meshSky.count, this._meshSky.indexType, 0);
+    gl.depthMask(true);
+
+    // 2. Grass terrain (fwidth anti-aliased multi-scale turf)
+    gl.useProgram(this._progGround);
+    mat4Identity(this._mModel);
+    gl.uniformMatrix4fv(this._uGround.viewProj, false, this._mViewProj);
+    gl.uniformMatrix4fv(this._uGround.model, false, this._mModel);
+    gl.uniform3fv(this._uGround.sunDir, SUN_DIR_VEC);
+    gl.uniform3fv(this._uGround.camPos, this._vCamPos);
+    gl.uniform3fv(this._uGround.fogColor, FOG_COLOR);
+    gl.uniform1f(this._uGround.fogDensity, 0.0000018);
+    gl.bindVertexArray(this._meshGround.vao);
+    gl.drawElements(gl.TRIANGLES, this._meshGround.count, this._meshGround.indexType, 0);
+
+    // 3. Lit 3D world geometry (Runway, Hills, Signs, Windsock)
+    gl.useProgram(this._progMain);
+    gl.uniformMatrix4fv(this._uMain.viewProj, false, this._mViewProj);
+    gl.uniform3fv(this._uMain.sunDir, SUN_DIR_VEC);
+    gl.uniform3fv(this._uMain.camPos, this._vCamPos);
+    gl.uniform3fv(this._uMain.fogColor, FOG_COLOR);
+    gl.uniform1f(this._uMain.fogDensity, 0.0000018);
+
+    // Distant landmark hills
+    mat4Identity(this._mModel);
+    this._drawMainMesh(gl, this._meshHills, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 8, 0.04, false);
+
+    // Runway + markings + approach chevrons
+    gl.uniform1f(this._uMain.runwayMaterial, 1);
+    this._drawMainMesh(gl, this._meshRunway, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 12, 0.08, false);
+    gl.uniform1f(this._uMain.runwayMaterial, 0);
+    this._drawMainMesh(gl, this._meshBuildings, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 24, 0.18, false);
+
+    // Runway edge lights (slightly emissive)
+    this._emissiveScratch[0] = 0.45; this._emissiveScratch[1] = 0.45; this._emissiveScratch[2] = 0.45;
+    this._drawMainMesh(gl, this._meshRunwayLights, this._mModel, WHITE_TINT, this._emissiveScratch, 24, 0.3, false);
+
+    // Distance signboards with procedural atlas texture
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this._signsTexture);
+    gl.uniform1i(this._uMain.tex, 0);
+    this._drawMainMesh(gl, this._meshSigns, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 16, 0.15, true);
+
+    // 4. Animated Windsock (north = -85, east = +14 -> webgl [14, 0, 85])
+    const ws = computeWindsockTransform(simState?.velocity, this._timeS);
+    mat4Identity(this._mModel);
+    mat4Translate(this._mModel, ws.positionWebgl, this._mModel);
+    this._drawMainMesh(gl, this._meshWindsockMast, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 16, 0.2, false);
+
+    mat4Identity(this._mPart);
+    mat4Translate(this._mPart, [14, 4.46, 85], this._mPart);
+    mat4RotateY(this._mPart, ws.yawRad, this._mPart);
+    for (let i = 0; i < 5; i++) {
+      mat4RotateX(this._mPart, ws.segmentAnglesRad[i], this._mPart);
+      this._drawMainMesh(gl, this._meshWindsockSegs[i], this._mPart, WHITE_TINT, ZERO_EMISSIVE, 10, 0.1, false);
+      mat4Translate(this._mPart, [0, 0, 0.34], this._mPart);
+    }
+
+    // 5. Dynamic Ground Shadow beneath aircraft (and target UAV if present) at y = 0.03
+    const shadowParams = computeGroundShadowParams(simState?.pose, this._geom);
+    computeGroundShadowMatrix(simState?.pose, this._geom, this._mModel);
+    gl.useProgram(this._progShadow);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(-2, -2);
+    gl.uniformMatrix4fv(this._uShadow.viewProj, false, this._mViewProj);
+    gl.uniformMatrix4fv(this._uShadow.model, false, this._mModel);
+    gl.uniform1f(this._uShadow.blur, shadowParams.blur);
+    gl.uniform1f(this._uShadow.alpha, shadowParams.alpha);
+    gl.bindVertexArray(this._meshShadow.vao);
+    if (!impact) gl.drawElements(gl.TRIANGLES, this._meshShadow.count, this._meshShadow.indexType, 0);
+
+    const targetUav = this.scenarioObjects.targetUav;
+    if (targetUav) {
+      const tShadow = computeGroundShadowParams(targetUav);
+      computeGroundShadowMatrix(targetUav, this._mModel);
+      gl.uniformMatrix4fv(this._uShadow.model, false, this._mModel);
+      gl.uniform1f(this._uShadow.blur, tShadow.blur);
+      gl.uniform1f(this._uShadow.alpha, tShadow.alpha);
+      gl.drawElements(gl.TRIANGLES, this._meshShadow.count, this._meshShadow.indexType, 0);
+    }
+
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+
+    // 6. Twin-Motor V-Tail UAV Model (hidden in FPV to keep cockpit view unobstructed)
+    const propRpm = Math.max(0, finiteOr(simState?.surfaces?.propRpm, 0));
+    // Visual anti-aliased spin rate so fast propellers remain crisp and legible at 60 FPS
+    const visualSpinRadPerSec = Math.min((propRpm / 60) * Math.PI * 2, 34.0);
+    this._propAngleRad = (this._propAngleRad + visualSpinRadPerSec * dt) % (Math.PI * 2);
+
+    if (!impact && this.cameraMode !== CAMERA_MODES.FPV) {
+      gl.useProgram(this._progMain);
+      buildAircraftBasisMatrix(simState?.pose, this._mModel);
+
+      const spanScale = this._geom.spanScale;
+      const chordScale = this._geom.chordScale;
+      const dihedralDeg = this._geom.vTailDihedralDeg;
+      const nacelleZ = -0.10 - 0.11 * (chordScale - 1);
+      const propZ = -0.215 - 0.11 * (chordScale - 1);
+      const nacelleX = 0.28 * spanScale;
+
+      // Fuselage (unscaled)
+      this._drawMainMesh(gl, this._meshAircraftFuselage, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+
+      // Main Wing (scaled by spanScale in X and chordScale in Z)
+      mat4Scale(this._mModel, [spanScale, 1, chordScale], this._mPart);
+      this._drawMainMesh(gl, this._meshAircraftWing, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+
+      // Twin Wing-Mounted Motor Nacelles (repositioned laterally without distorting shape)
+      mat4Translate(this._mModel, [-nacelleX, 0.022, nacelleZ], this._mPart);
+      this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+      mat4Translate(this._mModel, [nacelleX, 0.022, nacelleZ], this._mPart);
+      this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+
+      // Dynamic Dihedral Fixed V-Tail Stabilizer Fins
+      getVTailHingeTransform('left', 0, dihedralDeg, this._mTmpA);
+      mat4Multiply(this._mModel, this._mTmpA, this._mPart);
+      this._drawMainMesh(gl, this._meshVTailFinL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+
+      getVTailHingeTransform('right', 0, dihedralDeg, this._mTmpA);
+      mat4Multiply(this._mModel, this._mTmpA, this._mPart);
+      this._drawMainMesh(gl, this._meshVTailFinR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+
+      // Port (RED) & Starboard (GREEN) Glowing Nav Beacons
+      const tipX = 0.70 * spanScale;
+      const tipZ = 0.015 * (chordScale - 1);
+      mat4Translate(this._mModel, [-tipX, 0.028, tipZ], this._mPart);
+      this._emissiveScratch[0] = 0.85; this._emissiveScratch[1] = 0.08; this._emissiveScratch[2] = 0.08;
+      this._drawMainMesh(gl, this._meshNavLeft, this._mPart, WHITE_TINT, this._emissiveScratch, 24, 0.5, false);
+
+      mat4Translate(this._mModel, [tipX, 0.028, tipZ], this._mPart);
+      this._emissiveScratch[0] = 0.08; this._emissiveScratch[1] = 0.85; this._emissiveScratch[2] = 0.22;
+      this._drawMainMesh(gl, this._meshNavRight, this._mPart, WHITE_TINT, this._emissiveScratch, 24, 0.5, false);
+
+      // Animated Ailerons & Dynamic-Dihedral V-Tail Tailerons
+      const angles = computeVTailSurfaceAnglesRad(simState?.surfaces);
+
+      // Left Aileron
+      mat4Translate(this._mModel, [-0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
+      mat4RotateX(this._mPart, angles.leftAileronRad, this._mPart);
+      mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
+      this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+
+      // Right Aileron
+      mat4Translate(this._mModel, [0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
+      mat4RotateX(this._mPart, angles.rightAileronRad, this._mPart);
+      mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
+      this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+
+      // Left Taileron
+      getVTailHingeTransform('left', angles.leftTaileronRad, dihedralDeg, this._mTmpA);
+      mat4Multiply(this._mModel, this._mTmpA, this._mPart);
+      this._drawMainMesh(gl, this._meshTaileronL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+
+      // Right Taileron
+      getVTailHingeTransform('right', angles.rightTaileronRad, dihedralDeg, this._mTmpA);
+      mat4Multiply(this._mModel, this._mTmpA, this._mPart);
+      this._drawMainMesh(gl, this._meshTaileronR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+
+      // Twin Spinning Propellers (circular, undistorted)
+      mat4Translate(this._mModel, [-nacelleX, 0.022, propZ], this._mPart);
+      mat4RotateZ(this._mPart, this._propAngleRad, this._mPart);
+      this._drawMainMesh(gl, this._meshPropBlades, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
+
+      mat4Translate(this._mModel, [nacelleX, 0.022, propZ], this._mPart);
+      mat4RotateZ(this._mPart, -this._propAngleRad, this._mPart);
+      this._drawMainMesh(gl, this._meshPropBlades, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
+
+      // Prop blur discs (transparent pass, circular, undistorted)
+      const blurAlpha = clamp(propRpm / 7500, 0, 0.40);
+      if (blurAlpha > 0.02) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        this._tintScratch[0] = 1; this._tintScratch[1] = 0.92; this._tintScratch[2] = 0.45; this._tintScratch[3] = blurAlpha;
+        this._emissiveScratch[0] = 0.25; this._emissiveScratch[1] = 0.20; this._emissiveScratch[2] = 0.05;
+
+        mat4Translate(this._mModel, [-nacelleX, 0.022, propZ], this._mPart);
+        this._drawMainMesh(gl, this._meshPropBlur, this._mPart, this._tintScratch, this._emissiveScratch, 8, 0.1, false);
+        mat4Translate(this._mModel, [nacelleX, 0.022, propZ], this._mPart);
+        this._drawMainMesh(gl, this._meshPropBlur, this._mPart, this._tintScratch, this._emissiveScratch, 8, 0.1, false);
+
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+    }
+
+    // 6b. Teknofest Savaşan İHA Enemy Target UAV (ALWAYS visible, including in FPV!)
+    if (targetUav) {
+      gl.useProgram(this._progMain);
+      buildAircraftBasisMatrix(targetUav, this._mModel);
+      this._drawMainMesh(gl, this._meshTargetUavBody, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 42, 0.38, false);
+
+      const tSpin = (this._timeS * 28.0) % (Math.PI * 2);
+      mat4Translate(this._mModel, [0, 0, -0.59], this._mPart);
+      mat4RotateZ(this._mPart, tSpin, this._mPart);
+      this._drawMainMesh(gl, this._meshPropBlades, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
+    }
+
+    // 7. Scenario Gates & Target Beacon (transparent blended pass)
+    this._renderScenarioObjects(gl);
+    if (impact) this._drawCrashEffect(gl, impact, this._timeS - this._impactStart);
+
+    // 8. Canvas2D HUD Overlay
+    const hudModel = computeHudTelemetryModel(
+      simState,
+      this.scenarioObjects,
+      this.getCameraInfo(),
+      uiOptions,
+      this._hudModel
+    );
+
+    let lockInfoInput = this.scenarioObjects.lockInfo;
+    if (lockInfoInput && lockInfoInput.active && lockInfoInput.distanceM === null && targetUav) {
+      const pPos = isFiniteVec3(simState?.pose?.webglPos)
+        ? simState.pose.webglPos
+        : aerospaceToWebgl(simState?.pose);
+      const tPos = targetUav.webglPos;
+      const dist = Math.hypot(tPos[0] - pPos[0], tPos[1] - pPos[1], tPos[2] - pPos[2]);
+      lockInfoInput = { ...lockInfoInput, distanceM: dist };
+    }
+    const lockModel = computeLockHudModel(
+      lockInfoInput,
+      targetUav,
+      this._mViewProj,
+      this.cssWidth,
+      this.cssHeight
+    );
+    this._drawHudOverlay(hudModel, lockModel);
+    if (impact && this.hudCtx) {
+      const ctx = this.hudCtx, w = this.cssWidth, h = this.cssHeight;
+      ctx.save();
+      if (this.cameraMode === CAMERA_MODES.FPV) {
+        const flash = Math.max(0, 1 - (this._timeS - this._impactStart) / 0.28);
+        ctx.fillStyle = 'rgba(255,175,79,' + (flash * 0.55) + ')';
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.fillStyle = 'rgba(49,16,15,0.92)';
+      ctx.fillRect(0, h * 0.66, w, 34);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffe5cd';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(simState.status.crashReason + ' · Uçuşu Sıfırla', w / 2, h * 0.66 + 22, w - 12);
+      ctx.restore();
+    }
+  }
+
+  _drawCrashEffect(gl, impact, age) {
+    if (age >= 1.6) return;
+    gl.useProgram(this._progMain);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    const heat = Math.max(0, 1 - age / 0.65);
+    const size = 0.28 + 1.1 * (1 - Math.exp(-5 * age));
+    const tint = [0.24 + 0.76 * heat, 0.23 + 0.40 * heat, 0.22 - 0.14 * heat, 1 - age / 1.6];
+    const glow = [1.5 * heat, 0.45 * heat, 0.05 * heat];
+    for (let puff = 0; puff < 7; puff++) {
+      const angle = puff * 2.39996;
+      const spread = size * Math.sqrt(puff / 6);
+      mat4Identity(this._mModel);
+      mat4Translate(this._mModel, [impact.east + spread * Math.cos(angle),
+        impact.up + age * (1.3 + puff * 0.16), -impact.north + spread * Math.sin(angle)], this._mModel);
+      mat4Scale(this._mModel, [size, size * 0.85, size], this._mModel);
+      this._drawMainMesh(gl, this._meshImpact, this._mModel, tint, glow, 3, 0, false);
+    }
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
+  _drawMainMesh(gl, mesh, modelMat, tint, emissive, specPower, specStrength, useTexture) {
+    mat3NormalFromMat4(modelMat, this._mNormal);
+    gl.uniformMatrix4fv(this._uMain.model, false, modelMat);
+    gl.uniformMatrix3fv(this._uMain.normalMat, false, this._mNormal);
+    gl.uniform4fv(this._uMain.tint, tint);
+    gl.uniform3fv(this._uMain.emissive, emissive);
+    gl.uniform1f(this._uMain.specPower, specPower);
+    gl.uniform1f(this._uMain.specStrength, specStrength);
+    gl.uniform1f(this._uMain.useTexture, useTexture ? 1.0 : 0.0);
+    gl.bindVertexArray(mesh.vao);
+    gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+  }
+
+  _renderScenarioObjects(gl) {
+    const gates = this.scenarioObjects.gates;
+    const tp = this.scenarioObjects.targetPoint;
+    if (gates.length === 0 && !tp) return;
+
+    gl.useProgram(this._progMain);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+
+    const pulse = 0.5 + 0.5 * Math.sin(this._timeS * 5.0);
+
+    for (let i = 0; i < gates.length; i++) {
+      const g = gates[i];
+      const gx = g.east, gy = g.up, gz = -g.north;
+      const yawRad = -g.yawDeg * DEG2RAD;
+
+      mat4Identity(this._mModel);
+      mat4Translate(this._mModel, [gx, gy, gz], this._mModel);
+      mat4RotateY(this._mModel, yawRad, this._mModel);
+      mat4Scale(this._mModel, [g.radiusM, g.radiusM, 1], this._mModel);
+
+      if (g.active) {
+        this._tintScratch[0] = lerp(0.13, 0.98, pulse * 0.45);
+        this._tintScratch[1] = lerp(0.83, 0.85, pulse * 0.45);
+        this._tintScratch[2] = lerp(0.93, 0.15, pulse * 0.45);
+        this._tintScratch[3] = 0.85;
+        this._emissiveScratch[0] = this._tintScratch[0] * 0.55;
+        this._emissiveScratch[1] = this._tintScratch[1] * 0.55;
+        this._emissiveScratch[2] = this._tintScratch[2] * 0.55;
+      } else if (g.passed) {
+        this._tintScratch[0] = 0.29; this._tintScratch[1] = 0.87; this._tintScratch[2] = 0.50; this._tintScratch[3] = 0.32;
+        this._emissiveScratch[0] = 0.08; this._emissiveScratch[1] = 0.30; this._emissiveScratch[2] = 0.14;
+      } else {
+        this._tintScratch[0] = 0.22; this._tintScratch[1] = 0.74; this._tintScratch[2] = 0.97; this._tintScratch[3] = 0.45;
+        this._emissiveScratch[0] = 0.06; this._emissiveScratch[1] = 0.22; this._emissiveScratch[2] = 0.34;
+      }
+
+      this._drawMainMesh(gl, this._meshGateRing, this._mModel, this._tintScratch, this._emissiveScratch, 16, 0.2, false);
+
+      // Floating directional chevron arrow inside/above active gate
+      if (g.active) {
+        mat4Identity(this._mPart);
+        mat4Translate(this._mPart, [gx, gy + g.radiusM * 0.45 + 0.3 * Math.sin(this._timeS * 4.0), gz], this._mPart);
+        mat4RotateY(this._mPart, yawRad, this._mPart);
+        const arrowScale = clamp(g.radiusM * 0.22, 1.0, 3.0);
+        mat4Scale(this._mPart, [arrowScale, arrowScale, arrowScale], this._mPart);
+        this._tintScratch[0] = 0.98; this._tintScratch[1] = 0.80; this._tintScratch[2] = 0.08; this._tintScratch[3] = 0.90;
+        this._emissiveScratch[0] = 0.55; this._emissiveScratch[1] = 0.42; this._emissiveScratch[2] = 0.05;
+        this._drawMainMesh(gl, this._meshGateArrow, this._mPart, this._tintScratch, this._emissiveScratch, 16, 0.2, false);
+      }
+    }
+
+    if (tp) {
+      const tx = tp.east, ty = tp.up, tz = -tp.north;
+      mat4Identity(this._mModel);
+      mat4Translate(this._mModel, [tx, ty, tz], this._mModel);
+      this._tintScratch[0] = 0.13; this._tintScratch[1] = 0.83; this._tintScratch[2] = 0.93; this._tintScratch[3] = 0.24;
+      this._emissiveScratch[0] = 0.10; this._emissiveScratch[1] = 0.50; this._emissiveScratch[2] = 0.60;
+      this._drawMainMesh(gl, this._meshBeaconPillar, this._mModel, this._tintScratch, this._emissiveScratch, 8, 0.1, false);
+
+      mat4Identity(this._mPart);
+      mat4Translate(this._mPart, [tx, ty + 1.4 + 0.25 * Math.sin(this._timeS * 3.5), tz], this._mPart);
+      mat4RotateY(this._mPart, this._timeS * 2.2, this._mPart);
+      this._tintScratch[0] = 0.98; this._tintScratch[1] = 0.80; this._tintScratch[2] = 0.08; this._tintScratch[3] = 0.92;
+      this._emissiveScratch[0] = 0.60; this._emissiveScratch[1] = 0.45; this._emissiveScratch[2] = 0.05;
+      this._drawMainMesh(gl, this._meshDiamond, this._mPart, this._tintScratch, this._emissiveScratch, 24, 0.35, false);
+    }
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
+  _drawDiagnosticOverlay() {
+    const ctx = this.hudCtx;
+    if (!ctx) return;
+    const w = this.cssWidth || Number(this.hudCanvas?.width) || 640;
+    const h = this.cssHeight || Number(this.hudCanvas?.height) || 360;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#0a1019';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = '#2b3748';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(16, 16, Math.max(40, w - 32), Math.max(40, h - 32));
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f87171';
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.fillText('WebGL2 Kullanılamıyor', w * 0.5, h * 0.5 - 16);
+
+    ctx.fillStyle = '#93a4b8';
+    ctx.font = '12px Consolas, monospace';
+    ctx.fillText(this.glError || '3D sahne için WebGL2 desteği gerekiyor.', w * 0.5, h * 0.5 + 14);
+  }
+
+  _drawHudOverlay(m, lockModel = null) {
+    const ctx = this.hudCtx;
+    if (!ctx) return;
+    const w = this.cssWidth;
+    const h = this.cssHeight;
+    if (w <= 0 || h <= 0) return;
+
+    ctx.clearRect(0, 0, w, h);
+
+    if (m.cameraMode === CAMERA_MODES.FPV) {
+      this._drawFpvHud(ctx, w, h, m);
+    } else {
+      this._drawMinimalHud(ctx, w, h, m);
+    }
+
+    if (lockModel && lockModel.active) {
+      this._drawLockOnHud(ctx, w, h, lockModel);
+    }
+  }
+
+  _drawLockOnHud(ctx, w, h, lm) {
+    const box = lm.lockBox;
+    const col = lm.boxColor;
+
+    // 1. Central Kilitlenme Kutusu (Lock-On Reticle) with crisp corner brackets
+    ctx.save();
+    if (lm.inBox || lm.locked) {
+      ctx.fillStyle = lm.locked ? 'rgba(74, 222, 128, 0.08)' : 'rgba(250, 204, 21, 0.06)';
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+    }
+
+    const arm = Math.min(24, box.w * 0.2, box.h * 0.2);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = lm.locked ? 2.8 : 2.2;
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(box.x, box.y + arm); ctx.lineTo(box.x, box.y); ctx.lineTo(box.x + arm, box.y);
+    // Top-right
+    ctx.moveTo(box.x + box.w - arm, box.y); ctx.lineTo(box.x + box.w, box.y); ctx.lineTo(box.x + box.w, box.y + arm);
+    // Bottom-right
+    ctx.moveTo(box.x + box.w, box.y + box.h - arm); ctx.lineTo(box.x + box.w, box.y + box.h); ctx.lineTo(box.x + box.w - arm, box.y + box.h);
+    // Bottom-left
+    ctx.moveTo(box.x + arm, box.y + box.h); ctx.lineTo(box.x, box.y + box.h); ctx.lineTo(box.x, box.y + box.h - arm);
+    ctx.stroke();
+
+    ctx.font = 'bold 10.5px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = col;
+    ctx.fillText('KİLİTLENME KUTUSU', box.cx, Math.max(10, box.y - 10));
+
+    // 2. Target Indicator Bracket/Diamond (or off-screen edge-clamped directional arrow)
+    const ti = lm.targetIndicator;
+    const distTxt = `${Math.round(lm.distanceM)} m`;
+    if (ti) {
+      if (ti.onScreen) {
+        const r = 14;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        // Corner target bracket + inner diamond
+        ctx.moveTo(ti.drawX - r, ti.drawY - 6); ctx.lineTo(ti.drawX - r, ti.drawY - r); ctx.lineTo(ti.drawX - 6, ti.drawY - r);
+        ctx.moveTo(ti.drawX + 6, ti.drawY - r); ctx.lineTo(ti.drawX + r, ti.drawY - r); ctx.lineTo(ti.drawX + r, ti.drawY - 6);
+        ctx.moveTo(ti.drawX + r, ti.drawY + 6); ctx.lineTo(ti.drawX + r, ti.drawY + r); ctx.lineTo(ti.drawX + 6, ti.drawY + r);
+        ctx.moveTo(ti.drawX - 6, ti.drawY + r); ctx.lineTo(ti.drawX - r, ti.drawY + r); ctx.lineTo(ti.drawX - r, ti.drawY + 6);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(ti.drawX, ti.drawY - 7);
+        ctx.lineTo(ti.drawX + 7, ti.drawY);
+        ctx.lineTo(ti.drawX, ti.drawY + 7);
+        ctx.lineTo(ti.drawX - 7, ti.drawY);
+        ctx.closePath();
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+        ctx.fillRect(ti.drawX - 28, ti.drawY + r + 4, 56, 16);
+        ctx.fillStyle = col;
+        ctx.font = 'bold 10.5px Consolas, monospace';
+        ctx.fillText(distTxt, ti.drawX, ti.drawY + r + 12);
+      } else {
+        ctx.save();
+        ctx.translate(ti.drawX, ti.drawY);
+        ctx.rotate(ti.arrowAngleRad);
+        ctx.fillStyle = col;
+        ctx.strokeStyle = '#0b1017';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(11, 0);
+        ctx.lineTo(-8, -7);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-8, 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        const lblX = clamp(ti.drawX, 34, Math.max(34, w - 34));
+        const lblY = ti.drawY > h * 0.5 ? ti.drawY - 18 : ti.drawY + 18;
+        ctx.fillStyle = 'rgba(10, 16, 25, 0.80)';
+        ctx.fillRect(lblX - 28, lblY - 8, 56, 16);
+        ctx.fillStyle = col;
+        ctx.font = 'bold 10px Consolas, monospace';
+        ctx.fillText(distTxt, lblX, lblY);
+      }
+    }
+
+    // 3. Lock Progress Bar
+    const pBarW = Math.min(250, Math.max(140, w - 32));
+    const pBarX = box.cx - pBarW * 0.5;
+    const pBarY = Math.min(h - 108, box.y + box.h + 10);
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.84)';
+    ctx.fillRect(pBarX, pBarY, pBarW, 28);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(pBarX, pBarY, pBarW, 28);
+
+    const fillW = (pBarW - 8) * lm.progressRatio;
+    if (fillW > 0) {
+      ctx.fillStyle = col;
+      ctx.fillRect(pBarX + 4, pBarY + 18, fillW, 6);
+    }
+
+    ctx.fillStyle = lm.locked ? '#bbf7d0' : '#f8fafc';
+    ctx.font = 'bold 11px Consolas, monospace';
+    ctx.fillText(lm.statusLabel, box.cx, pBarY + 10);
+    ctx.restore();
+  }
+
+  _drawMinimalHud(ctx, w, h, m) {
+    const modeLabel = m.cameraMode === CAMERA_MODES.LOS
+      ? 'YER GÖZLEMCİSİ (LOS)'
+      : 'TAKİP KAMERASI (CHASE)';
+
+    const compact = w < 560;
+    const leftW = compact ? Math.min(272, Math.max(120, w - 24)) : 272;
+    const rightW = compact ? Math.min(248, Math.max(120, w - 24)) : 248;
+    const pillH = compact ? 26 : 30;
+
+    // Top-left camera pill
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.72)';
+    ctx.fillRect(12, 12, leftW, pillH);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(12, 12, leftW, pillH);
+
+    ctx.font = compact ? 'bold 10.5px Consolas, monospace' : 'bold 11.5px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText(`${modeLabel} • ${m.distanceM.toFixed(0)}m • FOV ${m.fovDeg.toFixed(0)}°`, 20, 12 + pillH * 0.5);
+
+    // Top-right FC & wind pill (stacked vertically below first pill when w < 560)
+    const rightX = compact ? 12 : w - 260;
+    const rightY = compact ? 44 : 12;
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.72)';
+    ctx.fillRect(rightX, rightY, rightW, pillH);
+    ctx.strokeStyle = m.failsafe ? 'rgba(248, 113, 113, 0.7)' : 'rgba(255, 255, 255, 0.24)';
+    ctx.strokeRect(rightX, rightY, rightW, pillH);
+
+    ctx.textAlign = compact ? 'left' : 'right';
+    ctx.fillStyle = m.failsafe ? '#f87171' : m.armed ? '#86efac' : '#e2e8f0';
+    ctx.fillText(
+      `${m.fcModeName} • RÜZGAR ${m.windSpeedMs.toFixed(1)} m/s`,
+      compact ? 20 : w - 20,
+      rightY + pillH * 0.5
+    );
+
+    // LOS reverse-control cue
+    const revY = compact ? 76 : (w < 860 ? 48 : 14);
+    if (m.reverseCueText) {
+      const revW = Math.min(290, Math.max(140, w - 24));
+      ctx.fillStyle = 'rgba(120, 53, 15, 0.85)';
+      ctx.fillRect(w * 0.5 - revW * 0.5, revY, revW, 28);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.strokeRect(w * 0.5 - revW * 0.5, revY, revW, 28);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde68a';
+      ctx.font = 'bold 12px Consolas, monospace';
+      ctx.fillText(m.reverseCueText, w * 0.5, revY + 14);
+    }
+
+    if (m.stallWarningText) {
+      const stallW = Math.min(390, Math.max(160, w - 24));
+      const stallY = compact ? (m.reverseCueText ? 110 : 76) : (w < 860 && m.reverseCueText ? 82 : 52);
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.82)';
+      ctx.fillRect(w * 0.5 - stallW * 0.5, stallY, stallW, 30);
+      ctx.strokeStyle = '#ef4444';
+      ctx.strokeRect(w * 0.5 - stallW * 0.5, stallY, stallW, 30);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fecaca';
+      ctx.font = 'bold 13px Consolas, monospace';
+      ctx.fillText(m.stallWarningText, w * 0.5, stallY + 15);
+    }
+
+    if (m.bannerText) {
+      const banW = Math.min(360, Math.max(120, w - 24));
+      ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+      ctx.fillRect(w * 0.5 - banW * 0.5, h - 42, banW, 28);
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.strokeRect(w * 0.5 - banW * 0.5, h - 42, banW, 28);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e6edf5';
+      ctx.font = 'bold 12px Consolas, monospace';
+      ctx.fillText(m.bannerText, w * 0.5, h - 28);
+    }
+  }
+
+  _drawFpvHud(ctx, w, h, m) {
+    const cx = w * 0.5;
+    const cy = h * 0.5 + 8;
+    const pxPerDeg = 3.2;
+
+    // 1. Clipped Artificial Horizon Pitch Ladder
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(w * 0.16, 44, w * 0.68, h - 96);
+    ctx.clip();
+
+    const rollRad = -m.rollDeg * DEG2RAD;
+    const pitchShift = clamp(m.pitchDeg * pxPerDeg, -240, 240);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rollRad);
+
+    // Subtle horizon line across FPV view
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-420, pitchShift);
+    ctx.lineTo(-42, pitchShift);
+    ctx.moveTo(42, pitchShift);
+    ctx.lineTo(420, pitchShift);
+    ctx.stroke();
+
+    ctx.font = 'bold 11px Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    for (let deg = -40; deg <= 40; deg += 10) {
+      if (deg === 0) continue;
+      const ly = pitchShift - deg * pxPerDeg;
+      const hw = deg % 20 === 0 ? 52 : 30;
+
+      ctx.strokeStyle = 'rgba(10, 16, 25, 0.78)';
+      ctx.lineWidth = 3.6;
+      ctx.setLineDash(deg < 0 ? [6, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(-hw, ly); ctx.lineTo(-14, ly);
+      ctx.moveTo(14, ly); ctx.lineTo(hw, ly);
+      ctx.stroke();
+
+      ctx.strokeStyle = deg > 0 ? '#e2e8f0' : '#fbbf24';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-hw, ly); ctx.lineTo(-14, ly);
+      ctx.moveTo(14, ly); ctx.lineTo(hw, ly);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const tickDir = deg > 0 ? 6 : -6;
+      ctx.beginPath();
+      ctx.moveTo(-hw, ly); ctx.lineTo(-hw, ly + tickDir);
+      ctx.moveTo(hw, ly); ctx.lineTo(hw, ly + tickDir);
+      ctx.stroke();
+
+      const lbl = (deg > 0 ? '+' : '') + deg;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'right';
+      ctx.fillText(lbl, -hw - 6, ly);
+      ctx.textAlign = 'left';
+      ctx.fillText(lbl, hw + 6, ly);
+    }
+    ctx.restore();
+    ctx.restore();
+
+    // 2. Semicircular Bank Roll Arc (with ±55° SELF_LEVELLED markers)
+    const arcR = Math.min(w, h) * 0.31;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(cx, cy, arcR, -150 * DEG2RAD, -30 * DEG2RAD);
+    ctx.stroke();
+
+    for (const deg of [-60, -55, -45, -30, -20, -10, 0, 10, 20, 30, 45, 55, 60]) {
+      const a = (-90 + deg) * DEG2RAD;
+      const isLimit = Math.abs(deg) === 55;
+      const len = isLimit || deg === 0 || Math.abs(deg) === 30 ? 10 : 6;
+      ctx.strokeStyle = isLimit ? '#fbbf24' : 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = isLimit ? 2.2 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + (arcR - len) * Math.cos(a), cy + (arcR - len) * Math.sin(a));
+      ctx.lineTo(cx + arcR * Math.cos(a), cy + arcR * Math.sin(a));
+      ctx.stroke();
+    }
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rollRad);
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#0b1017';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(0, -(arcR - 11));
+    ctx.lineTo(-7, -(arcR - 23));
+    ctx.lineTo(7, -(arcR - 23));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. Fixed Aircraft Waterline Reticle
+    ctx.strokeStyle = '#0b1017';
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.moveTo(cx - 56, cy); ctx.lineTo(cx - 18, cy);
+    ctx.lineTo(cx, cy + 12); ctx.lineTo(cx + 18, cy);
+    ctx.lineTo(cx + 56, cy);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ff3b1f';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - 56, cy); ctx.lineTo(cx - 18, cy);
+    ctx.lineTo(cx, cy + 12); ctx.lineTo(cx + 18, cy);
+    ctx.lineTo(cx + 56, cy);
+    ctx.stroke();
+
+    // 4. Top Heading Ribbon & Runway/Target Arrow
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.72)';
+    ctx.fillRect(0, 0, w, 38);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, 38); ctx.lineTo(w, 38); ctx.stroke();
+
+    const pxPerYaw = 2.6;
+    const minHdg = Math.floor((m.yawDeg - 65) / 15) * 15;
+    const maxHdg = Math.ceil((m.yawDeg + 65) / 15) * 15;
+    const cardinals = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
+
+    ctx.font = 'bold 11px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let d = minHdg; d <= maxHdg; d += 15) {
+      const rel = d - m.yawDeg;
+      const x = cx + rel * pxPerYaw;
+      if (x < 30 || x > w - 30) continue;
+      const wd = wrapDeg360(d);
+      const major = wd % 45 === 0;
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = major ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, 38);
+      ctx.lineTo(x, major ? 26 : 31);
+      ctx.stroke();
+      const lbl = cardinals[wd] ?? String(wd);
+      ctx.fillStyle = wd === 0 ? '#facc15' : '#e2e8f0';
+      ctx.fillText(lbl, x, 14);
+    }
+
+    // Target / Runway bearing diamond on ribbon
+    const clampedRel = clamp(m.targetRelBearingDeg, -62, 62);
+    const tx = cx + clampedRel * pxPerYaw;
+    ctx.fillStyle = '#22d3ee';
+    ctx.beginPath();
+    ctx.moveTo(tx, 25);
+    ctx.lineTo(tx + 6, 31);
+    ctx.lineTo(tx, 37);
+    ctx.lineTo(tx - 6, 31);
+    ctx.closePath();
+    ctx.fill();
+
+    // Center heading lubber
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.moveTo(cx, 39); ctx.lineTo(cx - 5, 46); ctx.lineTo(cx + 5, 46);
+    ctx.closePath();
+    ctx.fill();
+
+    // Target direction arrow + distance pill below ribbon
+    const arrowDir = m.targetRelBearingDeg > 12 ? '→' : m.targetRelBearingDeg < -12 ? '←' : '↑';
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+    ctx.fillRect(cx - 72, 48, 144, 22);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.6)';
+    ctx.strokeRect(cx - 72, 48, 144, 22);
+    ctx.fillStyle = '#22d3ee';
+    ctx.font = 'bold 11px Consolas, monospace';
+    ctx.fillText(`${m.targetLabel} ${arrowDir} ${m.targetDistanceM.toFixed(0)} m`, cx, 59);
+
+    const compact = w < 500;
+    const tapeH = compact ? Math.max(80, h - 134) : Math.max(80, h - 122);
+
+    // 5. Left Airspeed Tape (m/s + km/h + Stall Band)
+    this._drawScrollingTape(
+      ctx, 12, 56, 82, tapeH, m.airspeedMs, 'HIZ m/s', 'left',
+      '#38bdf8', 5, 3.6, m.airspeedMs.toFixed(1), `${Math.round(m.airspeedKmh)} km/h`,
+      14.64
+    );
+
+    // 6. Right Altitude AGL Tape (m + VSI)
+    const vsiSign = m.verticalSpeedMs >= 0 ? '+' : '';
+    this._drawScrollingTape(
+      ctx, w - 94, 56, 82, tapeH, m.altitudeAglM, 'İRTİFA m', 'right',
+      '#4ade80', 10, 2.4, m.altitudeAglM.toFixed(1), `Vz ${vsiSign}${m.verticalSpeedMs.toFixed(1)}`,
+      null
+    );
+
+    // 7. AoA & Stall Bar + Stall Banner
+    const barW = compact ? Math.min(196, Math.max(120, w - 208)) : 196;
+    const barX = cx - barW * 0.5;
+    const barY = compact ? h - 86 : h - 74;
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+    ctx.fillRect(barX, barY, barW, 24);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.strokeRect(barX, barY, barW, 24);
+
+    const aoaFrac = clamp(Math.abs(m.aoaDeg) / m.stallAlphaDeg, 0, 1);
+    ctx.fillStyle = m.stalled ? '#ef4444' : aoaFrac >= 0.8 ? '#fbbf24' : '#4ade80';
+    ctx.fillRect(barX + 3, barY + 17, (barW - 6) * aoaFrac, 4);
+
+    ctx.fillStyle = '#e6edf5';
+    ctx.font = compact ? 'bold 10.5px Consolas, monospace' : 'bold 11px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`AoA ${m.aoaDeg.toFixed(1)}° / ${m.stallAlphaDeg}° • GAZ %${m.throttlePct}`, cx, barY + 9);
+
+    if (m.stallWarningText) {
+      const stallW = Math.min(410, Math.max(160, w - 24));
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.85)';
+      ctx.fillRect(cx - stallW * 0.5, 78, stallW, 32);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cx - stallW * 0.5, 78, stallW, 32);
+      ctx.fillStyle = '#fecaca';
+      ctx.font = compact ? 'bold 12px Consolas, monospace' : 'bold 14px Consolas, monospace';
+      ctx.fillText(m.stallWarningText, cx, 94);
+    }
+
+    // 8. Bottom Telemetry Badges (stack cleanly when w < 500 to prevent overlap)
+    const geTag = m.inGroundEffect ? ' • YER ETKİSİ' : '';
+    const leftText = `${m.fcStateName} • ${m.fcModeName}`;
+    const rightText = `FPV • RÜZGAR ${m.windSpeedMs.toFixed(1)} m/s${geTag}`;
+
+    if (compact) {
+      const badgeH = 22;
+      const b1W = Math.min(224, Math.max(120, w - 24));
+      const b2W = Math.min(234, Math.max(120, w - 24));
+      const b1Y = h - 56;
+      const b2Y = h - 30;
+
+      ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+      ctx.fillRect(12, b1Y, b1W, badgeH);
+      ctx.fillRect(12, b2Y, b2W, badgeH);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(12, b1Y, b1W, badgeH);
+      ctx.strokeRect(12, b2Y, b2W, badgeH);
+
+      ctx.font = 'bold 10.5px Consolas, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = m.failsafe ? '#f87171' : m.armed ? '#86efac' : '#7dd3fc';
+      ctx.fillText(leftText, 20, b1Y + badgeH * 0.5);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(rightText, 20, b2Y + badgeH * 0.5);
+    } else {
+      ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+      ctx.fillRect(12, h - 38, 224, 28);
+      ctx.fillRect(w - 246, h - 38, 234, 28);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(12, h - 38, 224, 28);
+      ctx.strokeRect(w - 246, h - 38, 234, 28);
+
+      ctx.font = 'bold 11px Consolas, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = m.failsafe ? '#f87171' : m.armed ? '#86efac' : '#7dd3fc';
+      ctx.fillText(leftText, 20, h - 24);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(rightText, w - 20, h - 24);
+    }
+  }
+
+  _drawScrollingTape(ctx, x, y, w, h, val, label, side, accent, step, pxPerUnit, mainTxt, subTxt, stallThreshold) {
+    if (!Number.isFinite(val) || !Number.isFinite(step) || step <= 0 || !Number.isFinite(pxPerUnit) || pxPerUnit <= 0) {
+      return;
+    }
+    const cy = y + h * 0.5;
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.56)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.beginPath();
+    ctx.rect(x, y + 18, w, h - 38);
+    ctx.clip();
+
+    if (stallThreshold !== null && stallThreshold !== undefined) {
+      const stallY = cy - (stallThreshold - val) * pxPerUnit;
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
+      ctx.fillRect(side === 'left' ? x + w - 7 : x, stallY, 7, y + h - stallY);
+    }
+
+    const spanUnits = (h * 0.5) / pxPerUnit + step;
+    const minTick = Math.floor((val - spanUnits) / step) * step;
+    const maxTick = Math.ceil((val + spanUnits) / step) * step;
+
+    ctx.font = '10.5px Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    for (let t = minTick; t <= maxTick; t += step) {
+      if (t < 0) continue;
+      const ty = cy - (t - val) * pxPerUnit;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.lineWidth = 1.2;
+      if (side === 'left') {
+        ctx.beginPath(); ctx.moveTo(x + w - 10, ty); ctx.lineTo(x + w, ty); ctx.stroke();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.textAlign = 'right';
+        ctx.fillText(String(t), x + w - 14, ty);
+      } else {
+        ctx.beginPath(); ctx.moveTo(x, ty); ctx.lineTo(x + 10, ty); ctx.stroke();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.textAlign = 'left';
+        ctx.fillText(String(t), x + 14, ty);
+      }
+    }
+    ctx.restore();
+
+    // Header
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fillRect(x, y, w, 18);
+    ctx.font = 'bold 10px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = accent;
+    ctx.fillText(label, x + w * 0.5, y + 9);
+
+    // Center value box
+    ctx.fillStyle = '#0b111a';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.6;
+    ctx.fillRect(x + 3, cy - 12, w - 6, 24);
+    ctx.strokeRect(x + 3, cy - 12, w - 6, 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 12px Consolas, monospace';
+    ctx.fillText(mainTxt, x + w * 0.5, cy);
+
+    // Bottom sub-box
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fillRect(x, y + h - 20, w, 20);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 10px Consolas, monospace';
+    ctx.fillText(subTxt, x + w * 0.5, y + h - 10);
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    const gl = this.gl;
+    if (gl) {
+      for (const vao of this._vaos) gl.deleteVertexArray?.(vao);
+      for (const buf of this._buffers) gl.deleteBuffer?.(buf);
+      for (const tex of this._textures) gl.deleteTexture?.(tex);
+      for (const sh of this._shaders) gl.deleteShader?.(sh);
+      for (const prog of this._programs) gl.deleteProgram?.(prog);
+    }
+    this._vaos.length = 0;
+    this._buffers.length = 0;
+    this._textures.length = 0;
+    this._shaders.length = 0;
+    this._programs.length = 0;
+    this.gl = null;
+    this.glAvailable = false;
+  }
+}
