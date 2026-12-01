@@ -12,12 +12,20 @@ function testContext({ throwOnBurstStop = false } = {}) {
     exponentialRampToValueAtTime(v) { this.value = v; },
   });
   const node = () => ({ connect(next) { return next; }, disconnect() {} });
-  const sources = [], oscillators = [];
+  const sources = [], oscillators = [], compressors = [];
   return {
-    sampleRate: 8000, currentTime: 0, state: 'suspended', destination: node(), sources, oscillators,
+    sampleRate: 8000, currentTime: 0, state: 'suspended', destination: node(),
+    sources, oscillators, compressors,
     async resume() { this.state = 'running'; }, async suspend() { this.state = 'suspended'; },
     createGain: () => ({ ...node(), gain: param() }),
     createBiquadFilter: () => ({ ...node(), frequency: param(), Q: param() }),
+    createDynamicsCompressor() {
+      const comp = {
+        ...node(), threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(),
+      };
+      compressors.push(comp);
+      return comp;
+    },
     createBuffer: (_, length) => ({ getChannelData: () => new Float32Array(length) }),
     createOscillator() {
       const osc = {
@@ -47,7 +55,7 @@ function testContext({ throwOnBurstStop = false } = {}) {
   };
 }
 
-test('Audio opens lazily with confirmation chime, tracks motor/whine/wind and setVolume cleanly', async () => {
+test('Audio opens lazily with limiter + confirmation chime and produces boosted motor/wind levels', async () => {
   let creations = 0;
   const ctx = testContext();
   const audio = new FlightAudio(() => { creations++; return ctx; });
@@ -64,22 +72,24 @@ test('Audio opens lazily with confirmation chime, tracks motor/whine/wind and se
 
   await audio.setEnabled(true, { playConfirm: true });
   assert.equal(creations, 1);
-  // 2 twin props + 1 whine + 1 stallOsc + 2 confirmation chirp notes = 6
+  assert.equal(ctx.compressors.length, 1);
+  assert.equal(audio.limiter, ctx.compressors[0]);
   assert.equal(ctx.oscillators.length, 6);
   assert.equal(ctx.sources.length, 1);
   assert.equal(ctx.sources[0].loop, true);
+  assert.ok(Math.abs(audio.master.gain.value - 1.6) < 1e-9);
 
   audio.setVolume(0.5);
-  assert.ok(Math.abs(audio.master.gain.value - 0.85 * 0.5) < 1e-9);
+  assert.ok(Math.abs(audio.master.gain.value - 1.6 * 0.5) < 1e-9);
 
   audio.update(state);
   assert.deepEqual(audio.props.map(osc => osc.frequency.value), [200, 200]);
   assert.equal(audio.whine.frequency.value, 600);
-  assert.ok(audio.motor.gain.value > 0.15, `expected audible motor gain, got ${audio.motor.gain.value}`);
-  assert.ok(audio.wind.gain.value > 0.10, `expected audible wind gain, got ${audio.wind.gain.value}`);
+  assert.ok(audio.motor.gain.value > 0.5, `expected boosted motor gain > 0.5, got ${audio.motor.gain.value}`);
+  assert.ok(audio.wind.gain.value > 0.4, `expected boosted wind gain > 0.4, got ${audio.wind.gain.value}`);
 });
 
-test('Audio triggers ESC ARM/DISARM cues and stall warning beep cadence', async () => {
+test('Audio triggers ESC ARM/DISARM cues and boosted stall warning beep cadence', async () => {
   const ctx = testContext();
   const audio = new FlightAudio(() => ctx);
   await audio.setActive(true);
@@ -92,31 +102,27 @@ test('Audio triggers ESC ARM/DISARM cues and stall warning beep cadence', async 
     surfaces: { propRpm: 0 },
     fc: { armed: false },
   };
-  // First sample initializes lastArmed without firing an arm cue
   audio.update(state);
   assert.equal(ctx.oscillators.length, baseOscCount);
 
-  // ARM transition triggers 2-tone ascending cue
   state.fc.armed = true;
   audio.update(state);
   assert.equal(ctx.oscillators.length, baseOscCount + 2);
 
-  // DISARM transition triggers 2-tone descending cue
   state.fc.armed = false;
   audio.update(state);
   assert.equal(ctx.oscillators.length, baseOscCount + 4);
 
-  // Stall pulse toggles with floor(t * 6) % 2 === 0 and turns off when recovered
-  ctx.currentTime = 0.05; // floor(0.3) = 0 (even -> on)
+  ctx.currentTime = 0.05; // floor(0.3) = 0 -> on
   state.status.stalled = true;
   audio.update(state);
-  assert.ok(audio.stallGain.gain.value > 0.1);
+  assert.ok(audio.stallGain.gain.value >= 0.4);
 
-  ctx.currentTime = 0.20; // floor(1.2) = 1 (odd -> off)
+  ctx.currentTime = 0.20; // floor(1.2) = 1 -> off
   audio.update(state);
   assert.equal(audio.stallGain.gain.value, 0);
 
-  ctx.currentTime = 0.35; // floor(2.1) = 2 (even), but stalled=false -> off
+  ctx.currentTime = 0.35; // floor(2.1) = 2, recovered -> off
   state.status.stalled = false;
   audio.update(state);
   assert.equal(audio.stallGain.gain.value, 0);
@@ -142,7 +148,6 @@ test('Audio plays one impact per crash, suspends cleanly, and guards burst.stop(
   assert.equal(ctx.sources.length, 2);
   assert.equal(ctx.sources[1].started, true);
 
-  // Should not throw even when Mock/WebAudio throws InvalidStateError on burst.stop()
   await audio.setActive(false);
   assert.equal(ctx.state, 'suspended');
   assert.equal(audio.master.gain.value, 0);

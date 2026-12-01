@@ -5,7 +5,7 @@ export class FlightAudio {
     this.enabled = false;
     this.active = false;
     this.crashed = false;
-    this.volume = 0.85;
+    this.volume = 1.0;
     this.lastArmed = null;
     this.burst = null;
   }
@@ -18,12 +18,23 @@ export class FlightAudio {
       node.connect(output);
       return node;
     };
-    this.master = gain(ctx.destination);
+    let outputNode = ctx.destination;
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      const limiter = this.limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -6;
+      limiter.knee.value = 12;
+      limiter.ratio.value = 6;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.12;
+      limiter.connect(ctx.destination);
+      outputNode = limiter;
+    }
+    this.master = gain(outputNode);
     this.motor = gain(this.master);
     this.propFilter = ctx.createBiquadFilter();
     this.propFilter.type = 'lowpass';
-    this.propFilter.frequency.value = 320;
-    this.propFilter.Q.value = 1.6;
+    this.propFilter.frequency.value = 550;
+    this.propFilter.Q.value = 2.2;
     this.propFilter.connect(this.motor);
     this.props = [-5, 5].map(cents => {
       const osc = ctx.createOscillator();
@@ -46,8 +57,8 @@ export class FlightAudio {
     for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
     this.windFilter = ctx.createBiquadFilter();
     this.windFilter.type = 'lowpass';
-    this.windFilter.frequency.value = 420;
-    this.windFilter.Q.value = 0.8;
+    this.windFilter.frequency.value = 600;
+    this.windFilter.Q.value = 0.9;
     const airflow = ctx.createBufferSource();
     airflow.buffer = this.noise;
     airflow.loop = true;
@@ -62,9 +73,9 @@ export class FlightAudio {
   }
 
   setVolume(v) {
-    this.volume = Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0.85));
+    this.volume = Math.min(1, Math.max(0, Number.isFinite(v) ? v : 1.0));
     if (this.ctx && this.enabled && this.active) {
-      this.master.gain.value = 0.85 * this.volume;
+      this.master.gain.value = 1.6 * this.volume;
     }
   }
 
@@ -88,7 +99,7 @@ export class FlightAudio {
     if (!this.ctx) return;
     if (this.enabled && this.active) {
       await this.ctx.resume();
-      if (this.enabled && this.active) this.master.gain.value = 0.85 * this.volume;
+      if (this.enabled && this.active) this.master.gain.value = 1.6 * this.volume;
     } else {
       this.master.gain.value = 0;
       this.silence();
@@ -125,7 +136,7 @@ export class FlightAudio {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(hz, start);
       env.gain.setValueAtTime(0.001, start);
-      env.gain.exponentialRampToValueAtTime(0.18, start + 0.01);
+      env.gain.exponentialRampToValueAtTime(0.48, start + 0.01);
       env.gain.exponentialRampToValueAtTime(0.001, stop);
       osc.connect(env).connect(this.master);
       osc.onended = () => {
@@ -144,9 +155,9 @@ export class FlightAudio {
     const filter = ctx.createBiquadFilter(), envelope = ctx.createGain();
     burst.buffer = this.noise;
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2600, t);
-    filter.frequency.exponentialRampToValueAtTime(90, t + 0.75);
-    envelope.gain.setValueAtTime(0.85, t);
+    filter.frequency.setValueAtTime(3200, t);
+    filter.frequency.exponentialRampToValueAtTime(110, t + 0.75);
+    envelope.gain.setValueAtTime(1.4, t);
     envelope.gain.exponentialRampToValueAtTime(0.001, t + 0.78);
     burst.connect(filter).connect(envelope).connect(this.master);
     this.burst = burst;
@@ -185,14 +196,14 @@ export class FlightAudio {
     const speed = Math.min(1, airspeed / 50);
     const bladeHz = Math.max(25, 2 * rpm / 60);
     for (const osc of this.props) osc.frequency.setTargetAtTime(bladeHz, t, 0.03);
-    this.propFilter.frequency.setTargetAtTime(320 + 2600 * power, t, 0.04);
-    this.motor.gain.setTargetAtTime(rpm > 10 ? 0.05 + 0.35 * power : 0, t, 0.03);
+    this.propFilter.frequency.setTargetAtTime(550 + 3600 * power, t, 0.04);
+    this.motor.gain.setTargetAtTime(rpm > 10 ? 0.18 + 0.72 * power ** 0.85 : 0, t, 0.03);
     this.whine.frequency.setTargetAtTime(Math.max(75, 3 * bladeHz), t, 0.03);
-    this.whineGain.gain.setTargetAtTime(rpm > 10 ? 0.09 * power ** 1.15 : 0, t, 0.03);
-    this.windFilter.frequency.setTargetAtTime(420 + 2800 * speed, t, 0.1);
-    this.wind.gain.setTargetAtTime(airspeed > 0.5 ? 0.36 * speed ** 1.35 : 0, t, 0.1);
+    this.whineGain.gain.setTargetAtTime(rpm > 10 ? 0.24 * power : 0, t, 0.03);
+    this.windFilter.frequency.setTargetAtTime(600 + 3800 * speed, t, 0.1);
+    this.wind.gain.setTargetAtTime(airspeed > 0.5 ? 1.15 * speed ** 1.2 : 0, t, 0.1);
     const stalled = Boolean(state.status?.stalled);
     const beepOn = stalled && (Math.floor(t * 6) % 2 === 0);
-    this.stallGain.gain.setTargetAtTime(beepOn ? 0.18 : 0, t, 0.01);
+    this.stallGain.gain.setTargetAtTime(beepOn ? 0.45 : 0, t, 0.01);
   }
 }

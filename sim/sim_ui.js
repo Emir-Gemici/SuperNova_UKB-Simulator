@@ -64,7 +64,7 @@ root.innerHTML = `
     <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas></div>
     <div class="sim-row" aria-label="Kamera">${Object.entries(cameras).map(([id,label],i) => `<button data-camera="${id}">${i+1} · ${label}</button>`).join('')}</div>
     <div class="sim-row" aria-label="Ses ve grafik"><button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
-      <label class="sim-check">Ses <input id="simVolume" type="range" min="0" max="100" value="85" style="width:110px"></label>
+      <label class="sim-check">Ses <input id="simVolume" type="range" min="0" max="100" value="100" style="width:110px"><output id="simVolOut">100%</output></label>
       <span class="sim-note">Etkin GPU · <output id="simGpu">Bekleniyor</output></span></div>
     <dl class="sim-metrics" aria-label="Uçuş telemetrisi">${metricCells(secondaryGauges)}</dl>
     <p class="sim-coach" id="simCoach"></p>
@@ -136,6 +136,7 @@ elements.simSound.onclick = async () => {
 };
 elements.simVolume.oninput = () => {
   const v = +elements.simVolume.value / 100;
+  show('simVolOut', elements.simVolume.value + '%');
   audio.setVolume(v);
   if (!userMuted && !audio.enabled && v > 0) enableSound();
 };
