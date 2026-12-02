@@ -4,8 +4,63 @@ export const SCENARIOS = [
   { id: 'eight', label: 'Yer Gözlemcisi (LOS) · Sekiz Çizme', preset: 'los_fig8', brief: 'Renkli kapılardan sırayla geçin. Uçak size döndüğünde kanat uçlarını izleyin.' },
   { id: 'stall', label: 'Stall & CH5 Stabilize Kurtarma', preset: 'stall_drill', brief: 'Gazı azaltıp burnu çekin. Stall uyarısında burnu indirin, gaz verin ve CH5 ile SELF_LEVELLED seçin.' },
   { id: 'landing', label: 'Pist Yaklaşması & Yumuşak İniş', preset: 'approach', brief: 'Pist orta çizgisini izleyin. Teker koyarken alçalma hızını azaltın.' },
-  { id: 'level', label: 'İrtifa ve İstikamet Koruma', preset: 'airborne', brief: '60 ± 5 m irtifada, kuzeyden en fazla 8° saparak 4 saniye uçun.' },
+  { id: 'combat', label: 'Teknofest Savaşan İHA · Hedef Takip & Kilitlenme', preset: 'combat_lock', brief: 'Rakip İHA\'yı HUD Kilit kutusunda kesintisiz 4,0 saniye tutun. Mesafe 15–180 m, görüş açısı ±18° yanal / ±14° düşey.' },
+  { id: 'level', label: 'İrtifa ve İstikamet Koruma', preset: 'airborne', brief: 'Sabit kapıların gösterdiği kuzey koridorunda 4 saniye uçun. Hedef irtifa 60 m, yanal ve düşey tolerans 5 m, istikamet toleransı 8°.' },
 ];
+
+/**
+ * Deterministic C^1 closed racetrack trajectory at 21 m/s for the Teknofest
+ * opponent UAV, starting 75 m ahead of the combat_lock spawn point.
+ */
+function evalTargetUav(tSec) {
+  const speed = 21;
+  const rTurn = 90;
+  const l1 = 190;
+  const l2 = Math.PI * rTurn;
+  const l3 = 290;
+  const l4 = Math.PI * rTurn;
+  const l5 = 100;
+  const perim = l1 + l2 + l3 + l4 + l5;
+  const s = ((tSec * speed) % perim + perim) % perim;
+  const frac = s / perim;
+  const up = 85 + 6 * Math.sin(2 * Math.PI * frac);
+  const dUpDs = (6 * 2 * Math.PI / perim) * Math.cos(2 * Math.PI * frac);
+  const pitchDeg = Math.atan2(dUpDs, 1) * 180 / Math.PI;
+  const bankDeg = Math.atan2(speed * speed, 9.81 * rTurn) * 180 / Math.PI;
+
+  let north, east, yawDeg, rollDeg;
+  if (s < l1) {
+    north = -45 + s;
+    east = 0;
+    yawDeg = 0;
+    rollDeg = 0;
+  } else if (s < l1 + l2) {
+    const th = (s - l1) / rTurn;
+    north = 145 + rTurn * Math.sin(th);
+    east = rTurn * (1 - Math.cos(th));
+    yawDeg = (th * 180) / Math.PI;
+    rollDeg = bankDeg;
+  } else if (s < l1 + l2 + l3) {
+    const d = s - (l1 + l2);
+    north = 145 - d;
+    east = 180;
+    yawDeg = 180;
+    rollDeg = 0;
+  } else if (s < l1 + l2 + l3 + l4) {
+    const th = (s - (l1 + l2 + l3)) / rTurn;
+    north = -145 - rTurn * Math.sin(th);
+    east = 90 + rTurn * Math.cos(th);
+    yawDeg = 180 + (th * 180) / Math.PI;
+    rollDeg = bankDeg;
+  } else {
+    const d = s - (l1 + l2 + l3 + l4);
+    north = -145 + d;
+    east = 0;
+    yawDeg = 0;
+    rollDeg = 0;
+  }
+  return { north, east, up, yawDeg, pitchDeg, rollDeg, propRpm: 6200 };
+}
 
 function figureEight() {
   // Two lobes with the same intersection and opposite turn directions.
@@ -35,10 +90,26 @@ export class FlightLesson {
   constructor(id, state) {
     this.lesson = SCENARIOS.find(s => s.id === id);
     this.gates = id === 'eight' ? figureEight() : [];
+    if (id === 'level') {
+      this.gates = [50, 100, 150].map(north => ({north, east: 0, up: 60, yawDeg: 0, radiusM: 5}));
+    }
     this.previous = state.pose;
     this.gate = 0;
     this.stallSeen = false;
     this.hold = 0;
+    this.combatTimeS = 0;
+    this.lockProgressS = 0;
+    this.lockGraceS = 0;
+    this.lockInBox = false;
+    this.locked = false;
+    this.targetUav = id === 'combat' ? evalTargetUav(0) : null;
+    this.targetDistM = this.targetUav
+      ? Math.hypot(
+        this.targetUav.north - state.pose.north,
+        this.targetUav.east - state.pose.east,
+        this.targetUav.up - state.pose.up
+      )
+      : 75;
     this.peak = state.pose.up;
     this.score = 0;
     this.summary = '';
@@ -46,6 +117,21 @@ export class FlightLesson {
   }
 
   objects() {
+    if (this.lesson.id === 'combat') {
+      return {
+        gates: [],
+        targetPoint: this.targetUav,
+        targetUav: this.targetUav,
+        lockInfo: {
+          active: true,
+          inBox: this.lockInBox,
+          progressS: this.lockProgressS,
+          requiredS: 4.0,
+          distanceM: this.targetDistM,
+          locked: this.locked,
+        },
+      };
+    }
     const threshold = this.lesson.id === 'landing' ? { north: -100, east: 0, up: 0 } : null;
     return { gates: this.gates, targetPoint: this.gates[this.gate] ?? threshold };
   }
@@ -110,11 +196,68 @@ export class FlightLesson {
         }
       }
     } else if (id === 'level') {
-      const inBand = Math.abs(pose.up - 60) <= 5 && Math.abs((pose.yawDeg + 540) % 360 - 180) <= 8 && !status.stalled;
+      const headingError = Math.abs((pose.yawDeg + 540) % 360 - 180);
+      const inBand = !status.onGround && !status.stalled && velocity.airspeedMs > 1 &&
+        Math.hypot(pose.up - 60, pose.east) <= 5 && headingError <= 8;
+      for (const gate of this.gates) gate.passed = pose.north > gate.north;
+      this.gate = this.gates.findIndex(g => !g.passed);
       this.hold = inBand ? Math.min(4, this.hold + dt) : 0;
       this.score = Math.floor(this.hold * 25);
-      this.coach = 'İrtifa ve istikamet · ' + this.hold.toFixed(1) + ' / 4,0 sn';
+      const feedback = inBand ? 'Koridordasın' : headingError > 8 ? 'Kuzey istikametine dön' :
+        Math.abs(pose.east) > Math.abs(pose.up - 60) ? 'Kapıların orta çizgisine dön' :
+        pose.up < 60 ? '60 metreye tırman' : '60 metreye alçal';
+      this.coach = feedback + ' · Hedef irtifa 60 m · ' + this.hold.toFixed(1) + ' / 4,0 sn';
       if (this.hold >= 4 - 1e-9) this.finish('İrtifa ve istikamet korundu', 100, s);
+    } else if (id === 'combat') {
+      this.combatTimeS += dt;
+      this.targetUav = evalTargetUav(this.combatTimeS);
+      const pPos = pose.webglPos ?? [pose.east, pose.up, -pose.north];
+      const tPos = [this.targetUav.east, this.targetUav.up, -this.targetUav.north];
+      const dx = tPos[0] - pPos[0];
+      const dy = tPos[1] - pPos[1];
+      const dz = tPos[2] - pPos[2];
+      const dist = Math.hypot(dx, dy, dz);
+      this.targetDistM = dist;
+
+      const yawRad = (pose.yawDeg * Math.PI) / 180;
+      const fwd = pose.forward ?? [Math.sin(yawRad), 0, -Math.cos(yawRad)];
+      const rgt = pose.right ?? [Math.cos(yawRad), 0, Math.sin(yawRad)];
+      const upv = pose.upVec ?? [0, 1, 0];
+      const zFwd = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+      const xRgt = dx * rgt[0] + dy * rgt[1] + dz * rgt[2];
+      const yUp = dx * upv[0] + dy * upv[1] + dz * upv[2];
+      const azDeg = (Math.atan2(xRgt, Math.max(1e-6, zFwd)) * 180) / Math.PI;
+      const elDeg = (Math.atan2(yUp, Math.max(1e-6, zFwd)) * 180) / Math.PI;
+
+      const inBox = !status.onGround && !status.stalled &&
+        zFwd > 0 && dist >= 15 && dist <= 180 && Math.abs(azDeg) <= 18 && Math.abs(elDeg) <= 14;
+      this.lockInBox = inBox;
+      if (inBox) {
+        this.lockGraceS = 0;
+        this.lockProgressS = Math.min(4.0, this.lockProgressS + dt);
+      } else {
+        this.lockGraceS += dt;
+        if (this.lockGraceS > 0.35) this.lockProgressS = 0;
+      }
+      this.score = Math.min(99, Math.floor((this.lockProgressS / 4.0) * 100));
+      if (inBox) {
+        this.coach = 'Rakip İHA kilit kutusunda · ' + dist.toFixed(0) + ' m · Kilit ' + this.lockProgressS.toFixed(1) + ' / 4,0 sn';
+      } else {
+        const hint = zFwd <= 0
+          ? 'arkada — dön'
+          : dist > 180
+            ? 'çok uzak — yaklaş'
+            : dist < 15
+              ? 'çok yakın — mesafe aç'
+              : Math.abs(azDeg) >= Math.abs(elDeg)
+                ? (azDeg > 0 ? 'sağda' : 'solda')
+                : (elDeg > 0 ? 'yukarıda' : 'aşağıda');
+        this.coach = 'Rakip İHA ' + hint + ' · ' + dist.toFixed(0) + ' m · Kilit ' + this.lockProgressS.toFixed(1) + ' / 4,0 sn';
+      }
+      if (this.lockProgressS >= 4.0 - 1e-9) {
+        this.locked = true;
+        this.finish('KİLİTLENDİ ✓ · Rakip İHA hedef kilidi tamamlandı', 100, s);
+      }
     }
     this.previous = pose;
     if (this.summary) return;

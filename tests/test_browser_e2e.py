@@ -455,7 +455,12 @@ class TestBrowserE2E(unittest.TestCase):
         self.sim.goto_home()
         self.sim.open_sim_tab()
         self.assertTrue(self.sim.select_input_source(r"Gerçek Kumanda"))
+        self.sim.reload_home()
+        self.sim.open_sim_tab()
+        self.assertEqual(self.page.locator("#simSource").input_value(), "rc")
+        self.assertTrue(self.page.locator("#simGaz").is_disabled())
         self.assertTrue(self.sim.select_input_source(r"Klavye|Sanal"))
+        self.assertTrue(self.page.locator("#simGaz").is_enabled())
         self.sim.assert_clean()
 
     def test_T1_F3_03_keyboard_inputs_drive_controls_in_sim(self) -> None:
@@ -500,13 +505,24 @@ class TestBrowserE2E(unittest.TestCase):
               window.padReads++; return [window.testPad, null, null, null];
             }});""")
         self._virtual_flight("Serbest Uçuş")
+        self.sim.wait_readout("#simCommands", "Roll 0% · Pitch 0%")
+        self.assertEqual(self.page.evaluate("window.padReads"), 0)
+        self.assertTrue(self.sim.select_input_source("Gamepad"))
         self.page.wait_for_function("window.padReads >= 3")
-        self.sim.wait_readout("#simCommands", "Roll 0% · Pitch 0%")
-        self.page.evaluate("""window.testPad = {connected: true, mapping: 'standard',
-            axes: [0, 0, .45, .6], buttons: Array.from({length: 8}, () => ({value: 0}))}""")
-        self.sim.wait_readout("#simCommands", "Roll 45% · Pitch -60%")
+        self.sim.wait_readout("#simLink", "Gamepad bekleniyor")
+        self.page.evaluate("""window.testPad = {id: 'DualSense', index: 0, connected: true, mapping: 'standard',
+            axes: [-1, 0, .54, 1], buttons: Array.from({length: 17}, (_, i) => ({value: i === 7 ? .35 : 0}))}""")
+        self.sim.wait_readout("#simLink", "DualSense")
+        self.sim.wait_readout("#simCommands", "Roll 50% · Pitch -100% · Yaw -100% · Gaz 35%")
+        self.assertTrue(self.sim.set_checkbox_in_sim("Pitch Tersle", True))
+        self.sim.wait_readout("#simCommands", "Pitch 100%")
+        self.assertTrue(self.sim.select_input_source(r"Klavye|Sanal"))
+        self.sim.wait_readout("#simCommands", "Roll 0% · Pitch 0% · Yaw 0% · Gaz 0%")
+        self.assertTrue(self.sim.select_input_source("Gamepad"))
+        self.sim.wait_readout("#simLink", "DualSense")
         self.page.evaluate("window.testPad = null")
-        self.sim.wait_readout("#simCommands", "Roll 0% · Pitch 0%")
+        self.sim.wait_readout("#simLink", "Gamepad bekleniyor")
+        self.sim.wait_readout("#simCommands", "Roll 0% · Pitch 0% · Yaw 0% · Gaz 0%")
         self.sim.assert_clean()
 
     def test_T1_F8_01_webgl2_canvas_initializes_nonzero_and_active(self) -> None:
@@ -677,11 +693,21 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertTrue(self.sim.click_sim_button("Yeni Profil Ekle"))
         self.page.locator("#simProfileName").fill("Eğitim 7 kg")
         self.page.locator("#sim-massKg").fill("7")
+        thrust = self.page.locator("#sim-maxThrustPerMotorN")
+        thrust.fill("290")
+        self.sim.wait_readout("#profileNotice", "290 N/motor")
+        applied = self.page.locator("#simComparison tr").last.inner_text()
+        thrust.fill("501")
+        self.sim.wait_readout("#profileNotice", "Son geçerli profil etkin")
+        self.assertEqual(thrust.get_attribute("aria-invalid"), "true")
+        self.assertEqual(self.page.locator("#simComparison tr").last.inner_text(), applied)
+        thrust.fill("290")
         self.assertTrue(self.sim.click_sim_button("Kaydet"))
         self.sim.reload_home()
         self.sim.open_sim_tab()
         self.assertEqual(self.page.locator("#simProfile").input_value(), "Eğitim 7 kg")
         self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 7)
+        self.assertEqual(float(thrust.input_value()), 290)
         self.assertEqual(self.page.locator("#simComparison tr").count(), 2)
         self.sim.assert_clean()
 
@@ -701,9 +727,16 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(self.page.locator("#simProfile").input_value(), "Varsayılan")
         with self.page.expect_file_chooser() as chooser:
             self.page.locator("#simImport").click()
-        chooser.value.set_files({"name": "profiller.json", "mimeType": "application/json", "buffer": file.read_bytes()})
+        # Prior version-1 exports had neither propeller field.
+        for item in data["profiles"]:
+            item["params"].pop("propMaxRpm")
+            item["params"].pop("propPitchIn")
+        chooser.value.set_files({"name": "profiller.json", "mimeType": "application/json",
+                                 "buffer": json.dumps(data).encode("utf-8")})
         self.sim.wait_readout("#profileNotice", "içe aktarıldı")
         self.assertEqual(self.page.locator("#simProfile").input_value(), "Planör")
+        self.assertEqual(float(self.page.locator("#sim-propMaxRpm").input_value()), 9500)
+        self.assertEqual(float(self.page.locator("#sim-propPitchIn").input_value()), 0)
         self.assertAlmostEqual(float(self.page.locator("#simComparison tr").last.locator("td").nth(1).inner_text()), 5/0.35, places=2)
         self.sim.assert_clean()
 

@@ -41,6 +41,13 @@
 #secSim table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 8px; }
 #secSim th, #secSim td { padding: 6px 8px; border-bottom: 1px solid var(--sim-line); text-align: right; font-variant-numeric: tabular-nums; }
 #secSim th:first-child, #secSim td:first-child { text-align: left; }
+#secSim .sim-ctrl-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+#secSim .sim-ctrl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; margin: 10px 0; }
+#secSim .sim-ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; background: #0b1723; border: 1px solid var(--sim-line); border-radius: 4px; font-size: 13px; }
+#secSim .sim-key-btn { min-width: 96px; font-family: Consolas, monospace; font-size: 12px; text-align: center; }
+#secSim .sim-key-btn.capturing { border-color: #fbbf24; color: #fde68a; background: #3b2e12; }
+#secSim .sim-meter-track { height: 8px; background: #08101a; border: 1px solid var(--sim-line); border-radius: 999px; overflow: hidden; margin-top: 4px; }
+#secSim .sim-meter-fill { height: 100%; background: var(--sim-accent); width: 50%; transition: width 0.05s linear; }
 @media (max-width: 800px) {
   #secSim .sim-workspace { grid-template-columns: minmax(0, 1fr); }
   #secSim .sim-panel { padding: 10px; }

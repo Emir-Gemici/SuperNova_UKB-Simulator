@@ -1,45 +1,145 @@
-# SuperNova UKB + 3D V-Tail Flight Simulator
+# SuperNova UKB + 3D V-Tail Flight Simulator (`v1.1`)
 
-Çift motorlu V-Tail sabit kanat İHA (`PLANE_FULL_HOUSE_V_TAIL`) için ESP32-S3 tabanlı Uçuş Kontrol Bilgisayarı (UKB) firmware'i, Mission Planner GCS web arayüzü ve %100 offline WebGL2 3D uçuş simülatörü monoreposu.
+Çift motorlu V-Tail sabit kanat İHA (`PLANE_FULL_HOUSE_V_TAIL`) için ESP32-S3 tabanlı Uçuş Kontrol Bilgisayarı (UKB) firmware'i, Mission Planner GCS web arayüzü, aynı ağ üzerinden (LAN) çoklu erişim desteği ve %100 offline WebGL2 3D uçuş simülatörü monoreposu.
 
-## Dizin Yapısı
+---
 
-- `plainFlightController/` — ESP32-S3 UKB firmware kaynak kodları ve donanım dosyaları (`PLANE_FULL_HOUSE_V_TAIL`, SBUS, 500000 baud GCS telemetrisi).
-- `imu_web.py` — Mission Planner GCS HTTP sunucusu (`127.0.0.1:8765`), seri port okuyucu (`COM7 @ 500000`) ve simülatör sekmesi barındırıcısı.
-- `sim_rtx.py` — Simülatörü yüksek performanslı GPU bayrağıyla (`--force-high-performance-gpu`) ayrı bir Chrome/Edge penceresinde açan başlatıcı.
-- `sim/` — Tamamen offline, sıfır harici CDN bağımlılıklı modüler simülatör dosyaları:
-  - `sim_physics.js` — 240 Hz alt adımlı birim kuaterniyon 6DOF sabit kanat aerodinamiği, PlainFlightController mod emülasyonu (`PASS_THROUGH`, `RATE`, `SELF_LEVELLED`, `DISARMED`, `WAITING_TO_DISARM`, `FAILSAFE`), düzenlenebilir uçak profili ve Enerji-Manevra (E-M) metrikleri.
-  - `sim_airfield.js` — Pist çevresindeki binalar ve 3D süpürülmüş çarpışma geometrisi.
-  - `sim_renderer.js` — Saf WebGL2 3D sahne, animasyonlu çift motorlu V-Tail model, zemin gölgesi, rüzgar tulumu, LOS / Chase / FPV kameraları ve Canvas2D HUD.
-  - `sim_scenarios.js` — Türkçe pilot eğitim dersleri, canlı koçluk uyarıları ve puanlama.
-  - `sim_audio.js` — **Sesi aç** düğmesiyle çalışan çevrimdışı motor, hava akışı ve çarpma sesleri.
-  - `sim_ui.js` & `sim_styles.css` — Gerçek kumanda (`T8FB / COM7`), klavye, sanal çubuk ve gamepad girişleri, profil kaydet/yükle yönetimi ve `#secSim` kapsamlı koyu tema arayüzü.
-  - `*.test.mjs` — Node.js birim ve uçuş regresyon testleri.
-- `tests/` — 4 katmanlı E2E test paketi (`run_e2e.py`, `test_server_api.py`, `test_physics_e2e.mjs`, `test_scenarios_e2e.mjs`, `test_browser_e2e.py`, `test_rc_freshness.py`).
-- `imu_viewer.py` & `read_imu.py` — Masaüstü Tkinter IMU görüntüleyici ve seri port test aracı.
-- `TEST_INFRA.md` & `HANDOFF.md` — Test altyapısı kılavuzu ve mühendislik/doğrulama devir notları.
+## Sürüm Geçmişi
 
-## Çalıştırma
+| Sürüm | Tarih | Özet Değişiklikler |
+|---|---|---|
+| **v1.0** | **1 Aralık 2026** | İlk monorepo sürümü (`78de27b`–`56b2392`): ESP32-S3 `PLANE_FULL_HOUSE_V_TAIL` UKB firmware koruması, Mission Planner GCS (`127.0.0.1:8765`), WebGL2 3D V-Tail simülatör sahnesi ve HUD, çevrimdışı Web Audio uçuş sesleri, 4 katmanlı E2E doğrulama altyapısı. |
+| **v1.1** | **2 Aralık 2026** | **Modüler 6DOF Fizik Motoru v2.0** (`sim_propulsion.js`, `sim_aero.js`, `sim_atmosphere.js`, `sim_gear.js`, 4. derece Lie-Grubu RK4 entegratörü, 10 şeritli blade-element kanat + Wieselsberger yer etkisi, Rankine-Froude hatve hızı, Dryden MIL-F-8785C türbülans, 3 tekerlekli iniş takımı, koşullu anti-windup PIDF), **Teknofest Savaşan İHA Hedef Takip & Kilitlenme** senaryosu, sol/sağ **tek motor arızası** eğitimi, **aynı ağdan (LAN) çoklu erişim** (`0.0.0.0:8765` + yerel UKB yazma kilidi), **simülasyon içi modüler klavye/oyun kolu/RC tuş atama ve kalibrasyon paneli**, **gerçek uçuş UKB `CH5–CH8` kanal/mod yapılandırması**, canlı Pre-Flight güvenlik kontrol listesi, `Config.hpp` kod dışa aktarma, ESP32 T8FB `RC_CAL_SAVE_ACK:1` doğrulaması ve PS5 DualSense desteği. |
+
+---
+
+## Varsayılan Kontrol Atamaları (Simülasyon & Kumanda)
+
+Simülasyon içindeki tüm tuş/eksen atamaları ve kalibrasyonlar **3D Uçuş Simülatörü (V-Tail)** sekmesinin en altındaki **"Kontrol ayarları, tuş atamaları ve kalibrasyon (Eğitim / Simülasyon)"** panelinden değiştirilebilir.
+
+### 1. Klavye (Simülasyon Varsayılanları)
+
+| İşlev | Varsayılan Tuş(lar) | Açıklama |
+|---|---|---|
+| Sola / Sağa Yatış (Roll) | `A` / `D` | Kanat yatışı (sanal çubukla toplanır) |
+| Burun Yukarı / Aşağı (Pitch) | `W` veya `↑` / `S` veya `↓` | Yunuslama (tercihe göre **Pitch Tersle** ile çevrilebilir) |
+| Sola / Sağa Dümen (Yaw) | `Q` / `E` | V-Kuyruk dümen kontrolü |
+| Gaz Artır / Azalt (Throttle) | `Sol/Sağ Shift` / `Sol/Sağ Ctrl` | Sürekli gaz kaydırıcısını artırır/azaltır |
+| Tekerlek Freni | `B` | Pistte durma ve yer frenlemesi |
+| Motor Kilidi Aç/Kapat | `T` | Sanal kumandada `ARM` / `DISARM` değişimi |
+| Uçuşu Sıfırla | `R` | Aktif senaryoyu başlangıç durumuna döndürür |
+| Kamera Seçimi | `1` / `2` / `3` | `1`: LOS (Yer Gözlemcisi), `2`: Chase (Takip), `3`: FPV (Kokpit) |
+
+### 2. Oyun Kolu (PS5 DualSense / Xbox / W3C Standart Varsayılanları)
+
+| İşlev | Varsayılan Giriş | Varsayılan Ayar |
+|---|---|---|
+| Yatış (Roll) | Sağ Çubuk Yatay (`Eksen 2`) | Tersli: Hayır |
+| Yunuslama (Pitch) | Sağ Çubuk Dikey (`Eksen 3`) | Tersli: Evet (öne itince burun aşağı) |
+| Dümen (Yaw) | Sol Çubuk Yatay (`Eksen 0`) | Tersli: Hayır |
+| Gaz (Throttle) | `R2 / RT` (`Düğme 7`) | Analog tetik (`0..100%`) |
+| Tekerlek Freni | `L2 / LT` (`Düğme 6`) | Analog tetik (`0..100%`) |
+| Motor Kilidi (`ARM/DISARM`) | `Çarpı / A` (`Düğme 0`) | Güvenlik kilidi: ARM için gaz `<%5` olmalı |
+| Uçuş Modu Döngüsü (CH5) | `Üçgen / Y` (`Düğme 3`) | `PASS_THROUGH` ↔ `RATE` ↔ `SELF_LEVELLED` |
+| Kamera Döngüsü | `Kare / X` (`Düğme 2`) | `LOS` → `Chase` → `FPV` |
+| Uçuşu Sıfırla | `Options / Start` (`Düğme 9`) | Aktif senaryoyu sıfırlar |
+| Ölü Bölge / Expo | Deadzone `%8`, Expo `%0` | Simülatör kontrol panelinden kalibre edilebilir |
+
+> Not: Oyun kolu USB/Bluetooth bağlantısı kesildiğinde simülatör otomatik olarak `FAILSAFE` durumuna geçip motorları keser; kol yeniden bağlandığında güvenlik için tekrar `ARM` gerektirir.
+
+### 3. Gerçek RC Kumanda (RadioLink T8FB + R8EF SBUS `CH1–CH8` Varsayılanları)
+
+| Kanal | Varsayılan İşlev | Varsayılan Aralık / Eşikler |
+|---|---|---|
+| `CH1` | Roll (Aileron) | `1000–2000 µs` (`-1024..+1024`), Sağ Çubuk Yatay |
+| `CH2` | Pitch (Elevator) | `1000–2000 µs` (`-1024..+1024`), Sağ Çubuk Dikey |
+| `CH3` | Throttle (Gaz) | `1000–2000 µs` (`-1024..+1024`), Sol Çubuk Dikey |
+| `CH4` | Yaw (V-Tail Rudder) | `1000–2000 µs` (`-1024..+1024`), Sol Çubuk Yatay |
+| `CH5 (AUX1)` | 3-Konumlu Uçuş Modu | `LOW < 1250 µs`: `PASS_THROUGH` · `MID 1250–1750 µs`: `RATE` · `HIGH > 1750 µs`: `SELF_LEVELLED` |
+| `CH6 (AUX2)` | Pass-Through P1 (`OUT7`) | İniş takımı / yedek servo çıkışı |
+| `CH7 (AUX3)` | `ARM / DISARM` Anahtarı | `<= 1750 µs`: `DISARMED` · `> 1750 µs (+512)`: `ARMED` (gaz yüksekken `WAITING_TO_DISARM`) |
+| `CH8 (AUX4)` | Pass-Through P2 (`OUT8`) | Aydınlatma / yedek servo çıkışı |
+
+---
+
+## Eğitim (Simülatör) vs Gerçek Uçuş (UKB) Ayrımı
+
+| Alan | Amaç | Nerede Bulunur? | Neleri Değiştirir? |
+|---|---|---|---|
+| **Simülasyon Kontrol Ayarları** | Pilot eğitimi (yalnızca tarayıcı/simülatör) | `3D Uçuş Simülatörü` sekmesi altı (`sim_controls.js`, `sim_controls_ui.js`) | Klavye tuşları, gamepad eksen/düğme atama & kalibrasyon, sim-içi RC kanal eşleme/expo/ölü bölge (ESP32 flash'ına dokunmaz) |
+| **Gerçek Uçuş UKB Ayarları** | Gerçek uçuş donanım mimarisi (`ESP32-S3`) | `Modlar & Kumanda` sekmesi altı (`ukb_config.py`, `ukb_rc_ui.js`) | `MODE_CHANNEL` / `ARM_CHANNEL` (`CH5–CH8`), 3-konumlu mod atamaları (`PASS_THROUGH, RATE, SELF_LEVELLED, ACRO_TRAINER, PROP_HANG`), flap/heading-hold/prop-hang/diferansiyel itki bayrakları, canlı Pre-Flight kontrol listesi, ESP32 Flash RC/IMU kalibrasyonu ve `Config.hpp` dışa aktarma |
+
+---
+
+## Aynı Ağdan (LAN) Çoklu Oynama & Güvenlik Duvarı Kılavuzu
+
+`imu_web.py` varsayılan olarak tüm ağ arayüzlerinde (`0.0.0.0:8765`) dinler; aynı Wi-Fi/LAN ağındaki bilgisayar, tablet veya telefonlar kendi tarayıcılarında bağımsız 6DOF WebGL2 uçuş simülatörünü çalıştırabilir:
 
 ```powershell
-# GCS + 3D Simülatör sunucusunu başlat (varsayılan COM7 @ 500000)
+# Sunucuyu tüm yerel ağa açık başlat (varsayılan COM7 @ 500000)
 python imu_web.py COM7
 
-# Veya ayrı Chrome/Edge penceresinde doğrudan simülatör sekmesiyle başlat
+# Yalnızca bu bilgisayardan erişim isterseniz:
+python imu_web.py COM7 --local-only
+
+# Özel port veya LAN istemcilerine de UKB yazma izni:
+python imu_web.py COM7 --port 8765 --allow-lan-ukb
+```
+
+- **LAN Bağlantısı:** Sunucu açılışta terminalde `http://<PC-IP>:8765/#sim` adresini yazar. Ayrıca web arayüzü üst çubuğundaki **`LAN: <ip>:8765`** rozetine tıklayarak paylaşım adresini tek tıkla kopyalayabilirsiniz.
+- **Donanım Güvenliği (Varsayılan Kilit):** LAN istemcileri simülatörü özgürce uçurabilir; ancak `/calibrate`, `/set_axes`, `/rc_cal_*` ve `/ukb_config` yazma istekleri varsayılan olarak yalnızca sunucu bilgisayarından (`localhost`) kabul edilir (LAN'dan gelen yazma isteklerine HTTP `403` döner). İstenirse yalnızca `localhost` üzerinden arayüzdeki onay kutusuyla veya `--allow-lan-ukb` ile açılabilir.
+- **Windows Güvenlik Duvarı:** Aynı ağdaki diğer cihazlar bağlanamazsa Yönetici PowerShell'de `8765/TCP` portuna izin verin:
+
+```powershell
+New-NetFirewallRule -DisplayName "SuperNova GCS 8765" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow
+```
+
+---
+
+## Modüler Dizin Yapısı
+
+- `plainFlightController/` — ESP32-S3 UKB firmware kaynak kodları (`PLANE_FULL_HOUSE_V_TAIL`, salt-okunur korunur).
+- `imu_web.py` — Mission Planner GCS HTTP sunucusu (`0.0.0.0:8765`), `/network_info`, `/ukb_config`, seri port okuyucu (`COM7 @ 500000`) ve web arayüzü.
+- `ukb_config.py` — Gerçek uçuş UKB `CH5–CH8` anahtar/mod doğrulama ve `Config.hpp` C++ kod üreteci.
+- `sim_rtx.py` — Simülatörü yüksek performanslı GPU bayrağıyla (`--force-high-performance-gpu`) ayrı Chrome/Edge penceresinde açan başlatıcı.
+- `sim/` — %100 offline, sıfır harici CDN bağımlılıklı modüler simülatör dosyaları:
+  - `sim_propulsion.js` — Rankine-Froude indüklenmiş akım, ilerleme oranlı itki, rüzgar gülü frenlemesi, diferansiyel itki ve 6S elektriksel telemetri.
+  - `sim_aero.js` — 10 şeritli Blade-Element kanat, Wieselsberger yer etkisi, 360° polar ve 2 panelli V-kuyruk aerodinamiği.
+  - `sim_atmosphere.js` — Deterministik Dryden MIL-F-8785C doğrusal + dönel türbülans atmosferi.
+  - `sim_gear.js` — 3 tekerlekli burun yönlendirmeli ve ana teker frenli iniş takımı temas modeli.
+  - `sim_physics.js` — 4. derece Lie-Grubu RK4 6DOF uçuş dinamiği, `PlainFlightController` UKB modları, anti-windup PIDF ve E-M performans hesabı.
+  - `sim_airfield.js` — Pist çevresi yapıları ve 3D süpürülmüş çarpışma geometrisi.
+  - `sim_renderer.js` — Saf WebGL2 3D sahne, animasyonlu V-Tail ve rakip İHA modelleri, LOS / Chase / FPV kameralar ve HUD/Kilit nişangâhı.
+  - `sim_scenarios.js` — 7 Türkçe pilotaj & Teknofest eğitim senaryosu (`free`, `takeoff`, `eight`, `stall`, `landing`, `combat`, `level`).
+  - `sim_controls.js` & `sim_controls_ui.js` — Simülasyon içi modüler klavye, gamepad ve RC kanal atama/kalibrasyon yöneticisi.
+  - `sim_gamepad.js` — W3C standart (PS5 DualSense / Xbox) kalibreli ve eksen/düğme yeniden atanabilir okuyucu.
+  - `ukb_rc_ui.js` — `Modlar & Kumanda` sekmesi gerçek uçuş UKB yapılandırma, çakışma ve Pre-Flight kontrol listesi arayüzü.
+  - `sim_audio.js` — Çevrimdışı çok katmanlı motor, hava akışı, ESC ARM ve stall uyarı sesleri.
+  - `sim_ui.js` & `sim_styles.css` — Ana simülatör arayüzü, motor arızası seçicisi, canlı güç/stall telemetrisi ve koyu tema stilleri.
+  - `*.test.mjs` — Node.js birim ve uçuş regresyon testleri.
+- `tests/` — 4 katmanlı E2E ve donanım/ağ test paketi (`run_e2e.py`, `test_server_api.py`, `test_physics_e2e.mjs`, `test_scenarios_e2e.mjs`, `test_browser_e2e.py`, `test_rc_freshness.py`, `test_v11_lan_and_ukb.py`, `flight_measurements.mjs`).
+- `TEST_INFRA.md` & `HANDOFF.md` — Test altyapısı kılavuzu ve mühendislik devir notları.
+
+---
+
+## Çalıştırma ve Testler
+
+```powershell
+# GCS + LAN Simülatör sunucusunu başlat (varsayılan COM7 @ 500000)
+python imu_web.py COM7
+
+# Ayrı yüksek performanslı GPU tarayıcı penceresiyle başlat
 python sim_rtx.py
 ```
 
-Sunucu açıldıktan sonra tarayıcıda `http://127.0.0.1:8765/` adresine gidin.
-
-## Testler
-
 ```powershell
-# Fizik, sahne, senaryo ve uçuş regresyon birim testleri
-node --test sim/sim_physics.test.mjs sim/sim_renderer.test.mjs sim/sim_scenarios.test.mjs sim/sim_flight_regressions.test.mjs
+# Node birim, kontrol ve uçuş regresyon testleri (99 test)
+node --test --test-isolation=none sim/sim_physics.test.mjs sim/sim_scenarios.test.mjs sim/sim_renderer.test.mjs sim/sim_flight_regressions.test.mjs sim/sim_audio.test.mjs sim/sim_gamepad.test.mjs sim/sim_controls.test.mjs
 
-# Seri akış tazelik testi
+# Seri akış tazelik testi + LAN/UKB yapılandırma API testleri
 python -m unittest discover -s tests -p test_rc_freshness.py -v
+python -m unittest discover -s tests -p test_v11_lan_and_ukb.py -v
 
-# Tam E2E test koşucusu
+# Tam 4 katmanlı E2E doğrulama paketi (Playwright WebGL2 + sunucu + fizik + senaryo = 146 test)
 python tests/run_e2e.py --mode full --tier all
 ```

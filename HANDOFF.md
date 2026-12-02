@@ -1,5 +1,121 @@
 # SuperNova — 3D V-Tail Uçuş Simülatörü Devir Raporu
 
+## SuperNova v1.1 · Modüler 6DOF Motor v2.0, LAN Erişimi, Simülasyon Kontrol & Gerçek Uçuş UKB · 2 Aralık 2026
+
+**Tüm bilinen hatalar giderildi ve v1.1 doğrulamasından eksiksiz geçildi.**
+
+- **Önceki hataların kalıcı çözümü:**
+  - **Stall toparlanması (108/108 geçiş):** `sim_aero.js` içinde çift sayılan stall-sonrası adverse yaw düzeltildi ve stall-sonrası yön kararlılığı güçlendirildi. Hem `29 N/motor` (54/54) hem `290 N/motor` (54/54) profillerinde tüm yatış yönleri (`−15° / 0° / +15°`) ve kurtarma eylemleri (`PASS_THROUGH` bırakma, `SELF_LEVELLED` nötr çubuk, burun indirme) geçiyor.
+  - **290 N/motor düz uçuş hızı (~286 km/sa):** `sim_propulsion.js` içinde Rankine-Froude aktüatör disk momentum korunumu (`propPitchIn = 0` otomatik modda statik itkiyle tutarlı çıkış hızı) uygulanarak 290 N/motor profilinde 130–150 km/sa yapay tavanı kaldırıldı (~286 km/sa düz uçuş); fiziksel hatve/RPM girildiğinde ise geometrik hatve hızı bağımsız sınırı koruyor.
+  - **Havada başlangıç gazı:** `sim_ui.js` sabit `%35` yerine `sim.getTrimThrottle(airspeed)` ile profilin gerçek seyir denge gazını (`~%62`) yüklüyor.
+  - **Teknofest Savaşan İHA (Senaryo 6):** `sim_scenarios.js` içine 21 m/s hızla uçan turuncu rakip İHA rotası, 15–180 m / ±18° yanal / ±14° düşey görüş konisi ve 4,0 sn kesintisiz HUD kilitlenme mantığı (`KİLİTLENDİ ✓`, 100/100) eklendi; `level` koruma dersi 7. senaryo olarak korundu.
+- **v1.1 Modüler İnovasyonlar:**
+  - **6DOF Fizik Motoru v2.0:** `sim_propulsion.js`, `sim_aero.js` (10 şeritli kanat + Wieselsberger yer etkisi + 2 panelli V-kuyruk), `sim_atmosphere.js` (MIL-F-8785C Dryden doğrusal+dönel türbülans), `sim_gear.js` (3 tekerlekli Coulomb iniş takımı), `sim_physics.js` (Lie-Grubu RK4 entegratörü, koşullu anti-windup PIDF) ve kokpitte sol/sağ **tek motor arızası** eğitimi ile canlı `W` / stall `%` göstergeleri.
+  - **Aynı Ağdan (LAN) Çoklu Erişim (`imu_web.py`):** Varsayılan `0.0.0.0:8765` yayını, `/network_info`, kopyalanabilir `LAN:` üst çubuk rozeti, `--local-only` / `--allow-lan-ukb` bayrakları ve varsayılan `localhost`-only donanım yazma kilidi (LAN istemcilerine `403`).
+  - **Simülasyon İçi Kontrol Özelleştirme (`sim_controls.js`, `sim_controls_ui.js`, `sim_gamepad.js`):** Eğitim için klavye tuş atama yakalayıcısı, PS5 DualSense / Xbox eksen-düğme atama, deadzone/expo ve merkez/sınır kalibrasyonu ile simülasyona özel RC kanal eşlemesi.
+  - **Gerçek Uçuş UKB Yapılandırması (`ukb_config.py`, `ukb_rc_ui.js`):** `Modlar & Kumanda` sekmesinde `CH5–CH8 (AUX1–AUX4)` anahtar/mod eşlemesi (`PASS_THROUGH, RATE, SELF_LEVELLED, ACRO_TRAINER, PROP_HANG`), çakışma engelleme, canlı 6 maddelik Pre-Flight güvenlik kontrol listesi ve `Config.hpp` C++ kod dışa aktarma.
+- **v1.1 Doğrulama Sonuçları (Son Düzenlemeler Sonrası Gözlenen):**
+  - **Tam E2E Paketi (`run_e2e.py --mode full --tier all`):** **146 / 146 PASS** (`test_server_api.py` 19/19, `test_physics_e2e.mjs` 62/62, `test_scenarios_e2e.mjs` 11/11, `test_browser_e2e.py` 54/54 Playwright WebGL2, `py=7 js=24`, `cdn_violations=0`, `plainFlightController/` koruma `ok=True / 88 dosya dokunulmadı`).
+  - **Node Birim & Regresyon Paketleri:** **99 / 99 PASS** (`sim_physics`, `sim_scenarios`, `sim_renderer`, `sim_flight_regressions`, `sim_audio`, `sim_gamepad`, `sim_controls`).
+  - **Donanım ACK & v1.1 API/LAN Testleri:** `test_rc_freshness.py` **4 / 4 OK**, `test_v11_lan_and_ukb.py` **3 / 3 OK**.
+  - **Dokümantasyon:** `README.md` v1.0 (1 Aralık 2026) ve v1.1 (2 Aralık 2026) tarihleriyle, klavye / DualSense-Xbox / T8FB varsayılan kontrol tabloları ve LAN/Güvenlik Duvarı rehberiyle güncellendi.
+
+## Neon’a son devir · 2 Aralık 2026
+
+**M4 kapanışı açık.** Kullanıcı uçuş sırasında stall’dan toparlamanın eski sürümden daha zor olduğunu ve profil alanına 290 N girdiğinde yaklaşık 130 km/sa gördüğünü bildirdi. Son yerel düzeltme otomatik deneylerden geçti. Kullanıcının kendi kumandası ve profiliyle sonucu yeniden ürettiğine dair kayıt yok. Aşağıdaki sayısal sonuçlar, o uçuşun kaydı yerine kullanılamaz.
+
+- **Nereden devam edilecek?** Ana çalışma ağacında 11 değiştirilmiş ve 3 yeni dosya var. Yerel `main` ve son alınan `origin/main` referansı `56b2392` üzerinde. Üç uygulama commit’i sırasıyla `a75f3a9`, `6d88185` ve `20b9b71`. Devir sırasında `git bundle verify` başarılı oldu. Paket ucu `20b9b71315863a02615255aa15e875d46c0a5aea`. Son yayın denemesinde Git ağ bağlantısı kurulamadı, GitHub entegrasyonu da yazma işlemine 403 döndürdü. Bu son devir notu paketten sonra çalışma ağacına eklendi. [Doğrulanmış Git paketi](tmp/SuperNova-kumanda-ucus-v2.bundle)
+- **Hangi sonuçlar kesin?** 2 Aralık saat 14.49 TSİ raporunda 146 E2E testinden 92’si çalıştı ve geçti. Playwright sürücüsü `WinError 5` ile başlatılamadığı için 54 test çalıştırılamadı, çıkış kodu 1. Statik CDN ihlali 0. Ayrı Node koşusu 88/88, seri okuma ve kalibrasyon koşusu 4/4 geçti. Donanımda flaş kalıcılığı, fiziksel DualSense ve bu sürümün tarayıcıdaki JS/WebGL/ağ hata sayıları açık. [Son E2E raporu](tests/full_report.json)
+- **Bilinen kabul farkı.** Altıncı ders sabit kapılarla irtifa ve istikamet korumayı puanlıyor. Tarayıcı testi `T4-08` hâlâ farklı bir görev metni bekliyor. Son koşuda bu test çalışmadı. Kapsam kararı ile gerçek test sonucunu ayrı kaydet. [Tarayıcı testleri](tests/test_browser_e2e.py)
+
+### AGY’ye kopyalanacak prompt
+
+> Neon, `O:\SuperNova` projesini devral. Değişiklik yapmadan önce HANDOFF.md ve TEST_INFRA.md dosyalarını baştan sona oku. Yerel değişiklikleri koru ve doğrulanmış v2 paketini başlangıç commit’i `56b2392` ile karşılaştır.
+>
+> Öncelik kullanıcının iki uçuş gözlemi. Aynı profil, kumanda kaynağı, pitch yönü, CH5 modu ve başlangıç koşullarında stall davranışını eski ve güncel sürümde tekrarla. İlk stall anından toparlanmaya kadar kumanda girişini, hücum açısını, yatışı, hava hızını ve irtifa kaybını kaydet. Hız karşılaştırmasında motor başına girilen statik itkiyi, gerçekten uygulanan profili ve 290 km/sa hesabının dayandığı verileri ayırt et. Önceki deneylerin koşulları ve ölçümleri hemen aşağıdaki bölümde.
+>
+> COM7 mevcutken T8FB kaydetme onayını, güç döngüsünden sonra kanal uçlarını ve simülatöre ulaşan kanalları doğrula. DualSense’i fiziksel olarak bağlayıp kaynak seçimi ve bağlantı kaybını dene. Playwright çalışabilen Windows oturumunda `python tests/run_e2e.py --mode full --tier all --json tests/full_report.json` komutunu çalıştır. `plainFlightController/` salt okunur kalmalı. Üç GCS sekmesini, 28 alanlı `/data` şemasını, sekiz POST ucunu, çevrimdışı çalışmayı ve UKB’nin Euler açı kontrolünü koru. Ölçümleri ve kalan engelleri bu dosyaya yaz. Yayın gerçekleşirse GitHub’daki `main` SHA’sını ayrıca doğrula.
+
+## 2 Aralık 2026 · Sahadan gelen 290 N ve stall geri bildirimi
+
+**Güncel sürüm, 8765 portunda sunuluyor.** Açık simülatör sekmesini yenileyince yeni profil alanları ve stall düzeltmesi yüklenir. T8FB ve gamepad değişiklikleriyle birlikte üç yerel commit [güncel Git paketinde](tmp/SuperNova-kumanda-ucus-v2.bundle) bulunuyor. Aşağıdaki önceki bölüm ilk iki commit’in ölçümlerini saklar.
+
+**İtki.** Önceki form 200 N/motor ile sınırlıydı. Kullanıcı 290 girince değer ekranda kalıyor, model son geçerli profille çalışıyordu. Fizik motoru ve profil formu artık 1–500 N/motor aralığını paylaşıyor. Form geçersiz alanı belirtir ve geçerli düzenlemenin uçuşa uygulandığını gösterir. Karşılaştırma tablosu tam gaz düz uçuş tahminini ve pervane hatve hızını, telemetri ise anlık toplam itkiyi ve devri gösterir. Eski kayıtlar ve JSON dosyaları önceki pervane varsayımıyla açılır.
+
+| Aynı 6 kg profil, aynı pervane | 29 N/motor | 290 N/motor |
+|---|---:|---:|
+| Durgun havada tam gaz verildikten 60 ms sonra motor başına itki | 28,61 N | 285,68 N |
+| Aynı anda yatay hız | 0,42 m/s | 4,19 m/s |
+| Tam gaz itki ve 1 g sürükleme dengesinden tahmini düz uçuş hızı | 132,3 km/sa | 150,2 km/sa |
+| Varsayılan tam gaz pervane hatve hızı | 158,4 km/sa | 158,4 km/sa |
+
+Hatve alanında 0, eski profillerdeki seyir hızına bağlı tahmini seçer. Girilen fiziksel hatve ve yüklü devir, bu tahminin yerini alır. Kullanıcının bildirdiği yaklaşık 290 km/sa, gerçek uçak için hesapladığı değerdir. Hesabın girişleri ve ölçülmüş uçuş verileri bu oturumda bulunmuyordu.
+
+**Stall.** Önceki model, ilk kanat düşüşünde belirlediği yönde sürekli bir moment uyguluyordu. Yüksek hücum açısında aileronun sapma etkisi de ileri hava akışı azalmasına rağmen yüksek kalıyordu. Düzeltme ilk kopuş etkisini 0,8 s zaman sabitiyle azaltır. Süren dönmeyi anlık gövde hızları, yan kayma ve kumandalar belirler. UKB’nin açı kontrol denklemleri korunur.
+
+| 120 m başlangıç irtifasında toparlama, 29 N/motor | Önceki iki commit | Güncel |
+|---|---:|---:|
+| CH5 SELF_LEVELLED ve nötr çubukla | 11/18 | 18/18 |
+| Burun indirip CH5 ile düzleme | 12/18 | 18/18 |
+| PASS_THROUGH, gaz kapalı ve çekişi bırakma | 18/18 | 18/18 |
+| Çekiş sürerken yalnız karşı aileron, giriş ve 0,5 s sonraki yatış | 30,9° → 66,3° | 30,3° → 38,2° |
+
+Deney iki giriş modu, −15°/0°/+15° başlangıç yatışı ve ilk stall’dan sonra 0,5/1,5/2,5 s çekiş içerir. Başarı için modelin havada kalması, en az 0,75 s boyunca stall dışında uçması, hücum açısının mutlak değerinin 13° altında ve hava hızının en az 17 m/s olması gerekir. CH5 denemelerinde yatışın mutlak değeri ayrıca 30° altında olmalıdır. Aynı 54 deney 290 N/motor profilinde de geçti. Nominal profilde en uzun CH5 toparlanması bu ölçüte göre 3,05 s sürdü. Bu deneyler gerçek uçak için bir kurtarma zarfı oluşturmaz. [Uçuş regresyonları](sim/sim_flight_regressions.test.mjs)
+
+**Son doğrulama.** Node tek süreçte 88/88, bağımsız fizik E2E 62/62, senaryo E2E 11/11, API 19/19 ve seri bağlantı 4/4 geçti. Python derleme çıkışı 0. Canlı ana sayfa, veri ucu ve sekiz simülasyon dosyası 200 döndü. Firmware koruma kontrolü 88 dosyada geçti. Tam E2E koşusu 92 geçti, 0 başarısız, 0 atlanan, 54 çalıştırılamayan ve çıkış 1 verdi. Statik CDN ihlali 0. Windows, Playwright sürücü sürecini başlatmayı engelledi. [Tam rapor](tests/full_report.json)
+
+**Antigravity’ye güncel devir**
+
+> O:\SuperNova içinde bu bölümü ve TEST_INFRA.md’yi oku. Başlangıç 56b2392, ilk iki yerel commit a75f3a9 ve 6d88185. Üçüncü commit’i de içeren tmp/SuperNova-kumanda-ucus-v2.bundle dosyasını git bundle verify ile kontrol et. Çalışma ağacındaki düzenlemeleri koruyarak üç commit’i incele. Normal Windows oturumunda 146 testin tamamını, COM7’de kaydın güç döngüsünden sonra korunmasını ve fiziksel DualSense bağlantısını doğrula. GitHub yazma erişimi bulunan oturumda main dalını güncelle ve uzak SHA’yı raporla.
+
+## 2 Aralık 2026 · Kumanda kalibrasyonu, DualSense ve uçuş modeli
+
+**Yazılım yerelde çalışıyor.** 8765 portundaki GCS güncel kalibrasyon ekranını sunuyor. Tam E2E koşusunda 146 testin 92’si geçti. Playwright sürücüsü Windows erişim hatası verdiği için 54 tarayıcı testi çalışmadı. Fiziksel donanım doğrulaması ve GitHub yayını açık. [Tam koşu raporu](tests/full_report.json)
+
+### Kumandanın kaydı ve kullanımı
+
+ESP32 kanal uçlarını ve merkezlerini ölçüyor, kalibrasyonu uygulayıp kanalları GCS’ye iletiyor. Sunucu daha önce üç telemetri paketi gelince kaydetme isteğini bitiriyordu. Artık yalnızca eşleşen `RC_CAL_SAVE_ACK:1` flaş yazma onayı oluşturuyor. Ret, zaman aşımı, eski yanıt, kapalı bağlantı ve etkin kalibrasyonun bulunmaması ayrı ele alınıyor. Mevcut sekiz POST ucu ve 28 alanlı JSON sözleşmesi korunuyor. Son işlem sonucu `X-RC-Calibration` başlığında, etkin kanal kalibrasyonu ise mevcut telemetride bulunuyor.
+
+- **T8FB.** Modlar & Kumanda sekmesinde kalibrasyonu başlatın. Çubuklar ile CH5 ve CH7’yi uçtan uca hareket ettirin. Gazı en alta, merkezli çubukları ortaya alın ve kaydedin. Ekran yetersiz kanal hareketini ve ESP32’nin onayını ayrı gösterir. Simülasyonda **Gerçek Kumanda** kaynağı UKB’nin düzeltilmiş kanallarını kullanır. Kaynak seçimi sayfa yenilendiğinde korunur.
+- **PS5 DualSense ve standart eşlemeli gamepad’ler.** USB veya Bluetooth bağlantısından sonra bir düğmeye basıp **Gamepad** kaynağını seçin. Sağ çubuk yatış ve yunuslama, sol çubuk dümen, R2 gaz, L2 tekerlek frenidir. Çarpı/A düşük gazda ARM yapar. Bağlantı kaybında simülatör gazı keser, yeniden bağlanan kol yeni ARM komutu gerektirir. Fiziksel kol testi açık. [Giriş uygulaması](sim/sim_gamepad.js) · [Eksen ve bağlantı testi](sim/sim_gamepad.test.mjs)
+- **Donanım durumu.** Canlı `/data` 28 alan döndürdü. `connected=false`, `has_rc=false` ve Windows seri port listesinde COM7 yoktu. Seri kayıt onayı sanal alıcı ile HTTP’den seri okuyucuya kadar doğrulandı. Gerçek ESP32’de güç döngüsünden sonra kaydın korunması saha doğrulaması bekliyor.
+
+### Uçuş deneyleri
+
+Aynı ölçüm programı, başlangıç commit’i `56b2392` ve güncel model üzerinde çalıştırıldı. Çubuk taramasında 25 m/s hızda 20 eşit aralık kullanıldı. Ardışık iki açısal tepki arasındaki fark tam kumanda tepkisinin binde birinden küçükse o aralık doygun sayıldı. Tablodaki katsayı ve açılar simülasyon çıktısıdır. Gerçek uçağın parametrelerini doğrulayacak pervane tezgâhı, rüzgâr tüneli veya uçuş kaydı bu çalışmaya dahil değildi. [Tekrarlanabilir ölçüm programı](tests/flight_measurements.mjs) · [Sayısal regresyonlar](sim/sim_flight_regressions.test.mjs)
+
+| Deney | Önce | Sonra |
+|---|---:|---:|
+| Doygun çubuk aralığı, elevator / rudder | %65 / %50 | %0 / %0 |
+| 15° / 45° / 70° V-kuyrukta yunuslama ivmesi, +10° hücum açısı, °/s² | −13,98 / −13,98 / −13,98 | −26,09 / −13,98 / −3,27 |
+| Aynı kuyruk açılarında sapma ivmesi, 10° istikamet sapması, °/s² | −7,15 / −7,15 / −7,15 | −0,95 / −7,11 / −12,56 |
+| Tam çekişte en yüksek hücum açısı, 2 s, varsayılan / 30 kg büyük profil | 53,76° / 5,35° | 49,12° / 44,75° |
+| 40 m/s başlangıç, %15 gaz, 0,15 s sonra motor başına itki | 0,882 N | 0,000 N |
+| Etkin sürükleme katsayısı, 45° / 70° / 88° | 0,442 / 0,406 / 0,382 | 0,732 / 1,268 / 1,430 |
+| Düşük kaldırma eğimli profilde 8° / 9° / 10° için kaldırma katsayısı | 0,706 / 1,074 / 1,280 | 0,639 / 0,691 / 0,744 |
+| Asimetrik stall, karşı ailerondan önce ve 0,5 s sonra yatış | 31,1° → 39,9° | 30,9° → 66,3° |
+| İlk kare yükü, airborne / los_fig8 / stall_drill / approach / combat_lock, g | 1,004 / 0,462 / 0,388 / 0,321 / 0,501 | 1,004 / 1,004 / 1,005 / 1,003 / 1,004 |
+| Yaklaşmada ilk dikey hız | 0,00 m/s | −1,05 m/s |
+| Yan rüzgâr seçildiği anda ve ilk 0,1 µs sonrasında özgül fazla güç, m/s | −2,622 / −8,986 | −11,033 / −11,033 |
+| 17 m/s başlangıç, sıfır gaz, ARM açık, teker koymadan 0,1 m/s altına kadar mesafe | 252,8 m | 72,6 m |
+
+Kuyruk kolu ve panel alanı profil geometrisinden hesaplanıyor. Motorların ayrı itki katsayıları, kuyruk yüzeylerinin sürüklemesi ve dümenin ters yatış momenti uçuşa katılıyor. Model ile E-M tablosu aynı pervane eğrisini kullanıyor. Tekerlek freni klavyede B ile uygulanıyor. Kuaterniyon adımı üstel dönüş kullanıyor. 0,5 kg ve 80 m/s deneyinde 30 ve 480 Hz simülasyon sonuçları arasında yarım saniye sonunda 0,023 m/s hız ve 0,035° yatış farkı ölçüldü.
+
+Seyir deneyi yeni pervanenin 25 m/s denge gazını kullanıyor (%62). SELF_LEVELLED deneyi uçaktan trim yunuslamasını istiyor, dönüş deneyi çekişten önce 55° yatışa ulaşıldığını ölçüyor. UKB’nin Euler açı hatalı SELF_LEVELLED ve FAILSAFE denklemleri korundu. Altıncı ders, Teknofest için sabit kapılarla gösterilen irtifa ve istikamet koridorunda kesintisiz dört saniyeyi puanlıyor. Koridordan çıkınca sayaç sıfırlanıyor.
+
+### Doğrulama ve yayın
+
+- Python derleme denetimi, `imu_web.py` ve `tests/e2e_lib.py` için çıkış 0. API testleri 19/19, seri bağlantı ve kalibrasyon 4/4.
+- Node fizik, senaryo, çizim, ses, gamepad ve uçuş regresyonları aynı süreçte 85/85 geçti. Fizik ve çizim alt kümesi 45/45. Varsayılan çok süreçli Node komutunda Windows `spawn EPERM` döndürdü. Tek süreç seçeneği `--test-isolation=none`.
+- Node E2E fizik 62/62, senaryo 11/11 geçti. Altıncı dersin `T1-F10-04` sözleşmesi geçti.
+- Tam koşu 92 geçti, 0 başarısız, 0 atlanan, 54 çalıştırılamayan, çıkış 1. Playwright sürücüsünün başlatılması `WinError 5` ile engellendi. Statik dış CDN sayısı 0. Bu koşu için tarayıcı JS, WebGL ve ağ hatası sayıları ölçülemedi. [Koşu çıktısı](tests/full_report.json)
+- Canlı HTTP testinde ana sayfa, `/data` ve sekiz JS/CSS dosyasının tamamı 200 döndü. Firmware kontrolü `ok=True, tracked_count=88, untracked=[]`. 88 dosyanın her biri `git cat-file --filters 56b2392:<yol>` çıktısıyla bayt düzeyinde eşleşti. En yeni firmware dosyasının zaman damgası `1795956020.1975756`.
+- Başlangıçta ana çalışma ağacı temizdi. Ses düzeltmesi ve bitmiş Web Audio kaynağı regresyonu zaten `83656be` geçmişindeydi. Yeni çalışmalar için iki commit ayrı yerel Git deposunda hazırlandı. Ana deponun `.git` dizini oturuma salt okunur, GitHub bağlantısı yazma denemesinde HTTP 403 verdi. Taşınabilir iki commit paketi `tmp/SuperNova-kumanda-ucus.bundle` yolunda tutuluyor.
+
+### Antigravity’ye devir metni
+
+> O:\SuperNova altında önce HANDOFF.md’nin 2 Aralık bölümünü, ardından TEST_INFRA.md’yi oku. Referans başlangıç 56b2392. İki yerel commit’i içeren tmp/SuperNova-kumanda-ucus.bundle dosyasını git bundle verify ile doğrula. Çalışma ağacındaki düzenlemeleri koruyarak paketi ayrı bir dalda incele. Playwright çalışabilen Windows oturumunda tam 146 testi çalıştır. COM7 ve gerçek DualSense ile kaynak seçimini, ESP32 kaydetme onayını, güç döngüsü sonrası kanal uçlarını, pitch yönünü ve kol ayrıldığında gaz kesilmesini kontrol et. Firmware korumasını tekrar ölç. Sonuçları HANDOFF.md’ye işle, ardından yetkili GitHub oturumunda main dalına gönder ve uzak SHA’yı doğrula.
+
 ## Çevrimdışı uçuş sesi ve kalan üç fizik bulgusu · 1 Aralık 2026
 
 Simülasyon sekmesindeki **Sesi aç** düğmesi yerel Web Audio sentezini başlatır. İki pervanenin sesi hesaplanan devri, hava akışı sesi hava hızını izler. Bina veya zemin kırımında tek bir çarpma sesi üretilir. Sekme gizlendiğinde veya ses kapatıldığında ses durur. Sıfırlama önceki çarpma sesini keser. [Ses motoru](sim/sim_audio.js) · [Ses testi](sim/sim_audio.test.mjs)

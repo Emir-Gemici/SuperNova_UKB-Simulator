@@ -3,6 +3,7 @@ import test from 'node:test';
 import { computePerformanceMetrics, VTailFlightSim } from './sim_physics.js';
 import { computeHudTelemetryModel } from './sim_renderer.js';
 import { FlightLesson } from './sim_scenarios.js';
+import { measureFlight } from '../tests/flight_measurements.mjs';
 
 function airborne(preset = {}, profile = null) {
   return new VTailFlightSim({
@@ -374,4 +375,263 @@ test('In calm air, motor-off specific power agrees with energy loss both straigh
     assert.ok(loss < 0);
     close(s.performance.specificExcessPowerMs, loss, 0.03);
   }
+});
+
+const measured = measureFlight(VTailFlightSim);
+
+test('V-tail forces grow across the entire stick range, dissipate energy and scale with geometry', () => {
+  for (const values of [measured.pitch, measured.yaw]) {
+    for (let i = 1; i < values.length; i++) assert.ok(values[i] - values[i - 1] > 0.005 * values.at(-1));
+  }
+  assert.ok(measured.deflectionPower < -0.1 && measured.rudderRoll < -1);
+  assert.ok(measured.maxAoA.every(alpha => alpha > 15));
+  for (const [i, angle] of [15, 45, 70].entries()) {
+    const rad = angle * Math.PI / 180;
+    close(measured.dihedral[i].pitch / measured.dihedral[1].pitch, 2 * Math.cos(rad) ** 2, 0.015);
+    close(measured.dihedral[i].yaw / measured.dihedral[1].yaw, 2 * Math.sin(rad) ** 2, 0.015);
+  }
+});
+
+test('Separated polar dissipates energy broadside and an unloaded wing is required for roll recovery', () => {
+  assert.ok(measured.cd[0] < measured.cd[1] && measured.cd[1] < measured.cd[2]);
+  close(measured.cd[2], 1.432, 0.01);
+  for (let i = 1; i < measured.cl.length; i++) close(measured.cl[i] - measured.cl[i - 1], 3 * Math.PI / 180, 0.001);
+  assert.ok(measured.stillStalled && measured.bankAfter >= measured.bankAtEntry);
+});
+
+function checkStallRecovery(maxThrustPerMotorN) {
+  for (const modePos of [0, 1]) for (const rollDeg of [-15, 0, 15]) {
+    for (const dwell of [0.5, 1.5, 2.5]) for (const action of ['release', 'level', 'unload']) {
+      const sim = airborne({east: -70, up: 120, airspeedMs: 22, pitchDeg: 4.51973, rollDeg, modePos}, {maxThrustPerMotorN});
+      sim.setInput({pitch: -0.8, throttle: 0});
+      let entryFrames = 0;
+      for (let i = 0; i < 360 && entryFrames < dwell * 60; i++) {
+        sim.step(1/60);
+        if (entryFrames || sim.getState().status.stalled) entryFrames++;
+      }
+      assert.equal(entryFrames, dwell * 60);
+      const release = action === 'release';
+      let stable = 0;
+      for (let i = 0; i < 360 && stable < 45; i++) {
+        sim.setInput({modePos: release ? 0 : 2, pitch: action === 'unload' && i < 60 ? 0.4 : 0,
+          roll: 0, yaw: 0, throttle: release ? 0 : 1});
+        sim.step(1/60);
+        const s = sim.getState();
+        if (s.status.crashed || s.status.onGround) break;
+        const flying = !s.status.stalled && Math.abs(s.velocity.aoaDeg) < 13 && s.velocity.airspeedMs >= 17;
+        stable = flying && (release || Math.abs(s.pose.rollDeg) < 30) ? stable + 1 : 0;
+      }
+      assert.equal(stable, 45, JSON.stringify({modePos, rollDeg, dwell, action}));
+    }
+  }
+}
+
+for (const thrust of [29, 290]) {
+  test(`Short and prolonged stalls recover in both bank directions at ${thrust} N/motor`, () => checkStallRecovery(thrust));
+}
+
+test('A 290 N profile reaches the actuators and pitch speed independently limits level airspeed', () => {
+  function bench(thrust) {
+    const sim = airborne({airspeedMs: 0}, {maxThrustPerMotorN: thrust});
+    sim.setInput({throttle: 1});
+    for (let i = 0; i < 6; i++) sim.step(0.01);
+    assert.equal(sim.getAircraftParams().maxThrustPerMotorN, thrust);
+    return sim.getState();
+  }
+  const nominal = bench(29), high = bench(290);
+  assert.ok(high.surfaces.motor1ThrustN > 275);
+  assert.ok(high.velocity.groundspeedMs > 8 * nominal.velocity.groundspeedMs);
+  const slow = computePerformanceMetrics(), strong = computePerformanceMetrics({maxThrustPerMotorN: 290});
+  assert.ok(strong.propPitchSpeedMs > slow.propPitchSpeedMs + 30);
+  assert.ok(slow.maxLevelSpeedMs < strong.maxLevelSpeedMs && strong.maxLevelSpeedMs > 70 && strong.maxLevelSpeedMs < strong.propPitchSpeedMs);
+  const measuredProp = {propPitchIn: 9, propMaxRpm: 12000, maxThrustPerMotorN: 290};
+  const custom = computePerformanceMetrics(measuredProp);
+  close(custom.propPitchSpeedMs, 45.72, 1e-6);
+  assert.ok(custom.maxLevelSpeedMs > slow.maxLevelSpeedMs && custom.maxLevelSpeedMs < custom.propPitchSpeedMs);
+  const sim = airborne({airspeedMs: 0}, measuredProp);
+  sim.setInput({throttle: 1});
+  sim.step(0.05);
+  assert.ok(sim.getState().surfaces.propRpm > 11500);
+  assert.equal(computePerformanceMetrics({propPitchIn: 1, propMaxRpm: 500}).maxLevelSpeedMs, 0);
+});
+
+test('Aileron adverse yaw changes sign under negative wing lift', () => {
+  function yaw(alpha, roll) {
+    const sim = airborne({airspeedMs: 0, yawDeg: 270, pitchDeg: alpha});
+    sim.setWind('crosswind');
+    sim.setInput({roll});
+    sim.step(0.0001);
+    return sim.getState().pose.yawDeg;
+  }
+  assert.ok(yaw(10, 0.5) < yaw(10, 0));
+  assert.ok(yaw(-12, 0.5) > yaw(-12, 0));
+});
+
+test('Cruise excess power and the sustained-turn envelope use the pitch-speed thrust curve', () => {
+  const sim = airborne(), p = sim.getAircraftParams(), m = computePerformanceMetrics(p);
+  const weight = p.massKg * p.gravity;
+  const k = 1 / (Math.PI * p.aspectRatio * p.oswaldE);
+  const qS = v => 0.5 * p.rho * v ** 2 * p.wingAreaM2;
+  const available = v => 2 * p.maxThrustPerMotorN * Math.max(0, 1 - (v / (1.76 * p.cruiseSpeedMs)) ** 3) ** 2;
+  const v = p.cruiseSpeedMs;
+  const thrustRequired = qS(v) * p.cd0 + k * weight ** 2 / qS(v);
+  close(m.specificExcessPowerCruiseMs, (available(v) - thrustRequired) * v / weight, 1e-7);
+  // Independent fine speed sweep checks the displayed sustained extrema.
+  let radius = Infinity, rate = 0;
+  for (let speed = m.stallSpeed1gMs; speed <= 1.76 * v; speed += 0.02) {
+    const nSquared = Math.min(16, (speed / m.stallSpeed1gMs) ** 4,
+      (available(speed) - qS(speed) * p.cd0) * qS(speed) / (k * weight ** 2));
+    if (nSquared <= 1) continue;
+    const omega = p.gravity * Math.sqrt(nSquared - 1) / speed;
+    radius = Math.min(radius, speed / omega);
+    rate = Math.max(rate, omega * 180 / Math.PI);
+  }
+  close(m.minTurnRadiusM, radius, 0.15);
+  close(m.maxSustainedTurnRateDegS, rate, 0.65);
+});
+
+test('Named airborne starts balance lift and immediate wind changes update specific power', () => {
+  for (const g of Object.values(measured.initialG)) close(g, 1, 0.01);
+  close(measured.approachVz, 20 * Math.sin(-3 * Math.PI / 180), 1e-6);
+  close(measured.windPower, measured.nextPower, 0.001);
+});
+
+test('Low-RPM propellers brake beyond pitch speed and independent thrust yaws toward the weak motor', () => {
+  assert.equal(measured.thrust, 0);
+  assert.ok(measured.speed > 39 && measured.rpm > 2000);
+  function powered(speed, throttle, motorFactors) {
+    const sim = airborne({airspeedMs: speed});
+    sim.setInput({throttle, motorFactors});
+    for (let i = 0; i < 15; i++) sim.step(0.01);
+    return sim.getState();
+  }
+  const off = powered(40, 0, [1, 1]), windmill = powered(40, 0.15, [1, 1]);
+  assert.ok(windmill.performance.specificExcessPowerMs < off.performance.specificExcessPowerMs - 0.1);
+  const left = powered(16, 1, [1, 0]), right = powered(16, 1, [0, 1]);
+  assert.equal(left.surfaces.motor2ThrustN, 0);
+  assert.ok(left.surfaces.motor1ThrustN > 10 && left.pose.yawDeg > 1 && left.pose.yawDeg < 90);
+  close(left.pose.yawDeg, 360 - right.pose.yawDeg, 0.05);
+});
+
+test('Armed idle rollout stops on the runway, with separate manual braking before touchdown history exists', () => {
+  assert.ok(measured.stopDistance > 0 && measured.stopDistance <= 120);
+  const speed = brake => {
+    const sim = airborne({up: 0.18, airspeedMs: 10});
+    sim.setInput({brake});
+    for (let i = 0; i < 60; i++) sim.step(1/60);
+    return sim.getState().velocity.groundspeedMs;
+  };
+  assert.ok(speed(1) < speed(0) - 1);
+});
+
+test('Light aircraft dissipates energy at high dynamic pressure and converges across frame rates', () => {
+  const sample = hz => {
+    const sim = airborne({up: 500, airspeedMs: 80, rollDeg: 10}, {massKg: 0.5});
+    sim.setInput({roll: 0.02});
+    let energy = sim.getState().performance.specificEnergyM;
+    for (let i = 0; i < hz / 2; i++) {
+      sim.step(1/hz);
+      const next = sim.getState().performance.specificEnergyM;
+      assert.ok(next < energy);
+      energy = next;
+    }
+    return sim.getState();
+  };
+  const coarse = sample(30), fine = sample(480);
+  close(coarse.velocity.airspeedMs, fine.velocity.airspeedMs, 0.04);
+  close(coarse.pose.rollDeg, fine.pose.rollDeg, 0.06);
+  close(Math.hypot(...coarse.pose.forward), 1, 1e-8);
+  close(coarse.pose.forward.reduce((sum, x, i) => sum + x * coarse.pose.right[i], 0), 0, 1e-8);
+});
+
+test('10-strip Wieselsberger ground effect creates asymmetric restoring roll when banked near the runway', () => {
+  const low = airborne({ up: 0.55, rollDeg: 18, airspeedMs: 22 });
+  const high = airborne({ up: 100, rollDeg: 18, airspeedMs: 22 });
+  low.setWind('calm');
+  high.setWind('calm');
+  for (let i = 0; i < 6; i++) {
+    low.step(1 / 60);
+    high.step(1 / 60);
+  }
+  assert.ok(low.getState().pose.rollDeg < high.getState().pose.rollDeg);
+});
+
+test('Dryden MIL-F-8785C turbulence stays bounded and resets deterministically', () => {
+  const collect = () => {
+    const sim = airborne();
+    sim.setWind({ preset: 'crosswind', gustEnabled: true });
+    const samples = [];
+    for (let i = 0; i < 120; i++) {
+      sim.step(1 / 60);
+      const s = sim.getState();
+      assert.ok(s.velocity.windSpeedMs >= 0 && s.velocity.windSpeedMs <= 9.5 + 0.5);
+      samples.push(s.velocity.windVector);
+    }
+    return samples;
+  };
+  const run1 = collect();
+  const run2 = collect();
+  assert.deepEqual(run1, run2);
+  assert.notDeepEqual(run1[0], run1[60]);
+});
+
+test('3-wheel tricycle gear holds static parked equilibrium without pitch creep', () => {
+  const sim = new VTailFlightSim('runway');
+  const p = sim.getAircraftParams();
+  for (let i = 0; i < 60; i++) sim.step(1 / 60);
+  const settledUp = sim.getState().pose.up;
+  const expectedSag = (p.massKg * p.gravity) / (2800 * (p.massKg / 6.0));
+  close(settledUp, p.gearHeightM - expectedSag, 0.001);
+  for (let i = 0; i < 120; i++) {
+    sim.step(1 / 60);
+    const s = sim.getState();
+    assert.equal(s.status.crashed, false);
+    close(s.pose.up, settledUp, 1e-4);
+    assert.ok(Math.abs(s.pose.pitchDeg) < 0.05);
+    assert.ok(Math.abs(s.pose.rollDeg) < 0.05);
+  }
+});
+
+test('getTrimThrottle sustains steady RK4 cruise speed without energy collapse', () => {
+  const sim = new VTailFlightSim('airborne');
+  sim.setWind('calm');
+  const trim = sim.getTrimThrottle(25);
+  assert.ok(trim > 0.45 && trim < 0.85);
+  sim.setInput({ armedSwitch: true, modePos: 2, throttle: trim });
+  for (let i = 0; i < 240; i++) sim.step(1 / 60);
+  const v = sim.getState().velocity.airspeedMs;
+  assert.ok(Math.abs(v - 25) <= 1.5, `Expected cruise airspeed near 25 m/s, got ${v}`);
+});
+
+test('Asymmetric single-engine failure halves electrical power, stops dead rotor, and yaws toward failed side', () => {
+  const twin = airborne({ airspeedMs: 22 });
+  const single = airborne({ airspeedMs: 22 });
+  twin.setInput({ throttle: 1, motorFactors: [1, 1] });
+  single.setInput({ throttle: 1, motorFactors: [0, 1] });
+  for (let i = 0; i < 20; i++) {
+    twin.step(1 / 60);
+    single.step(1 / 60);
+  }
+  const st = twin.getState(), ss = single.getState();
+  assert.equal(ss.propulsion.rotorRpmL, 0);
+  assert.ok(ss.propulsion.rotorRpmR > 3000);
+  assert.ok(ss.propulsion.powerW > 100 && ss.propulsion.powerW < st.propulsion.powerW * 0.6);
+  assert.ok(ss.propulsion.currentA > 4 && ss.propulsion.currentA < st.propulsion.currentA * 0.6);
+  assert.ok(ss.pose.yawDeg > 180 && ss.pose.yawDeg < 359);
+});
+
+test('Teknofest combat lock-on scenario tracks opponent UAV and awards 100/100 after 4 s lock', () => {
+  const sim = new VTailFlightSim('combat_lock');
+  sim.setWind('calm');
+  const lesson = new FlightLesson('combat', sim.getState());
+  const obj0 = lesson.objects();
+  assert.ok(obj0.targetUav && obj0.lockInfo?.active);
+  const trim = sim.getTrimThrottle(sim.getState().velocity.airspeedMs);
+  sim.setInput({ armedSwitch: true, modePos: 2, throttle: trim });
+  for (let i = 0; i < 300 && !lesson.summary; i++) {
+    sim.step(1 / 60);
+    lesson.step(sim.getState(), 1 / 60);
+  }
+  assert.equal(lesson.objects().lockInfo.locked, true);
+  assert.match(lesson.summary, /KİLİTLENDİ.*100\/100/);
 });

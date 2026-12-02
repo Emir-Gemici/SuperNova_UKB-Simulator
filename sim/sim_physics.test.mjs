@@ -161,7 +161,7 @@ describe('Suite 2: Level Cruise Equilibrium', () => {
   it('maintains ~25 m/s cruise speed and ~2.85 deg AoA over 5 seconds in calm air', () => {
     const sim = new VTailFlightSim('airborne');
     sim.setWind({ preset: 'calm', gustEnabled: false });
-    sim.setInput({ armedSwitch: true, modePos: 1, throttle: 0.285, roll: 0, pitch: 0, yaw: 0 });
+    sim.setInput({ armedSwitch: true, modePos: 1, throttle: 0.62, roll: 0, pitch: 0, yaw: 0 });
     stepFrames(sim, 300);
     const s = sim.getState();
     assert.ok(s.velocity.airspeedMs >= 24.0 && s.velocity.airspeedMs <= 26.0, `airspeed=${s.velocity.airspeedMs}`);
@@ -874,7 +874,8 @@ describe('Suite 13: Teknofest E-M Performance Metrics & combat_lock Preset', () 
 
     // Bank to ~55 deg then pull a high-g turn in RATE mode -> gForce & accelStallSpeedMs rise, turnRadiusM tightens
     sim.setInput({ armedSwitch: true, modePos: 1, throttle: 0.9, roll: 0.55 });
-    stepFrames(sim, 20);
+    for (let i = 0; i < 90 && sim.getState().pose.rollDeg < 55; i++) sim.step(DT);
+    assert.ok(sim.getState().pose.rollDeg >= 55);
     sim.setInput({ roll: 0, pitch: -0.3 });
     stepFrames(sim, 40);
     const sTurn = sim.getState();

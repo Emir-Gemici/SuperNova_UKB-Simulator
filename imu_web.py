@@ -5,15 +5,66 @@ from urllib.parse import unquote
 import json
 import queue
 import re
+import socket
 import sys
 import threading
 import time
 import serial
+import ukb_config
 
-PORT = sys.argv[1] if len(sys.argv) > 1 else "COM7"
+PORT = "COM7"
 BAUD = 500000
-HOST = "127.0.0.1"
+HOST = "0.0.0.0"
 HTTP_PORT = 8765
+ALLOW_LAN_UKB = False
+
+
+def parse_cli_args(argv: list[str]) -> tuple[str, str, int, bool]:
+    """Parse optional positional COM port and LAN/port flags for CLI execution."""
+    port_name = "COM7"
+    host = "0.0.0.0"
+    http_port = 8765
+    allow_lan_ukb = False
+    i = 0
+    positional_done = False
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--local-only":
+            host = "127.0.0.1"
+        elif arg == "--allow-lan-ukb":
+            allow_lan_ukb = True
+        elif arg == "--host" and i + 1 < len(argv):
+            host = argv[i + 1]
+            i += 1
+        elif arg == "--port" and i + 1 < len(argv):
+            http_port = int(argv[i + 1])
+            i += 1
+        elif not arg.startswith("-") and not positional_done:
+            port_name = arg
+            positional_done = True
+        i += 1
+    return port_name, host, http_port, allow_lan_ukb
+
+
+def discover_lan_ipv4s() -> list[str]:
+    """Discover local non-loopback IPv4 addresses using stdlib sockets only."""
+    found: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+                found.add(ip)
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("10.255.255.255", 1))
+            ip = probe.getsockname()[0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+                found.add(ip)
+    except OSError:
+        pass
+    return sorted(found)
 
 GCS_PATTERN = re.compile(
     r"GCS\s+R:([-+]?\d+(?:\.\d+)?)\s+P:([-+]?\d+(?:\.\d+)?)\s+S:(\d+)\s+A:([01])\s+M:(\d+)\s+FS:([01])\s+LC:([01])\s+TH:([01])\s+CH:([-+]?\d+),([-+]?\d+),([-+]?\d+),([-+]?\d+),([-+]?\d+),([-+]?\d+),([-+]?\d+),([-+]?\d+)(?:\s+RT:([-+]?\d+(?:\.\d+)?)\s+PT:([-+]?\d+(?:\.\d+)?))?(?:\s+AX:([01]),([01]),([01]))?(?:\s+RC:([01]),([01]))?"
@@ -766,6 +817,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <div class="subtitle">ESP32-S3 + MPU6050 + R8EF SBUS • Çift Motor V-Tail</div>
     </div>
     <div class="status-cluster">
+      <button id="lanBadge" class="pill" type="button" style="color:#a7f3d0;cursor:pointer;" title="Ağdaki diğer cihazlar için simülatör adresini kopyala">LAN: yerel</button>
       <div id="armBadge" class="pill arm-disarmed">DISARMED (state: 9)</div>
       <div id="modeBadge" class="pill" style="color: #22d3ee;">MOD: PASS_THROUGH</div>
       <div id="statusPill" class="pill" style="color: #fbbf24;">
@@ -903,6 +955,8 @@ HTML_PAGE = """<!DOCTYPE html>
         <div id="chBarsContainer" class="ch-bars"></div>
       </div>
     </div>
+
+    <div id="ukbRealFlightCard" class="card"></div>
   </div>
 
   <!-- SECTION: HUD & 3D MODEL -->
@@ -1790,6 +1844,7 @@ async function pollLoop() {
       }
       updateUIHeader(d, outR, outP);
       window.__supernovaSim?.onTelemetry?.(d);
+      window.__supernovaUkbRc?.onTelemetry?.(d);
     }
   } catch (_) {
     statusDotEl.style.background = "#f87171";
@@ -1951,9 +2006,38 @@ document.getElementById("btnClearChart").addEventListener("click", () => {
   });
 });
 
+const lanBadgeEl = document.getElementById("lanBadge");
+async function initLanBadge() {
+  if (!lanBadgeEl) return;
+  try {
+    const res = await fetch("/network_info", { cache: "no-store" });
+    if (!res.ok) return;
+    const info = await res.json();
+    const firstIp = (info.lan_ips && info.lan_ips[0]) || "localhost";
+    const shareUrl = location.protocol + "/" + "/" + firstIp + ":" + info.port + "/#sim";
+    if (!info.lan_enabled) {
+      lanBadgeEl.textContent = "Yalnızca Yerel";
+    } else if (info.lan_ips && info.lan_ips.length) {
+      lanBadgeEl.textContent = "LAN: " + firstIp + ":" + info.port;
+    } else {
+      lanBadgeEl.textContent = "LAN Açık :" + info.port;
+    }
+    lanBadgeEl.dataset.shareUrl = shareUrl;
+    lanBadgeEl.onclick = async () => {
+      try {
+        await navigator.clipboard?.writeText(shareUrl);
+        const prev = lanBadgeEl.textContent;
+        lanBadgeEl.textContent = "Kopyalandı ✓";
+        setTimeout(() => { lanBadgeEl.textContent = prev; }, 1400);
+      } catch (_) {}
+    };
+  } catch (_) {}
+}
+initLanBadge();
 pollLoop();
 requestAnimationFrame(renderLoop);
 </script>
+<script type="module" src="/sim/ukb_rc_ui.js"></script>
 <script type="module" src="/sim/sim_ui.js"></script>
 </body>
 </html>
@@ -2180,6 +2264,33 @@ class ImuHandler(BaseHTTPRequestHandler):
             state["ch_min"] = list(cur_pwm)
             state["ch_max"] = list(cur_pwm)
 
+    def _is_local_client(self) -> bool:
+        ip = self.client_address[0] if self.client_address else ""
+        return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def _require_ukb_write_access(self) -> bool:
+        if ALLOW_LAN_UKB or self._is_local_client():
+            return True
+        err = {
+            "error": "lan_ukb_locked",
+            "message": "Güvenlik: UKB donanım ve gerçek uçuş ayarları varsayılan olarak yalnızca yerel bilgisayardan değiştirilebilir.",
+        }
+        self._send_bytes(403, "application/json", json.dumps(err).encode("utf-8"))
+        return False
+
+    def _network_info_payload(self) -> dict[str, object]:
+        srv_port = int(getattr(self.server, "server_port", HTTP_PORT))
+        return {
+            "host": HOST,
+            "port": srv_port,
+            "lan_enabled": HOST != "127.0.0.1",
+            "lan_ips": discover_lan_ipv4s(),
+            "client_ip": self.client_address[0] if self.client_address else "",
+            "is_local_client": self._is_local_client(),
+            "lan_ukb_write_allowed": bool(ALLOW_LAN_UKB or self._is_local_client()),
+            "allow_lan_ukb": bool(ALLOW_LAN_UKB),
+        }
+
     def do_GET(self) -> None:
         if self.path == "/" or self.path.startswith("/?"):
             self._send_bytes(200, "text/html; charset=utf-8", HTML_PAGE.encode("utf-8"))
@@ -2189,6 +2300,38 @@ class ImuHandler(BaseHTTPRequestHandler):
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
+            return
+
+        if self.path == "/network_info":
+            payload = json.dumps(self._network_info_payload()).encode("utf-8")
+            self._send_bytes(200, "application/json", payload)
+            return
+
+        if self.path == "/ukb_config":
+            cfg = ukb_config.load_ukb_config()
+            body = {
+                "config": cfg,
+                "allowed_modes": list(ukb_config.ALLOWED_FLIGHT_MODES),
+                "allowed_channels": list(ukb_config.ALLOWED_AUX_CHANNELS),
+                "allowed_optional_channels": list(ukb_config.ALLOWED_OPTIONAL_CHANNELS),
+                "channel_labels": ukb_config.CHANNEL_LABELS,
+                "mode_meta": ukb_config.MODE_META,
+                "is_local_client": self._is_local_client(),
+                "lan_ukb_write_allowed": bool(ALLOW_LAN_UKB or self._is_local_client()),
+                "allow_lan_ukb": bool(ALLOW_LAN_UKB),
+            }
+            self._send_bytes(200, "application/json", json.dumps(body).encode("utf-8"))
+            return
+
+        if self.path == "/ukb_config/export_hpp":
+            snippet = ukb_config.generate_config_hpp_snippet(ukb_config.load_ukb_config()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="SuperNova_UKB_Config_Snippet.hpp"')
+            self.send_header("Content-Length", str(len(snippet)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(snippet)
             return
 
         if self.path.startswith("/sim/"):
@@ -2206,8 +2349,47 @@ class ImuHandler(BaseHTTPRequestHandler):
         self._send_bytes(404, "text/plain", b"Not Found")
 
     def do_POST(self) -> None:
+        global ALLOW_LAN_UKB
         raw_body = self._read_body()
+        if self.path == "/lan_ukb_policy":
+            if not self._is_local_client():
+                self._send_bytes(403, "application/json", json.dumps({"error": "localhost_only"}).encode("utf-8"))
+                return
+            try:
+                req_data = json.loads(raw_body.decode("utf-8") or "{}")
+            except Exception:
+                req_data = {}
+            ALLOW_LAN_UKB = bool(req_data.get("allow_lan_ukb", False))
+            payload = json.dumps(self._network_info_payload()).encode("utf-8")
+            self._send_bytes(200, "application/json", payload)
+            return
+
+        if self.path == "/ukb_config":
+            if not self._require_ukb_write_access():
+                return
+            try:
+                req_data = json.loads(raw_body.decode("utf-8") or "{}")
+            except Exception:
+                self._send_bytes(400, "application/json", json.dumps({"ok": False, "errors": ["Geçersiz JSON verisi."]}).encode("utf-8"))
+                return
+            clean, errs = ukb_config.validate_ukb_config(req_data)
+            if errs:
+                self._send_bytes(400, "application/json", json.dumps({"ok": False, "errors": errs}).encode("utf-8"))
+                return
+            saved = ukb_config.save_ukb_config(clean)
+            self._send_bytes(200, "application/json", json.dumps({"ok": True, "config": saved}).encode("utf-8"))
+            return
+
+        if self.path == "/ukb_config/reset":
+            if not self._require_ukb_write_access():
+                return
+            saved = ukb_config.reset_ukb_config()
+            self._send_bytes(200, "application/json", json.dumps({"ok": True, "config": saved}).encode("utf-8"))
+            return
+
         if self.path == "/set_axes":
+            if not self._require_ukb_write_access():
+                return
             try:
                 req_data = json.loads(raw_body.decode("utf-8") or "{}")
             except Exception:
@@ -2231,6 +2413,8 @@ class ImuHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/calibrate":
+            if not self._require_ukb_write_access():
+                return
             with state_lock:
                 has_rc = bool(state["has_rc"])
             if has_rc:
@@ -2253,6 +2437,8 @@ class ImuHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/reset_cal":
+            if not self._require_ukb_write_access():
+                return
             with state_lock:
                 has_rc = bool(state["has_rc"])
             if has_rc:
@@ -2272,6 +2458,8 @@ class ImuHandler(BaseHTTPRequestHandler):
             return
 
         if self.path in ("/rc_cal_start", "/rc_cal_save", "/rc_cal_cancel", "/rc_cal_reset"):
+            if not self._require_ukb_write_access():
+                return
             action = self.path[1:].upper()
             result = request_rc_command(action)
             if result == "confirmed" and action in ("RC_CAL_START", "RC_CAL_RESET"):
@@ -2297,9 +2485,18 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> None:
+    global PORT, HOST, HTTP_PORT, ALLOW_LAN_UKB
+    PORT, HOST, HTTP_PORT, ALLOW_LAN_UKB = parse_cli_args(sys.argv[1:])
+    state["port"] = PORT
     threading.Thread(target=serial_reader_loop, daemon=True).start()
     server = ReusableThreadingHTTPServer((HOST, HTTP_PORT), ImuHandler)
-    print(f"Mission Planner GCS web viewer running at http://{HOST}:{HTTP_PORT}/ (port={PORT})", flush=True)
+    scheme = "http:" + "/" + "/"
+    print(f"Mission Planner GCS & 3D Simulator running (serial={PORT}, bind={HOST}:{HTTP_PORT})", flush=True)
+    print(f"  Local     : {scheme}127.0.0.1:{HTTP_PORT}/   (Sim: {scheme}127.0.0.1:{HTTP_PORT}/#sim)", flush=True)
+    if HOST != "127.0.0.1":
+        for ip in discover_lan_ipv4s():
+            print(f"  LAN (Wi-Fi): {scheme}{ip}:{HTTP_PORT}/   (Sim: {scheme}{ip}:{HTTP_PORT}/#sim)", flush=True)
+        print(f"  LAN UKB Hardware Write Access: {'ALLOWED' if ALLOW_LAN_UKB else 'LOCALHOST ONLY (Safe)'}", flush=True)
     server.serve_forever()
 
 

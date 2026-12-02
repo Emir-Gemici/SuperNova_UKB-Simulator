@@ -17,6 +17,10 @@ test('İrtifa ve istikamet alıştırması kesintisiz dört saniye gerektirir', 
       lesson.step({ ...state, pose: { ...state.pose, up: alt, yawDeg: heading } }, 0.125);
     }
   };
+  assert.equal(lesson.objects().gates.length, 3);
+  step(60, 0, 8);
+  lesson.step({...state, pose: {...state.pose, east: 6}}, 0.125);
+  assert.equal(lesson.score, 0);
   step(60, 358, 31);
   assert.equal(lesson.summary, '');
   step(68, 0, 1);

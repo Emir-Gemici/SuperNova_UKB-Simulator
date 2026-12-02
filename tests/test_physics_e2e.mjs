@@ -154,8 +154,9 @@ test('[T1-F4-04] 50/50 V-Tail mixer couples elevator and rudder symmetrically on
 
 test('[T1-F4-05] Level cruise at 25 m/s sustains small positive AoA and |vz| < 0.8 m/s', () => {
   const sim = new VTailFlightSim('airborne');
-  // Cruise throttle in SELF_LEVELLED
-  sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0.52, roll: 0, pitch: 0, yaw: 0 });
+  // SELF_LEVELLED commands a body attitude. Level flight at 25 m/s requires positive trim pitch.
+  const trimPitch = sim.getState().pose.pitchDeg;
+  sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0.62, roll: 0, pitch: -trimPitch / 55, yaw: 0 });
   const s = runSteps(sim, 2.0);
   assert.ok(Math.abs(s.velocity.verticalSpeedMs) < 0.8, `Expected |vz|<0.8, got ${s.velocity.verticalSpeedMs}`);
   assert.ok(s.velocity.aoaDeg > 0 && s.velocity.aoaDeg < 8, `Expected small positive AoA, got ${s.velocity.aoaDeg}`);
