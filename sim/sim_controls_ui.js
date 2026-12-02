@@ -26,6 +26,7 @@ const KB_FIELDS = [
   ['camLos', 'Kamera 1 (LOS)'],
   ['camChase', 'Kamera 2 (Takip)'],
   ['camFpv', 'Kamera 3 (Kokpit)'],
+  ['camHangar', 'Kamera 4 (Hangar)'],
   ['flapUp', 'Flap Aç (+Kademe)'],
   ['flapDown', 'Flap Kapa (-Kademe)'],
 ];

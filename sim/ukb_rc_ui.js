@@ -114,6 +114,7 @@ if (root) {
   function readFormConfig() {
     if (!meta.config) return null;
     return {
+      model_type: q('#ukbModelType').value,
       mode_channel: q('#ukbModeCh').value,
       arm_channel: q('#ukbArmCh').value,
       flaps_channel: q('#ukbFlapsCh').value,
@@ -170,12 +171,18 @@ if (root) {
     }
   }
 
+  const hppUrl = () => '/ukb_config/export_hpp?model_type=' + encodeURIComponent(q('#ukbModelType').value);
+
   async function refreshHppPreview() {
     const pre = q('#ukbHppPreview');
     if (!pre) return;
     try {
-      const res = await fetch('/ukb_config/export_hpp', { cache: 'no-store' });
-      if (res.ok) pre.textContent = await res.text();
+      const url = hppUrl();
+      const res = await fetch(url, { cache: 'no-store' });
+      if (res.ok) {
+        const snippet = await res.text();
+        if (url === hppUrl() && pre.isConnected) pre.textContent = snippet;
+      }
     } catch (_) {}
   }
 
@@ -207,6 +214,7 @@ if (root) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;font-size:12.5px;">
         <div class="card" style="background:#121923;margin:0;">
           <strong style="color:#7dd3fc;">1. Anahtar Kanalları &amp; 3-Mod Ataması</strong>
+          <label>Config.hpp model tipi<select id="ukbModelType">${channelOptions(meta.allowed_models, cfg.model_type)}</select></label>
           <label>MODE_CHANNEL (Uçuş Modu)<select id="ukbModeCh">${channelOptions(meta.allowed_channels, cfg.mode_channel)}</select></label>
           <label>ARM_CHANNEL (Motor Kilidi)<select id="ukbArmCh">${channelOptions(meta.allowed_channels, cfg.arm_channel)}</select></label>
           <label>LOW Pozisyon Modu (&lt;${cfg.mode_low_us} µs)<select id="ukbModeLow">${modeOptions(cfg.mode_low)}</select></label>
@@ -298,9 +306,10 @@ if (root) {
       }
     };
 
+    q('#ukbModelType').onchange = refreshHppPreview;
     q('#btnUkbExportHpp').onclick = async () => {
       try {
-        const res = await fetch('/ukb_config/export_hpp', { cache: 'no-store' });
+        const res = await fetch(hppUrl(), { cache: 'no-store' });
         if (!res.ok) return;
         const text = await res.text();
         const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));

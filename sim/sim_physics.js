@@ -40,6 +40,7 @@ import {
   evaluateAirframeAero,
 } from './sim_aero.js';
 import { DrydenAtmosphere } from './sim_atmosphere.js';
+import { FlightRecorder } from './sim_blackbox.js';
 import { evaluateLandingGear } from './sim_gear.js';
 
 export const DEFAULT_AIRCRAFT_PARAMS = Object.freeze({
@@ -146,6 +147,7 @@ const PRESET_CONFIGS = Object.freeze({
   airborne: { north: 0, east: 0, up: 60, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 1 },
   hand_launch: { north: -100, east: 0, up: 1.8, airspeedMs: 12.5, yawDeg: 0, pitchDeg: 14, rollDeg: 0, armed: true, modePos: 2 },
   los_fig8: { north: -40, east: 35, up: 45, airspeedMs: 24.0, yawDeg: 0, pitchDeg: 2.85, rollDeg: 0, armed: true, modePos: 1 },
+  deep_stall: { north: -80, east: 0, up: 150, airspeedMs: 18, yawDeg: 0, rollDeg: 0, armed: true, modePos: 0 },
   stall_drill: { north: -50, east: 0, up: 120, airspeedMs: 22.0, yawDeg: 0, pitchDeg: 3.0, rollDeg: 0, armed: true, modePos: 1 },
   approach: { north: -420, east: 0, up: 45, airspeedMs: 20.0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: true, modePos: 2 },
   combat_lock: { north: -120, east: 0, up: 85, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 1 },
@@ -609,6 +611,7 @@ export class VTailFlightSim {
     this._aero = deriveAeroConstants(this._params);
     this._aeroState = createAeroState();
     this._atmosphere = new DrydenAtmosphere(0x5EED1234);
+    this._recorder = new FlightRecorder();
     this._perfStatic = computePerformanceMetrics(this._params);
     this._wind = {
       preset: 'calm',
@@ -662,7 +665,7 @@ export class VTailFlightSim {
     const A = this._aero;
     let rawCfg;
     if (typeof preset === 'string') {
-      rawCfg = PRESET_CONFIGS[preset] || PRESET_CONFIGS.runway;
+      rawCfg = PRESET_CONFIGS[preset === 'hand_launch_drill' ? 'hand_launch' : preset] || PRESET_CONFIGS.runway;
     } else if (preset && typeof preset === 'object') {
       rawCfg = {
         north: Number.isFinite(preset.north) ? preset.north : -100,
@@ -680,9 +683,9 @@ export class VTailFlightSim {
     }
 
     const upInit = Math.max(P.gearHeightM, rawCfg.up ?? P.gearHeightM);
-    const isHandLaunch = preset === 'hand_launch';
+    const isHandLaunch = preset === 'hand_launch' || preset === 'hand_launch_drill';
     const airspeedInit = isHandLaunch
-      ? Math.max(12.5, P.stallSpeed1gMs * 0.92)
+      ? Math.max(12.5, P.stallSpeed1gMs * (preset === 'hand_launch_drill' ? 1.25 : 0.92))
       : (Number.isFinite(rawCfg.airspeedMs) ? rawCfg.airspeedMs : P.cruiseSpeedMs);
     const namedAirStart = typeof preset === 'string' && !isHandLaunch && upInit > P.gearHeightM;
     const gamma = preset === 'approach' ? -3 * DEG2RAD : 0;
@@ -691,7 +694,7 @@ export class VTailFlightSim {
     const trimDeg = clamp(((trimCL - P.cl0) / P.clAlpha) * RAD2DEG, -5, P.stallAlphaDeg - 2);
     const groundTailSit = upInit <= P.gearHeightM && P.gearType === 'taildragger' && rawCfg.pitchDeg === 0 ? 7.5 : null;
     const pitchInit = namedAirStart
-      ? trimDeg + gamma * RAD2DEG
+      ? (preset === 'deep_stall' ? P.stallAlphaDeg + 18 : trimDeg + gamma * RAD2DEG)
       : (groundTailSit ?? rawCfg.pitchDeg ?? 0);
     const trimmed = namedAirStart || (!isHandLaunch && upInit > P.gearHeightM && Math.abs(pitchInit - trimDeg) < 0.01);
     const cfg = {
@@ -707,7 +710,7 @@ export class VTailFlightSim {
     const axes = quatToAxesNed(this._quat);
 
     const onGroundInit = cfg.up <= P.gearHeightM;
-    const windNow = this._atmosphere.evalInitial(this._wind, 0);
+    const windNow = this._fieldWind(this._atmosphere.evalInitial(this._wind, 0));
     if (onGroundInit && cfg.airspeedMs === 0) {
       this._velNed = [0, 0, 0];
     } else if (trimmed) {
@@ -783,6 +786,7 @@ export class VTailFlightSim {
 
     this._lastSurfaces = {
       leftAileron: 0,
+      uRoll: 0,
       rightAileron: 0,
       leftTaileron: 0,
       rightTaileron: 0,
@@ -813,6 +817,8 @@ export class VTailFlightSim {
     };
     this._refreshAirborneLoads(axes);
     this._recomputeDerivedTelemetry(axes);
+    this._recorder.clear();
+    this._recorder.record(this._cachedState, P);
   }
 
   _refreshAirborneLoads(axes) {
@@ -845,7 +851,7 @@ export class VTailFlightSim {
       alpha
     );
     const ctrlStub = {
-      uRoll: this._lastSurfaces.rightAileron,
+      uRoll: this._lastSurfaces.uRoll,
       uElev: this._lastSurfaces.uElev ?? 0,
       uRud: this._lastSurfaces.uRud ?? 0,
       flapPos: this._input.flapPos || 0,
@@ -889,6 +895,30 @@ export class VTailFlightSim {
     this._accelNed[2] += p.gravity;
   }
 
+  getBlackbox() { return this._recorder.snapshot(); }
+
+  getDebriefTime() { return this._recorder.event?.contactTime ?? null; }
+
+  getDebrief() {
+    const event = this._recorder.event;
+    return event ? { ...event, samples: event.samples.map(row => ({ ...row })) } : null;
+  }
+
+  _fieldWind(windNed) {
+    const [north, east, down] = this._posNed;
+    if (this._wind.shear) {
+      // A smooth surface layer reduces horizontal flow below 30 m AGL.
+      const fraction = 0.35 + 0.65 * smoothStep(0, 30, -down);
+      windNed[0] *= fraction;
+      windNed[1] *= fraction;
+    }
+    if (this._wind.thermal) {
+      const core = Math.exp(-((north / 75) ** 2 + ((east - 45) / 55) ** 2));
+      windNed[2] -= 3 * core * smoothStep(0, 15, -down);
+    }
+    return windNed;
+  }
+
   setWind(opts = {}) {
     let cfg = opts;
     if (typeof cfg === 'string' && WIND_PRESETS[cfg]) {
@@ -904,10 +934,18 @@ export class VTailFlightSim {
       this._wind.dirDeg = p.dirDeg;
       this._wind.gustMs = p.gustMs;
     }
+    if (Number.isFinite(cfg.speedMs) || Number.isFinite(cfg.dirDeg)) {
+      this._wind.preset = 'custom';
+      if (Number.isFinite(cfg.speedMs)) this._wind.baseSpeedMs = clamp(cfg.speedMs, 0, 18);
+      if (Number.isFinite(cfg.dirDeg)) this._wind.dirDeg = clamp(cfg.dirDeg, 0, 359);
+      this._wind.gustMs = 0.25 * this._wind.baseSpeedMs;
+    }
+    if (cfg.shear !== undefined) this._wind.shear = Boolean(cfg.shear);
+    if (cfg.thermal !== undefined) this._wind.thermal = Boolean(cfg.thermal);
     if (gustEnabled !== undefined) {
       this._wind.gustEnabled = Boolean(gustEnabled);
     }
-    const windNow = this._atmosphere.evalInitial(this._wind, this._flightTimeS);
+    const windNow = this._fieldWind(this._atmosphere.evalInitial(this._wind, this._flightTimeS));
     this._lastWind = {
       windVector: [windNow[0], windNow[1], -windNow[2]],
       windSpeedMs: Math.hypot(windNow[0], windNow[1]),
@@ -1101,6 +1139,9 @@ export class VTailFlightSim {
       rightTaileron = clamp(uRud, -1, 1) || 0;
     }
 
+    const downTravel = 1 - this._params.aileronDiffPct / 100;
+    if (leftAileron < 0) leftAileron *= downTravel;
+    if (rightAileron < 0) rightAileron *= downTravel;
     return { uRoll, uElev, uRud, throttleOut, flapPos, leftAileron, rightAileron, leftTaileron, rightTaileron };
   }
 
@@ -1197,6 +1238,7 @@ export class VTailFlightSim {
 
     const axes = quatToAxesNed(this._quat);
     this._recomputeDerivedTelemetry(axes);
+    this._recorder.record(this._cachedState, P);
   }
 
   _stepSub(dtSub) {
@@ -1221,7 +1263,7 @@ export class VTailFlightSim {
     ];
     const speedEst = Math.hypot(vRelApprox[0], vRelApprox[1], vRelApprox[2]);
     const atmo = this._atmosphere.step(this._wind, this._flightTimeS, dtSub, speedEst, up, P.wingspanM);
-    const windNed = atmo.windNed;
+    const windNed = this._fieldWind(atmo.windNed);
     const windSpeed = Math.hypot(windNed[0], windNed[1]);
     this._lastWind = {
       windVector: [windNed[0], windNed[1], -windNed[2]],
@@ -1509,6 +1551,7 @@ export class VTailFlightSim {
     this._lastAero = finalAero;
     this._lastSurfaces = {
       leftAileron: ctrl.leftAileron,
+      uRoll: ctrl.uRoll,
       rightAileron: ctrl.rightAileron,
       leftTaileron: ctrl.leftTaileron,
       rightTaileron: ctrl.rightTaileron,
@@ -1573,7 +1616,7 @@ export class VTailFlightSim {
 
     if (building) {
       const { fraction, ...contact } = building;
-      this._impact = { kind: 'building', ...contact };
+      this._impact = { kind: 'building', ...contact, verticalSpeedMs: verticalSpeedAt(fraction) };
       this._crashReason = 'KIRIM · ' + building.buildingId + '. binaya çarpıldı';
       this._landingEvent = null;
       this._stopAtImpact(startPos, startQuat, fraction, dtSub);
@@ -1694,6 +1737,7 @@ export class VTailFlightSim {
         airspeedMs,
         airspeedKmh: airspeedMs * 3.6,
         groundspeedMs,
+        groundTrackDeg: normAngleDeg360(Math.atan2(this._velNed[1], this._velNed[0]) * RAD2DEG),
         verticalSpeedMs,
         aoaDeg,
         sideslipDeg,

@@ -12,7 +12,8 @@ import {
   AIRFRAME_TEMPLATES,
   computeAirframeSummary,
 } from './sim_airframe_calc.js';
-import { VTailRenderer } from './sim_renderer.js';
+import { mountDebrief } from './sim_debrief.js';
+import { VTailRenderer, hangarAvailable } from './sim_renderer.js';
 import { GamepadSource } from './sim_gamepad.js';
 import { FlightAudio } from './sim_audio.js';
 import { SCENARIOS, FlightLesson } from './sim_scenarios.js';
@@ -22,7 +23,7 @@ import { mountSimControlsPanel } from './sim_controls_ui.js';
 const root = document.getElementById('secSim');
 const storageKey = 'supernova_vtail_profiles_v1';
 const defaultName = 'Varsayılan';
-const cameras = { los: 'Yer Gözlemcisi (LOS)', chase: 'Takip (Chase)', fpv: 'Kokpit (FPV)' };
+const cameras = { los: 'Yer Gözlemcisi (LOS)', chase: 'Takip (Chase)', fpv: 'Kokpit (FPV)', hangar: 'Hangar / Yüzey Kontrol' };
 
 const enumFields = [
   ['tailType', 'Kuyruk Tipi', Object.values(TAIL_TYPES).map(t => [t.id, t.label])],
@@ -151,6 +152,11 @@ root.innerHTML = `
     </dl>
     <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas></div>
     <div class="sim-row" aria-label="Kamera">${Object.entries(cameras).map(([id, label], i) => `<button data-camera="${id}">${i + 1} · ${label}</button>`).join('')}</div>
+    <div id="simHangarHint" hidden><p class="sim-note">Çubuklarla yüzeyleri, flaplı profilde F/G ile üç flap konumunu kontrol edin.</p>
+      <label>Uçağın çevresinde dön (°)<input id="simHangarAngle" type="range" min="-180" max="180" value="20"></label></div>
+    <section id="simDebrief" hidden><h3>Uçuş sonrası değerlendirme</h3>
+      <output aria-live="polite"></output><canvas aria-label="Uçuş zamanına göre hava hızı, irtifa ve hücum açısı"></canvas>
+      <button type="button" data-format="json">JSON indir</button> <button type="button" data-format="csv">CSV indir</button></section>
     <div class="sim-row" aria-label="Ses ve grafik"><button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
       <label class="sim-check">Ses <input id="simVolume" type="range" min="0" max="100" value="100" style="width:110px"><output id="simVolOut">100%</output></label>
       <span class="sim-note">Etkin GPU · <output id="simGpu">Bekleniyor</output></span></div>
@@ -174,8 +180,12 @@ root.innerHTML = `
     <p id="simCommands" class="sim-note"></p>
     <h3>Hava koşulları</h3>
     <label>Rüzgar<select id="simWind">${options(Object.values(WIND_PRESETS).map(w => [w.id, w.label]))}</select></label>
+    <label>Hız (m/s) <output id="simWindSpeedOut">0</output><input id="simWindSpeed" type="range" min="0" max="18" step="0.1" value="0"></label>
+    <label>Akış yönü (°) <output id="simWindDirOut">180</output><input id="simWindDir" type="range" min="0" max="359" value="180"></label>
+    <label class="sim-check"><input id="simShear" type="checkbox">Alçak irtifada rüzgâr makası</label>
+    <label class="sim-check"><input id="simThermal" type="checkbox">Termik (pistin 45 m doğusu)</label>
     <label class="sim-check"><input id="simGust" type="checkbox">Ani Rüzgar (Gust)</label>
-    <h3>Arıza eğitimi</h3>
+    <h3>Arıza eğitimi</h3><p class="sim-note" id="simTrainingConfig" hidden></p>
     <label>Motor durumu<select id="simMotorFault"><option value="1,1">İki Motor Normal</option><option value="0,1">Sol Motor Arızası</option><option value="1,0">Sağ Motor Arızası</option><option value="0,0">Tam Motor Kesintisi (Dead-Stick)</option></select></label>
   </section>
 </div>
@@ -229,6 +239,9 @@ const show = (id, value) => {
   if (el && el.textContent !== value) el.textContent = value;
 };
 const sim = new VTailFlightSim();
+const displayDebrief = mountDebrief(elements.simDebrief);
+const hangarButton = root.querySelector('[data-camera="hangar"]');
+let lastDebriefTime = null, originalTrainingParams = null;
 const audio = new FlightAudio();
 let userMuted = false;
 
@@ -433,11 +446,17 @@ function writeFormInputs(p) {
 }
 
 function apply(params) {
+  const training = lesson?.lesson.field;
+  if (originalTrainingParams) {
+    sim.setAircraftParams(originalTrainingParams);
+    originalTrainingParams = null;
+  }
   const applied = sim.setAircraftParams(params);
   renderer?.setAircraftGeometry(applied);
   syncMotorFaultOptions(applied.motorCount);
   syncFlapUi(applied.hasFlaps);
   renderDerivedSummary(applied);
+  if (training) resetFlight();
   return applied;
 }
 
@@ -587,7 +606,7 @@ elements.simNew.onclick = () => {
 elements.simSave.onclick = () => {
   const params = formParams();
   if (!params) return;
-  const applied = sim.setAircraftParams(params);
+  const applied = apply(params);
   const fullSaved = {
     ...params,
     ...Object.fromEntries(numericFields.map(([k]) => [k, applied[k]])),
@@ -638,10 +657,13 @@ loadProfile();
 if (!elements.profileNotice.textContent) persist('');
 
 function setCamera(mode) {
+  if (mode === 'hangar' && !hangarAvailable(sim.getState())) mode = 'chase';
   camera = mode;
+  elements.simHangarHint.hidden = mode !== 'hangar';
   renderer?.setCameraMode(mode);
   for (const b of root.querySelectorAll('[data-camera]')) b.setAttribute('aria-pressed', String(b.dataset.camera === mode));
 }
+elements.simHangarAngle.oninput = () => { if (renderer) renderer.hangarAzimuthDeg = +elements.simHangarAngle.value; };
 for (const b of root.querySelectorAll('[data-camera]')) b.onclick = () => setCamera(b.dataset.camera);
 function stepFlap(dir) {
   if (!sim.getAircraftParams().hasFlaps) return;
@@ -668,9 +690,27 @@ function clearVirtual() {
 }
 function resetFlight() {
   audio.reset();
-  syncMotorFaultOptions(sim.getAircraftParams().motorCount);
-  elements.simMotorFault.value = '1,1';
+  if (originalTrainingParams) {
+    sim.setAircraftParams(originalTrainingParams);
+    originalTrainingParams = null;
+  }
   const spec = SCENARIOS.find(s => s.id === elements.simLesson.value);
+  const params = sim.getAircraftParams();
+  const overrides = spec.tailType && params.tailType !== spec.tailType ? {tailType: spec.tailType} :
+    spec.twin && params.motorCount !== 2 ? {motorLayout: 'twin_wing'} : null;
+  if (overrides) {
+    originalTrainingParams = params;
+    sim.setAircraftParams(overrides);
+  }
+  elements.simTrainingConfig.hidden = !overrides;
+  if (overrides) show('simTrainingConfig', spec.twin ? 'Bu ders için geçici çift motorlu kanat düzeni.' : 'Bu ders için geçici T-kuyruk düzeni.');
+  const trainingParams = sim.getAircraftParams();
+  renderer?.setAircraftGeometry(trainingParams);
+  syncMotorFaultOptions(trainingParams.motorCount);
+  elements.simMotorFault.value = spec.fault || '1,1';
+  elements.simMotorFault.disabled = Boolean(spec.fault);
+  lastDebriefTime = null;
+  displayDebrief(null);
   clearVirtual();
   elements.startLabel.hidden = spec.id !== 'free';
   sim.reset(spec.id === 'free' ? elements.simStart.value : spec.preset);
@@ -683,7 +723,9 @@ function resetFlight() {
       ? (spec.id === 'landing' ? 8 : Math.round(sim.getTrimThrottle(s.velocity.airspeedMs) * 100))
       : 0;
   }
-  lesson = new FlightLesson(spec.id, s);
+  if (spec.id === 'hand_launch_drill' && virtual()) elements.simGaz.value = 100;
+  const bestGlideMs = spec.id === 'dead_stick' ? computeAirframeSummary(trainingParams).bestGlideSpeedMs : undefined;
+  lesson = new FlightLesson(spec.id, s, bestGlideMs);
   setCamera(spec.id === 'eight' ? 'los' : camera);
   renderer?.setScenarioObjects(lesson.objects());
   previousTime = null;
@@ -714,7 +756,23 @@ elements.simSource.onchange = () => {
   configureSource();
 };
 configureSource();
-function windChanged() { sim.setWind({ preset: elements.simWind.value, gustEnabled: elements.simGust.checked }); }
+elements.simWind.add(new Option('Özel', 'custom'));
+function windChanged() {
+  const preset = WIND_PRESETS[elements.simWind.value];
+  if (preset) {
+    elements.simWindSpeed.value = preset.speedMs;
+    elements.simWindDir.value = preset.dirDeg;
+  }
+  const wind = preset ? {preset: preset.id} : {speedMs: +elements.simWindSpeed.value, dirDeg: +elements.simWindDir.value};
+  show('simWindSpeedOut', elements.simWindSpeed.value);
+  show('simWindDirOut', elements.simWindDir.value);
+  sim.setWind({...wind, gustEnabled: elements.simGust.checked, shear: elements.simShear.checked, thermal: elements.simThermal.checked});
+}
+for (const slider of [elements.simWindSpeed, elements.simWindDir]) slider.oninput = () => {
+  elements.simWind.value = 'custom';
+  windChanged();
+};
+elements.simShear.onchange = elements.simThermal.onchange = windChanged;
 elements.simWind.onchange = windChanged;
 elements.simGust.onchange = windChanged;
 const stage = root.querySelector('.sim-stage');
@@ -736,11 +794,11 @@ window.addEventListener('keydown', e => {
   if (controlsUi.handleCaptureKey(e)) return;
   if (e.target.closest?.('input[type=text], input[type=number], textarea, select, [contenteditable=true]')) return;
   const kb = simControls.keyboard;
-  const camMap = { [kb.camLos]: 'los', [kb.camChase]: 'chase', [kb.camFpv]: 'fpv' };
+  const camMap = { [kb.camHangar]: 'hangar', [kb.camLos]: 'los', [kb.camChase]: 'chase', [kb.camFpv]: 'fpv' };
   const mode = camMap[e.code];
   if (mode) { e.preventDefault(); setCamera(mode); }
-  else if (virtual() && e.code === kb.flapUp && !e.repeat) { e.preventDefault(); stepFlap(1); }
-  else if (virtual() && e.code === kb.flapDown && !e.repeat) { e.preventDefault(); stepFlap(-1); }
+  else if (elements.simSource.value !== 'rc' && e.code === kb.flapUp && !e.repeat) { e.preventDefault(); stepFlap(1); }
+  else if (elements.simSource.value !== 'rc' && e.code === kb.flapDown && !e.repeat) { e.preventDefault(); stepFlap(-1); }
   else if (virtual() && e.code === kb.armToggle && !e.repeat) {
     e.preventDefault();
     armed = !armed;
@@ -773,7 +831,7 @@ function readInput(dt) {
       elements.simMode.value = String((+elements.simMode.value + 1) % 3);
     }
     if (input.cameraCyclePressed) {
-      const order = ['los', 'chase', 'fpv'];
+      const order = hangarAvailable(sim.getState()) ? Object.keys(cameras) : ['los', 'chase', 'fpv'];
       setCamera(order[(order.indexOf(camera) + 1) % order.length]);
     }
     if (input.resetPressed) {
@@ -857,6 +915,13 @@ function tick(now) {
     lesson.step(s, dt / count);
   }
   renderer.setScenarioObjects(lesson.objects());
+  const available = hangarAvailable(s);
+  hangarButton.disabled = !available;
+  if (camera === 'hangar' && !available) setCamera('chase');
+  if (sim.getDebriefTime() !== lastDebriefTime) {
+    lastDebriefTime = sim.getDebriefTime();
+    displayDebrief(sim.getDebrief());
+  }
   renderer.render(s, dt, { scenarioId: lesson.lesson.id, showStallOverlay: true });
   audio.update(s);
   if (now - lastDisplay >= 80) { drawReadouts(s, input); lastDisplay = now; }

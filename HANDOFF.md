@@ -27,6 +27,41 @@
 - **Zorunlu Test Kapıları:** Teslim öncesi `node --test`, `python -m unittest discover -s tests -p "test_v11*.py"`, `python -m unittest discover -s tests -p "test_rc*.py"` ve `python -u tests/run_e2e.py --mode full --tier all` sıfır hata ile geçilmelidir.
 - **Git Yazarı:** Commit yetkisi verildiğinde yazar kesinlikle `Emir-Gemici <yunusgemici2007@gmail.com>` olur; `Co-authored-by` eklenmez.
 
+### v1.3 uygulama ve doğrulama · 2 Aralık 2026, 21.01 TSİ
+
+**Yerel uygulama hazır. Sürüm kabulü açık.** Çalışma ağacı v1.2 `2dbfdb1` tabanındadır. Son tam E2E denemesinde 146 testin 92’si geçti, 54 tarayıcı testi başlayamadı. Güncel sayımlar [tests/full_report.json](tests/full_report.json) dosyasındadır.
+
+- **Kara kutu.** Fizik motoru 10 Hz’de son 6.000 örneği saklar. Temas veya kırım, örnekleme aralığını beklemeden bir kayıt ve ayrı bir uçuş özeti oluşturur. İnişten sonraki taksi bu özeti korur. Uçuşu sıfırlamak kaydı temizler. Paneldeki TAS, irtifa ve AoA grafiklerinin yanı sıra JSON/CSV dosyalarında CAS, yatış, yunuslama, nZ, temas hızı, akım, gerilim ve kumanda çıkışları bulunur.
+- **Hangar.** Pistte DISARMED durumundayken 4 tuşu yakın görünümü seçer. Açı kaydırıcısıyla uçağın çevresinde dönülebilir. Seçilen uçak geometrisi ile mikser çıkışları kullanılır. Flaplı profilde F/G üç konum arasında geçer. ARM veya pistten ayrılma takip kamerasına döndürür.
+- **Dersler.** 8–11. sıralarda motorsuz acil iniş, elden fırlatma, T-kuyruk derin stall kurtarması ve tek motorla meydan turu bulunur. Motor arızası ders boyunca uygulanır. Gerektiğinde ders geçici olarak T-kuyruk veya çift motor seçer. Simülatör seçilen uçak profilini ders bitiminde başka bir derse geçerken geri yükler. Tek motor turunda beş kapının ardından piste iniş gerekir.
+- **Hava.** Özel hız 0–18 m/s ve akış yönü 0–359° aralığındadır. Rüzgâr makası yatay akışı en alt 30 metrede azaltır. İsteğe bağlı termik pist merkezinin 45 m doğusundadır. İki etki de başlangıçta kapalıdır.
+- **Saha araçları.** UKB sekmesinde altı `MODEL_TYPE` seçeneği önizleme, Config.hpp parçası indirme ve profil kaydında kullanılabilir. Başlatıcı `--local-only`, `--allow-lan-ukb` ve `--url` seçeneklerini destekler. Çalışan sunucunun erişim ayarı istekle çelişirse gerekçeyi bildirir.
+
+**Çalıştırılan kontroller**
+
+- `node --test --test-isolation=none "sim/*.test.mjs"` → **116/116**, çıkış 0. Yeni yedi test halka tampon taşmasını, temas örneğini, grafik çizim çağrılarını, indirilen dosya içeriğini, rüzgâr alanını, hangarı ve ders koşullarını kapsar. Canlı fizik döngüsünde T-kuyruk kurtarması ve elden fırlatma 100/100 puana ulaştı. Proje kökünden yalın `node --test` bu Windows oturumunda alt süreç başlatırken `spawn EPERM` döndürdü. Kökte otomatik keşif ayrıca `tmp/publish-*` altındaki eski ve eksik çalışma kopyalarını buluyor.
+- Python unittest grupları `test_v11*.py` **3/3**, `test_rc*.py` **4/4**, `test_v13*.py` **3/3**. Python derleme kontrolü çıkış 0. UKB testi her koşu için ayrı bir geçici JSON dosyası kullanıyor.
+- Tam E2E sonucu **19 sunucu + 62 fizik + 11 senaryo geçti**, 0 başarısız, 0 atlanan, **54 çalıştırılamayan**, çıkış **1**. Playwright sürücüsünün Windows IPC kanalı kurulurken `WinError 5` oluştu. Bu koşuda tarayıcı FPS’i ve JS/WebGL/ağ hata sayıları ölçülemedi. Statik taramada `cdn_violations=0`.
+- İzole HTTP sunucusunda `/`, `/data` ve yeni kara kutu/debrief modülleri dahil kontrol edilen simülatör dosyaları HTTP 200 verdi. `/data` 28 anahtar döndürdü. Firmware koruma kontrolü iki ölçümde de `ok=True`, `tracked_count=88`, `untracked=[]`, `max_pfc_mtime=1795956020.1975756` verdi.
+
+**Antigravity / Neon için devam promptu**
+
+> Mevcut yerel v1.3 değişiklikleriyle çalış. Playwright ve Chromium’un başlatılabildiği Windows oturumunda `python -u tests/run_e2e.py --mode full --tier all --json tests/full_report.json` çalıştır. Tarayıcıda hangara 4 ile girip ARM geçişini, iniş sonrası Canvas grafiğini ve iki indirmenin içeriğini, yeni dersleri ve MODEL_TYPE önizlemesini kontrol et. Gözlenen sonuçları bu bölüme işle. Sürüm kabulü için 146/146 geçiş, sıfır çalıştırılamayan test, sıfır CDN ihlali ve temiz firmware koruma sonucu gerekir.
+
+### v1.3 Antigravity Tarayıcı Doğrulaması ve Sürüm Kabulü · 2 Aralık 2026
+
+**Sürüm Kabulü: ONAYLANDI (v1.3 KABUL EDİLDİ).**
+
+- **Tam 4 Katmanlı E2E Paketi (`run_e2e.py --mode full --tier all --json tests/full_report.json`):** `exit_code=0` · **`146 / 146 PASS`** (`test_server_api.py` 19/19, `test_physics_e2e.mjs` 62/62, `test_scenarios_e2e.mjs` 11/11, Playwright WebGL2 `test_browser_e2e.py` **54/54** `276.586s`, `0` fail, `0` skipped, `0` not_run). `playwright_probe.ok=True`, `webgl2.hasWebGL2=True` (`WebGL 2.0 (OpenGL ES 3.0 Chromium)` / `WebKit WebGL`).
+- **Statik & Firmware Koruma Kontrolleri:** `py_checked=8`, `js_checked=29`, `cdn_violations=0`, `pfc_tracked_files=88` (`plainFlightController/` tamamen dokunulmamış).
+- **Birim Testleri:** `node --test --test-isolation=none sim/*.test.mjs` (**`116 / 116 PASS`**, çıkış 0); `py_compile` çıkış 0; Python unittest `test_v11*.py` (**3/3**), `test_rc*.py` (**4/4**), `test_v13*.py` (**3/3**) -> **`10 / 10 OK`**.
+- **Canlı Chromium v1.3 Fonksiyon Doğrulaması (0 konsol hatası, 0 sayfa hatası, 0 HTTP>=400, 0 harici istek):**
+  - **Hangar & Flap Kontrolü:** Pistte `DISARMED` iken `[data-camera="hangar"]` etkin; `4` tuşu hangar kamerasını ve `#simHangarHint` panelini açtı, `#simHangarAngle=-120` uygulandı; `hasFlaps` açıkken `F/G` `%0 → %50 → %100 → %50` geçti; `T` (`ARM`) sonrası kamera otomatik olarak `chase`'e dönüp hangar düğmesi devre dışı kaldı.
+  - **Saha Dersleri (8–11):** `dead_stick` motor arızasını `0,0` olarak kilitledi; `hand_launch_drill` yüklendi; `deep_stall_recovery` geçici T-kuyruk bildirimi (`"Bu ders için geçici T-kuyruk düzeni."`) gösterdi; `single_engine_circuit` arızayı `0,1` olarak kilitledi; `free`'ye dönüşte kısıtlar ve geçici bildirim temizlendi.
+  - **Özel Rüzgâr / Makas / Termik:** `12.5 m/s` ve `245°` sürgüleri `#simWind` değerini `custom`'a çekti, `#simShear` ve `#simThermal` onay kutuları doğrulandı.
+  - **Kara Kutu & Debrief + Dışa Aktarım:** `airborne` dalış temasında (`Kırım · 3.6 sn · Dikey temas hızı 24.14 m/s · 37 örnek`) `#simDebrief` açıldı; Canvas 2D (`853×246`, `15414` çizili piksel) 3 eğriyi çizdi; `SuperNova-ucus-3.6.json` (`37` örnek; `tasMs`, `casMs`, `altitudeM`, `aoaDeg`, `rollDeg`, `pitchDeg`, `nZ`, `currentA`, `voltageV`, `contactSinkMs`) ve `SuperNova-ucus-3.6.csv` (`37` satır) doğrulandı.
+  - **UKB `MODEL_TYPE` Önizleme & Export:** `#secRc` altında `6` model tipi listelendi, `#ukbHppPreview` üzerinde `PLANE_FLYING_WING` ve `PLANE_FULL_HOUSE` canlı güncellendi ve `/ukb_config/export_hpp?model_type=PLANE_FLYING_WING` HTTP `200` döndürdü (`test_v11_lan_and_ukb.py` geçersiz `model_type=bad` için HTTP `400` doğruladı).
+
 ---
 
 ## SuperNova v1.2 Özet Raporu · İlk İlkelerden Donanım & Çoklu Gövde Platformu · 2 Aralık 2026

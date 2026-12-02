@@ -1,7 +1,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 import json
 import queue
 import re
@@ -2311,6 +2311,7 @@ class ImuHandler(BaseHTTPRequestHandler):
             cfg = ukb_config.load_ukb_config()
             body = {
                 "config": cfg,
+                "allowed_models": list(ukb_config.MODEL_TYPES),
                 "allowed_modes": list(ukb_config.ALLOWED_FLIGHT_MODES),
                 "allowed_channels": list(ukb_config.ALLOWED_AUX_CHANNELS),
                 "allowed_optional_channels": list(ukb_config.ALLOWED_OPTIONAL_CHANNELS),
@@ -2323,8 +2324,16 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", json.dumps(body).encode("utf-8"))
             return
 
-        if self.path == "/ukb_config/export_hpp":
-            snippet = ukb_config.generate_config_hpp_snippet(ukb_config.load_ukb_config()).encode("utf-8")
+        endpoint, _, query = self.path.partition("?")
+        if endpoint == "/ukb_config/export_hpp":
+            cfg = ukb_config.load_ukb_config()
+            models = parse_qs(query, keep_blank_values=True).get("model_type")
+            if models is not None:
+                if len(models) != 1 or models[0] not in ukb_config.MODEL_TYPES:
+                    self._send_bytes(400, "text/plain; charset=utf-8", b"Invalid MODEL_TYPE")
+                    return
+                cfg["model_type"] = models[0]
+            snippet = ukb_config.generate_config_hpp_snippet(cfg).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Disposition", 'attachment; filename="SuperNova_UKB_Config_Snippet.hpp"')

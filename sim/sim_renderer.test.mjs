@@ -294,7 +294,7 @@ test('T0: Pure offline module guarantees (no CDN URLs, no static import of sim_p
   const src = fs.readFileSync(path.join(__dirname, 'sim_renderer.js'), 'utf8');
   assert.equal(/https?:\/\//i.test(src), false, 'Must not contain external CDN URLs');
   assert.equal(/^\s*import\b.*sim_physics/im.test(src), false, 'Must not statically import sim_physics.js');
-  assert.deepEqual(CAMERA_MODES, { LOS: 'los', CHASE: 'chase', FPV: 'fpv' });
+  assert.deepEqual(CAMERA_MODES, { LOS: 'los', CHASE: 'chase', FPV: 'fpv', HANGAR: 'hangar' });
   assert.deepEqual(LOS_PILOT_POS.webglPos, [-28, 1.7, 110]);
   assert.equal(RUNWAY_SPEC.lengthM, 240);
   assert.equal(RUNWAY_SPEC.widthM, 18);

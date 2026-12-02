@@ -6,6 +6,10 @@ export const SCENARIOS = [
   { id: 'landing', label: 'Pist Yaklaşması & Yumuşak İniş', preset: 'approach', brief: 'Pist orta çizgisini izleyin. Teker koyarken alçalma hızını azaltın.' },
   { id: 'combat', label: 'Teknofest Savaşan İHA · Hedef Takip & Kilitlenme', preset: 'combat_lock', brief: 'Rakip İHA\'yı HUD Kilit kutusunda kesintisiz 4,0 saniye tutun. Mesafe 15–180 m, görüş açısı ±18° yanal / ±14° düşey.' },
   { id: 'level', label: 'İrtifa ve İstikamet Koruma', preset: 'airborne', brief: 'Sabit kapıların gösterdiği kuzey koridorunda 4 saniye uçun. Hedef irtifa 60 m, yanal ve düşey tolerans 5 m, istikamet toleransı 8°.' },
+  { id: 'dead_stick', field: true, label: 'Motorsuz Acil İniş', preset: 'approach', fault: '0,0', brief: 'Motorlar kesildi. Süzülüş hızını tutup piste inin.' },
+  { id: 'hand_launch_drill', field: true, label: 'Elden Fırlatma ve Tırmanış', preset: 'hand_launch_drill', brief: 'Stall olmadan kuzey doğrultusunda 20 metreye tırmanın.' },
+  { id: 'deep_stall_recovery', field: true, label: 'T-Kuyruk Derin Stall Kurtarması', preset: 'deep_stall', tailType: 't_tail', brief: 'Kuyruk gölgelenmesinden çıkın, hız ve kanat seviyesini geri kazanın.' },
+  { id: 'single_engine_circuit', field: true, label: 'Tek Motorla Meydan Turu', preset: 'airborne', twin: true, fault: '0,1', brief: 'Sol motor kesildi. Kapıları sırayla geçip piste inin.' },
 ];
 
 /**
@@ -87,11 +91,18 @@ function crossedGate(a, b, gate) {
 }
 
 export class FlightLesson {
-  constructor(id, state) {
+  constructor(id, state, bestGlideMs = state.velocity.airspeedMs) {
     this.lesson = SCENARIOS.find(s => s.id === id);
     this.gates = id === 'eight' ? figureEight() : [];
     if (id === 'level') {
       this.gates = [50, 100, 150].map(north => ({north, east: 0, up: 60, yawDeg: 0, radiusM: 5}));
+    }
+    this.bestGlideMs = bestGlideMs;
+    this.glideTime = this.glideInBand = 0;
+    if (id === 'single_engine_circuit') {
+      this.gates = [[100, 0, 55, 0], [120, -100, 55, -90], [-125, -120, 50, 180],
+        [-230, -55, 32, 90], [-150, 0, 12, 0]].map(([north, east, up, yawDeg], i) =>
+          ({ north, east, up, yawDeg, radiusM: 25, active: i === 0, passed: false }));
     }
     this.previous = state.pose;
     this.gate = 0;
@@ -132,7 +143,7 @@ export class FlightLesson {
         },
       };
     }
-    const threshold = this.lesson.id === 'landing' ? { north: -100, east: 0, up: 0 } : null;
+    const threshold = ['landing', 'dead_stick', 'single_engine_circuit'].includes(this.lesson.id) ? { north: -100, east: 0, up: 0 } : null;
     return { gates: this.gates, targetPoint: this.gates[this.gate] ?? threshold };
   }
 
@@ -141,6 +152,66 @@ export class FlightLesson {
     this.summary = message + ' · ' + this.score + '/100 puan · ' +
       s.status.flightTimeS.toFixed(1) + ' sn · En yüksek irtifa ' + this.peak.toFixed(1) + ' m';
     this.coach = message;
+  }
+
+  stepFieldLesson(s, dt) {
+    const {status, pose, performance, velocity} = s;
+    const {id} = this.lesson;
+    const event = status.landingEvent;
+    if (this.lesson.fault) {
+      const factors = s.propulsion.motorFactors;
+      const correct = this.lesson.twin ? s.propulsion.motorCount === 2 && factors[0] === 0 && factors[1] === 1 :
+        factors.slice(0, s.propulsion.motorCount).every(factor => factor === 0);
+      if (!correct) {
+        this.finish('Dersin motor arızası uygulanamadı', 0, s);
+        return;
+      }
+    }
+    if (id === 'dead_stick') {
+      const target = this.bestGlideMs;
+      if (!status.onGround && pose.up > 6) {
+        this.glideTime += dt;
+        if (Math.abs(velocity.airspeedMs - target) <= 0.15 * target) this.glideInBand += dt;
+      }
+      this.score = Math.floor(60 * this.glideInBand / Math.max(1, this.glideTime));
+      this.coach = 'Motorlar kapalı · En iyi süzülüş ' + target.toFixed(1) + ' m/s · Piste yaklaşın.';
+      if (event) this.finish(event.onRunway ? 'Motorsuz pist inişi' : 'Pist dışına iniş', event.onRunway ?
+        this.score + (event.grade === 'soft' ? 40 : 20) : 0, s);
+    } else if (id === 'hand_launch_drill') {
+      if (status.stalled || event) { this.finish('Güvenli tırmanış kesildi', 0, s); return; }
+      const track = Math.abs((velocity.groundTrackDeg + 540) % 360 - 180);
+      const stable = !status.onGround && pose.up >= 20 && Math.abs(pose.east) < 18 && track < 12 &&
+        Math.abs(pose.rollDeg) < 15 && velocity.verticalSpeedMs >= 0 && performance.stallMarginMs > 1;
+      this.hold = stable ? this.hold + dt : 0;
+      this.score = Math.min(90, Math.floor(2 * pose.up + 15 * this.hold));
+      if (this.hold >= 3) this.finish('Kalkış ve kuzey rotası tamamlandı', 100, s);
+    } else if (id === 'deep_stall_recovery') {
+      if (s.aero.tailType !== 't_tail') { this.finish('Bu ders T-kuyruk gerektirir', 0, s); return; }
+      if (event) { this.finish('Havada kurtarma tamamlanamadı', 0, s); return; }
+      this.stallSeen ||= s.aero.deepStallFactor >= 0.45;
+      const recovered = this.stallSeen && !status.stalled && !status.onGround && s.aero.deepStallFactor < 0.1 &&
+        performance.stallMarginMs > 2 && Math.abs(pose.rollDeg) < 20 && velocity.verticalSpeedMs > -1;
+      this.hold = recovered ? this.hold + dt : 0;
+      this.score = this.stallSeen ? Math.min(95, 40 + Math.floor(20 * this.hold)) : 0;
+      if (this.hold >= 3) this.finish('T-kuyrukta kontrollü uçuş geri kazanıldı', 100, s);
+    } else if (id === 'single_engine_circuit') {
+      const gate = this.gates[this.gate];
+      if (gate && !status.onGround && !status.stalled && Math.abs(pose.rollDeg) < 35 &&
+          Math.abs(velocity.sideslipDeg) < 15 && crossedGate(this.previous, pose, gate)) {
+        gate.passed = true;
+        gate.active = false;
+        this.gate++;
+        if (this.gates[this.gate]) this.gates[this.gate].active = true;
+      }
+      this.score = this.gate * 16;
+      this.coach = this.gate < this.gates.length ? 'Tek motor · Koordineli uçuşla kapı ' + (this.gate + 1) + '/5' :
+        'Meydan turu tamam · Pist orta çizgisine inin.';
+      if (event) {
+        const completed = event.onRunway && this.gate === this.gates.length;
+        this.finish(completed ? 'Tek motorla meydan turu ve iniş tamamlandı' : 'Meydan turu eksik veya pist dışı',
+          completed ? (event.grade === 'soft' ? 100 : 85) : 0, s);
+      }
+    }
   }
 
   step(s, dt) {
@@ -170,7 +241,9 @@ export class FlightLesson {
       return;
     }
     this.coach = this.lesson.brief;
-    if (id === 'eight') {
+    if (this.lesson.field) {
+      this.stepFieldLesson(s, dt);
+    } else if (id === 'eight') {
       const gate = this.gates[this.gate];
       if (crossedGate(this.previous, pose, gate)) {
         gate.active = false;
@@ -261,7 +334,8 @@ export class FlightLesson {
     }
     this.previous = pose;
     if (this.summary) return;
-    if (status.stalled) this.coach = 'STALL UYARISI — BURNU İNDİR + GAZ VER!';
+    if (status.stalled && id === 'dead_stick') this.coach = 'STALL · Burnu indirin ve süzülüş hızını geri kazanın.';
+    else if (status.stalled) this.coach = 'STALL UYARISI — BURNU İNDİR + GAZ VER!';
     else if (!status.onGround && performance.stallMarginMs < 2) this.coach = 'HIZ DÜŞÜK · ' + this.coach;
     else if (status.headingTowardPilot && !status.onGround) this.coach = 'TERS GELİŞ (UÇAK SANA DÖNÜK) · ' + this.coach;
   }

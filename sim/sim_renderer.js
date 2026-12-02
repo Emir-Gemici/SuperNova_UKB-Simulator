@@ -16,6 +16,7 @@ export const CAMERA_MODES = Object.freeze({
   LOS: 'los',
   CHASE: 'chase',
   FPV: 'fpv',
+  HANGAR: 'hangar',
 });
 
 export const LOS_PILOT_POS = Object.freeze({
@@ -1029,8 +1030,13 @@ export function computeLosFovDeg(distanceM) {
 
 const _camBasisScratch = new Float32Array(16);
 
-export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null) {
-  const safeMode = mode === CAMERA_MODES.LOS || mode === CAMERA_MODES.CHASE || mode === CAMERA_MODES.FPV
+export function hangarAvailable(s) {
+  return s?.fc?.stateName === 'DISARMED' && s.status.onGround && s.status.onRunway && !s.status.crashed;
+}
+
+export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null, wingspanM = 1.4, hangarAzimuthDeg = 20) {
+  const safeMode = mode === CAMERA_MODES.LOS || mode === CAMERA_MODES.CHASE || mode === CAMERA_MODES.FPV ||
+    (mode === CAMERA_MODES.HANGAR && hangarAvailable(simState))
     ? mode
     : CAMERA_MODES.CHASE;
   const pose = simState?.pose;
@@ -1089,6 +1095,19 @@ export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds
     out.near = 0.5;
     out.far = 2500;
     out.distanceM = distanceM;
+  } else if (safeMode === CAMERA_MODES.HANGAR) {
+    const span = Math.max(1.2, wingspanM);
+    const azimuth = hangarAzimuthDeg * DEG2RAD;
+    const aft = span * Math.cos(azimuth), side = span * Math.sin(azimuth);
+    out.eye[0] = px - fx * aft + m[0] * side;
+    out.eye[1] = py + 0.78 * span;
+    out.eye[2] = pz - fz * aft + m[2] * side;
+    out.target[0] = px; out.target[1] = py; out.target[2] = pz;
+    out.up[0] = 0; out.up[1] = 1; out.up[2] = 0;
+    out.fovDeg = 48;
+    out.near = 0.035;
+    out.far = 2500;
+    out.distanceM = Math.hypot(out.eye[0] - px, out.eye[1] - py, out.eye[2] - pz);
   } else if (safeMode === CAMERA_MODES.CHASE) {
     let wux = lerp(0, ux, 0.25);
     let wuy = lerp(1, uy, 0.25);
@@ -2102,6 +2121,7 @@ export class VTailRenderer {
     this.disposed = false;
 
     this.cameraMode = CAMERA_MODES.CHASE;
+    this.hangarAzimuthDeg = 20;
     this.cssWidth = 0;
     this.cssHeight = 0;
     this.dpr = 1;
@@ -2492,7 +2512,7 @@ export class VTailRenderer {
   }
 
   setCameraMode(mode) {
-    if (mode !== CAMERA_MODES.LOS && mode !== CAMERA_MODES.CHASE && mode !== CAMERA_MODES.FPV) {
+    if (!Object.values(CAMERA_MODES).includes(mode)) {
       return false;
     }
     if (this.cameraMode !== mode) {
@@ -2678,7 +2698,8 @@ export class VTailRenderer {
     else if (this._impactStart === null) this._impactStart = this._timeS;
 
     // Update camera state regardless of GL availability so getCameraInfo() stays accurate
-    computeCameraPose(this.cameraMode, simState, this._camState, dt, this._camState);
+    if (this.cameraMode === CAMERA_MODES.HANGAR && !hangarAvailable(simState)) this.setCameraMode(CAMERA_MODES.CHASE);
+    computeCameraPose(this.cameraMode, simState, this._camState, dt, this._camState, this._geom.wingspanM, this.hangarAzimuthDeg);
 
     if (!this.glAvailable || !this.gl) {
       this._drawDiagnosticOverlay();
@@ -3362,7 +3383,7 @@ export class VTailRenderer {
   _drawMinimalHud(ctx, w, h, m) {
     const modeLabel = m.cameraMode === CAMERA_MODES.LOS
       ? 'YER GÖZLEMCİSİ (LOS)'
-      : 'TAKİP KAMERASI (CHASE)';
+      : m.cameraMode === CAMERA_MODES.HANGAR ? 'HANGAR · YÜZEY KONTROL' : 'TAKİP KAMERASI (CHASE)';
 
     const compact = w < 560;
     const leftW = compact ? Math.min(272, Math.max(120, w - 24)) : 272;

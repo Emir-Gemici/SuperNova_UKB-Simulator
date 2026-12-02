@@ -22,6 +22,11 @@ CHANNEL_LABELS = {
     "AUX4": "CH8 (AUX4)",
 }
 
+MODEL_TYPES = (
+    "PLANE_FULL_HOUSE_V_TAIL", "PLANE_FULL_HOUSE", "PLANE_V_TAIL", "PLANE_FLYING_WING",
+    "PLANE_RUDDER_ELEVATOR", "PLANE_ADVANCED_RUDDER_ELEVATOR",
+)
+
 ALLOWED_FLIGHT_MODES = (
     "PASS_THROUGH",
     "RATE",
@@ -59,6 +64,7 @@ MODE_META = {
 }
 
 DEFAULT_UKB_CONFIG: dict[str, Any] = {
+    "model_type": MODEL_TYPES[0],
     "mode_channel": "AUX1",
     "arm_channel": "AUX3",
     "flaps_channel": "NONE",
@@ -115,6 +121,11 @@ def validate_ukb_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
         return dict(DEFAULT_UKB_CONFIG), ["Yapılandırma JSON nesnesi olmalıdır."]
 
     cfg = dict(DEFAULT_UKB_CONFIG)
+    model = raw.get("model_type", MODEL_TYPES[0])
+    if model in MODEL_TYPES:
+        cfg["model_type"] = model
+    else:
+        errors.append("Geçersiz MODEL_TYPE seçimi.")
 
     for key in ("mode_channel", "arm_channel"):
         val = str(raw.get(key, DEFAULT_UKB_CONFIG[key])).strip().upper()
@@ -268,6 +279,8 @@ def generate_config_hpp_snippet(cfg: dict[str, Any]) -> str:
         "// SuperNova UKB v1.1 - PlainFlightController Config.hpp Onerilen Ayarlar",
         "// Asagidaki Section 5, 7 ve 9 sabitlerini plainFlightController/PlainFlightController/Config.hpp",
         "// dosyasindaki ilgili bolumlere aktarip ESP32-S3 kartina yukleyebilirsiniz.",
+        "",
+        f"static constexpr ModelType MODEL_TYPE = ModelType::{clean['model_type']};",
         "",
         f"// 3-Konumlu Ucus Modu Anahtari ({CHANNEL_LABELS[clean['mode_channel']]}):",
         f"//   LOW  (< {clean['mode_low_us']} us)  : {clean['mode_low']}",

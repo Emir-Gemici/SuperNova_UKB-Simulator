@@ -1,22 +1,47 @@
 """Start the local simulator in a separate, high-performance Chromium session."""
 
+import argparse
+import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parent
 URL = "http://127.0.0.1:8765"
 
 
-def server_ready():
+def network_info(base):
     try:
-        with urlopen(URL + "/sim/sim_ui.js", timeout=1) as response:
-            return response.status == 200
-    except OSError:
-        return False
+        with urlopen(base + "/network_info", timeout=1) as response:
+            info = json.load(response)
+        if isinstance(info, dict) and {"port", "lan_enabled", "lan_ips", "allow_lan_ukb"} <= info.keys():
+            return info
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def launcher_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument("--local-only", action="store_true", help="Sunucuyu yalnızca bu bilgisayara bağla")
+    flags.add_argument("--allow-lan-ukb", action="store_true", help="LAN üzerinden UKB yazmayı aç")
+    parser.add_argument("--url", default=URL, help="Simülatörün HTTP(S) adresi")
+    args = parser.parse_args(argv)
+    try:
+        target = urlsplit(args.url)
+        if target.scheme not in ("http", "https") or not target.hostname or target.username is not None or target.port == 0:
+            raise ValueError
+    except ValueError:
+        parser.error("Geçerli bir HTTP(S) simülatör adresi girin.")
+    local = target.hostname in ("localhost", "127.0.0.1", "::1")
+    if args.local_only and not local:
+        parser.error("--local-only yerel bir adres gerektirir.")
+    return args, target, local
 
 
 def find_browser():
@@ -31,22 +56,45 @@ def find_browser():
 
 
 def main():
+    args, target, local = launcher_args()
+    base = urlunsplit((target.scheme, target.netloc, "", "", ""))
+    page = target._replace(path=target.path or "/", fragment=target.fragment or "sim").geturl()
     browser = find_browser()
-    if not server_ready():
-        server = subprocess.Popen([sys.executable, str(ROOT / "imu_web.py"), "COM7"],
+    info = network_info(base)
+    if info is None:
+        if not local or target.scheme != "http" or target.hostname == "::1":
+            sys.exit("Belirtilen adreste SuperNova sunucusuna ulaşılamadı.")
+        command = [sys.executable, str(ROOT / "imu_web.py"), "COM7", "--port", str(target.port or 80)]
+        if args.local_only:
+            command.append("--local-only")
+        if args.allow_lan_ukb:
+            command.append("--allow-lan-ukb")
+        server = subprocess.Popen(command,
                                   cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
         for _ in range(40):
-            if server_ready():
+            info = network_info(base)
+            if info is not None:
                 break
             if server.poll() is not None:
                 sys.exit("Yerel simülasyon sunucusu başlatılamadı.")
             time.sleep(0.15)
         else:
             sys.exit("Yerel sunucu zamanında yanıt vermedi.")
+    if (args.local_only and info["lan_enabled"]) or (args.allow_lan_ukb and not (info["lan_enabled"] and info["allow_lan_ukb"])):
+        sys.exit("Çalışan sunucunun LAN ayarı istenen bayrakla uyuşmuyor.")
+    print("Simülatör", page)
+    if local:
+        print("Yerel erişim", f"http://127.0.0.1:{info['port']}/#sim")
+    if info["lan_enabled"]:
+        for ip in info["lan_ips"]:
+            print("LAN erişimi", f"http://{ip}:{info['port']}/#sim")
+    else:
+        print("LAN erişimi kapalı")
+    print("LAN UKB yazma", "açık" if info["allow_lan_ukb"] else "kapalı")
     profile = Path(os.environ["LOCALAPPDATA"]) / "SuperNova" / "SimulatorBrowser"
     subprocess.Popen([str(browser), "--force-high-performance-gpu", "--disable-background-networking",
                       "--disable-sync", "--no-first-run", "--no-default-browser-check",
-                      f"--user-data-dir={profile}", f"--app={URL}/#sim"])
+                      f"--user-data-dir={profile}", f"--app={page}"])
 
 
 if __name__ == "__main__":

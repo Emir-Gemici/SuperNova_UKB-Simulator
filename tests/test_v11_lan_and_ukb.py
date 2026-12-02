@@ -46,16 +46,18 @@ def make_fake_handler(client_ip: str, path: str, body: dict | None = None):
 
 class TestUkbConfigAndLan(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        fd, name = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        self._config_file = Path(name)
         self._prev_env = os.environ.get("SUPERNOVA_UKB_CONFIG_PATH")
-        os.environ["SUPERNOVA_UKB_CONFIG_PATH"] = str(Path(self._tmp.name) / "ukb_test.json")
+        os.environ["SUPERNOVA_UKB_CONFIG_PATH"] = str(self._config_file)
 
     def tearDown(self) -> None:
         if self._prev_env is None:
             os.environ.pop("SUPERNOVA_UKB_CONFIG_PATH", None)
         else:
             os.environ["SUPERNOVA_UKB_CONFIG_PATH"] = self._prev_env
-        self._tmp.cleanup()
+        self._config_file.unlink(missing_ok=True)
 
     def test_validate_ukb_config_defaults_and_conflicts(self) -> None:
         cfg, errs = ukb_config.validate_ukb_config(ukb_config.DEFAULT_UKB_CONFIG)
@@ -113,6 +115,8 @@ class TestUkbConfigAndLan(unittest.TestCase):
             self.assertIn("ACRO_TRAINER", ukb["allowed_modes"])
 
             updated = dict(ukb["config"])
+            self.assertEqual(ukb["allowed_models"], list(ukb_config.MODEL_TYPES))
+            updated["model_type"] = "PLANE_FLYING_WING"
             updated["mode_mid"] = "ACRO_TRAINER"
             updated["mode_low"] = "RATE"
             st3, _, res3 = e2e_lib.http_json(srv.base_url, "/ukb_config", method="POST", body=updated)
@@ -123,11 +127,19 @@ class TestUkbConfigAndLan(unittest.TestCase):
 
             st_hpp, _, hpp_bytes = e2e_lib.http_request(srv.base_url, "/ukb_config/export_hpp")
             self.assertEqual(st_hpp, 200)
+            self.assertIn(b"ModelType MODEL_TYPE = ModelType::PLANE_FLYING_WING;", hpp_bytes)
             self.assertIn(b"USE_ACRO_TRAINER              = true", hpp_bytes)
+
+            status, _, preview = e2e_lib.http_request(srv.base_url, "/ukb_config/export_hpp?model_type=PLANE_V_TAIL")
+            self.assertEqual(status, 200)
+            self.assertIn(b"ModelType::PLANE_V_TAIL;", preview)
+            self.assertEqual(e2e_lib.http_json(srv.base_url, "/ukb_config")[2]["config"]["model_type"], "PLANE_FLYING_WING")
+            self.assertEqual(e2e_lib.http_request(srv.base_url, "/ukb_config/export_hpp?model_type=bad")[0], 400)
 
             st_rst, _, res_rst = e2e_lib.http_json(srv.base_url, "/ukb_config/reset", method="POST", body={})
             self.assertEqual(st_rst, 200)
             self.assertEqual(res_rst["config"]["mode_mid"], "RATE")
+            self.assertEqual(res_rst["config"]["model_type"], "PLANE_FULL_HOUSE_V_TAIL")
 
 
 if __name__ == "__main__":
