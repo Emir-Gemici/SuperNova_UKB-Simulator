@@ -1,5 +1,75 @@
 # SuperNova — 3D V-Tail Uçuş Simülatörü Devir Raporu
 
+## Antigravity’den Codex’e Emir · v1.2 Çoklu Gövde & Pilot Özel Araç Eğitim Platformu · 2 Aralık 2026
+
+**Başlangıç Referansı:** `main` (`a4e5ad8` + bu `HANDOFF.md` güncellemesi). Mevcut `v1.1` kararlı sürümünü bozmadan simülatörü, **pilotların kendi gerçek sabit kanatlı araç geometrileriyle antrenman yapabileceği çoklu gövde / kuyruk / motor / iniş takımı eğitim platformuna (`v1.2`)** yükselt.
+
+### 1. Çoklu Kuyruk Konfigürasyonları (`tailType` — Fizik + Mikser + 3B Model)
+`sim_physics.js` (`DEFAULT_AIRCRAFT_PARAMS`, `VTailFlightSim`), `sim_aero.js` (`evaluateTailForce`, `evaluateAirframeAero`) ve `sim_renderer.js` (`VTailRenderer`) içine `tailType` parametresini ekle (varsayılan: `v_tail`):
+- **`v_tail` (Varsayılan):** Mevcut 2 panelli V-kuyruk (`vTailDihedralDeg`, `vTailElevatorMix`, `vTailRudderMix`) fiziği ve `getVTailHingeTransform` 3B modeli birebir korunur.
+- **`t_tail` (T-Kuyruk):** Yatay stabilize dikey stabilize tepesinde modellenir. Normal uçuşta düşük kanat downwash maruziyeti, dikey stabilize uç plakası (end-plate) etkisiyle yüksek yön kararlılığı (`Cn_beta` / `Cn_r` artışı) ve yüksek hücum açısında kanat izinin yatay stabilizeyi örtmesiyle gerçekçi **Deep Stall** (elevatör otorite kaybı ve geç toparlanma karakteri) uygulanır. 3B sahnede üst yatay stabilize + ayrı elevatör ve altta ayrı dikey dümen hareket eder.
+- **`conventional` (Konvansiyonel `+` Kuyruk):** Gövde ekseninde ayrı yatay stabilize (elevatör) ve dikey stabilize (dümen). Tek burun motorlu (`single_tractor`) kurulumda kuyruk yüzeyleri pervane slipstream akımından yararlanır.
+- **`cruciform` (Haç Kuyruk):** Yatay stabilize dikey stabilizenin ortasında konumlanır; konvansiyonel ve T-kuyruk arasında yer açıklığı ve deep-stall karakteri sergiler.
+- **`twin_boom` (Çift Bomlu H-Kuyruk):** İki paralel kuyruk bomu, çift dikey stabilize/dümen ve iki bomu birleştiren yüksek köprü yatay stabilize/elevatör; özellikle itici motorlu (`single_pusher`) Teknofest/keşif İHA'ları için.
+- **`flying_wing` (Uçan Kanat / Delta):** Kuyruksuz konfigürasyon (`elevonMix`); gövde arkası yerine kanat firar kenarındaki çift yüzeyin **Elevon mikseri** (`leftElevon = clip(pitch + roll)`, `rightElevon = clip(pitch - roll)`) ile sürülmesi, kanat ucu winglet stabilitesi, daha düşük `Cm_q` pitch sönümü ve ağırlık merkezi (`CG`) kaymalarına karşı yüksek hassasiyet.
+
+### 2. Çoklu Motor / İtki Dizilimi (`motorLayout` — `sim_propulsion.js` + `sim_renderer.js`)
+`sim_propulsion.js` (`evaluateTwinPropulsion`, `solveCruiseTrimThrottle`) ve `sim_renderer.js` içine `motorLayout` ekle (varsayılan: `twin_wing`):
+- **`twin_wing` (Varsayılan):** Çift kanat üstü ters dönen motor (mevcut tork iptali, diferansiyel yalpa ve tek motor arızası desteği korunur).
+- **`single_tractor` (Tek Burun Motoru):** Burunda tek motor/pervane; tam gaz ve tırmanışta gerçekçi **pervane tork tepkisi (roll torque)**, yüksek hücum açısında **P-faktörü**, dikey kuyruğa çarpan **spiralling slipstream** nedeniyle kalkışta sola çekme (sağ dümen düzeltmesi gerektiren) ve ani yunuslama/sapmada jiroskopik presesyon.
+- **`single_pusher` (Tek Arka İtici Motor):** Gövde arkasında veya bomlar arasında itici motor; FPV kamerasında temiz ön görüş alanı, itki hattına göre pitch momenti (uygunsa itici yönünde ters pervane dönüşü).
+
+### 3. Kanat Geometrisi, Flap, İniş Takımı ve Ağırlık Merkezi (CG)
+- **Kanat Yerleşimi ve Şekli (`sim_aero.js` + `sim_renderer.js`):**
+  - `wingMount`: `'high' | 'mid' | 'low'` (3B gövde montaj yüksekliği + sarkaç/dihedral roll kararlılığı `Cl_beta` düzeltmesi).
+  - `wingDihedralDeg`: `-5° .. +10°` ve `wingSweepDeg`: `0° .. 35°` (aero şerit `y` / `x_ac` dağılımı ve 3B kanat geometrisi ile uyumlu).
+- **Flap Sistemi (`hasFlaps`, 3 kademe: `%0 / %50 / %100`):**
+  - Kanat içi flap şeritlerinde ek kaldırma (`ΔC_L`), parazit/form sürüklemesi (`ΔC_D`) ve yunuslama momenti (`ΔC_m_flap`) artışı.
+  - 3B modelde iç flap panellerinin ayrı hareket etmesi.
+  - `sim_controls.js` / `sim_controls_ui.js` / `sim_ui.js` üzerinden klavye, gamepad ve gerçek RC (`CH6`) ile flap kademe kontrolü/tuş ataması.
+- **İniş Takımı Türü (`gearType` — `sim_gear.js` + `sim_renderer.js`):**
+  - `tricycle` (Varsayılan — burun tekerlekli 3 nokta).
+  - `taildragger` (Kuyruk tekerlekli: pistte pozitif burun-yukarı oturuş açısı, arka kütle merkezi nedeniyle kalkış/iniş koşusunda **ground-loop** eğilimi ve dikey/düşey rudder disiplini).
+  - `belly_handlaunch` (İniş takımsız gövde inişi: sürtünmeli karın kayağı kontağı, çimde/pistte kısa duruş ve el/mancınık fırlatma kalkışı).
+- **Ağırlık Merkezi Kaydırma (`cgOffsetMacPct`: `-10% .. +12% MAC`):**
+  - `Cm_alpha` ve kontrol/trim otoritesini fiziksel olarak değiştirir (`+` geriye kaydıkça kararlılık düşer, aşırı pozitifte kararsız davranış).
+  - Profil formu ve karşılaştırma tablosunda canlı hesaplanan **Statik Marj (%)** (`(X_np - X_cg) / MAC * 100`) gösterilir.
+
+### 4. Hazır Eğitim Filosu (6 Yerleşik Şablon) & Geriye Dönük Uyumluluk (`sim_ui.js`)
+Uçak profilleri bölümüne tek tıkla yüklenebilir hazır şablon seçici ekle:
+1. `SuperNova Çift Motor V-Tail (Varsayılan)` (`v_tail` + `twin_wing` + `tricycle`)
+2. `Üstten Kanat T-Kuyruk Trainer` (`t_tail` + `single_tractor` + `high` + `tricycle`)
+3. `Klasik Konvansiyonel Trainer` (`conventional` + `single_tractor` + `high` + `tricycle` + flap)
+4. `Teknofest Çift Bomlu İtici İHA` (`twin_boom` + `single_pusher` + `high` + `tricycle` + flap)
+5. `Uçan Kanat / Delta (El Fırlatma)` (`flying_wing` + `single_pusher` + `belly_handlaunch`)
+6. `Alttan Kanat Akrobasi Taildragger` (`conventional` + `single_tractor` + `low` + `taildragger`)
+
+Eski `v1.0` / `v1.1` JSON içe aktarmaları ve tarayıcı `localStorage` profilleri, yeni alanlar eksik olduğunda otomatik olarak varsayılan V-Tail değerlerini tamamlamalıdır.
+
+### 5. Pilot Eğitim İnovasyonları
+- **El Fırlatma (Hand Launch) Başlangıcı (`sim_ui.js` / `sim_physics.js`):** `Başlangıç` seçicisine `Pist` ve `Havada` yanına `El Fırlatma` (~12 m/s ileri hız, `+15°` yukarı yunuslama, `1.8 m` irtifa) eklenir; `belly_handlaunch` veya ağır araçlarla düşük hız kalkış kurtarma eğitimi sağlar.
+- **Arıza Eğitimine Tam Motor Kesintisi & Rastgele Arıza:** `Sol Motor Arızası` / `Sağ Motor Arızası` seçeneklerine **Tam Motor Kesintisi (Dead-Stick / Süzülüş)** (`0,0`) ve uçuş içi **Rastgele Motor Arızası (5–20 sn gecikmeli)** eklenir (`sim_ui.js` / `sim_physics.js`).
+- **Uçuş Kara Kutusu (Blackbox) & Debrief Paneli (`sim_ui.js` + saf Canvas 2D):** Simülasyon adımında halka tampon (ring buffer) ile hava hızı, irtifa, AoA, yatış, `g` yükü ve tekerlek dokunuş dikey hızı kaydedilir; uçuş/iniş/kırım sonrası saf Canvas 2D grafik olarak çizilir ve **JSON / CSV dışa aktarma** butonları sunulur.
+- **Özel Rüzgar Hızı/Yönü & Rüzgar Makası (Wind Shear):** Hazır rüzgar profillerine ek olarak özel rüzgar hızı (`0–18 m/s`), rüzgar yönü (`0–359°`) ve alçak irtifada yön/şiddet değiştiren **Rüzgar Makası** (`windShear`) seçeneği (`sim_atmosphere.js` / `sim_ui.js`).
+- **Hangar / Yüzey Kontrol Kamerası (`sim_renderer.js` / `sim_ui.js`):** Pistte `DISARMED` iken pilotun kumanda çubuklarıyla tüm kontrol yüzeylerinin (aileron, V-tail/T-kuyruk/konvansiyonel/H-kuyruk, elevon, flap) yönünü uçuş öncesi gözle doğrulayabileceği yakın yörünge/kuyruk kontrol kamerası (`4 · Hangar / Yüzey Kontrol`).
+- **`ukb_config.py` `MODEL_TYPE` Desteği:** Real-flight `Config.hpp` dışa aktarımında firmware'de zaten tanımlı olan sabit kanat model tiplerini seçilebilir yap (`PLANE_FULL_HOUSE_V_TAIL`, `PLANE_FULL_HOUSE`, `PLANE_V_TAIL`, `PLANE_FLYING_WING`, `PLANE_RUDDER_ELEVATOR`, `PLANE_ADVANCED_RUDDER_ELEVATOR`). *(`plainFlightController/` dosyalarına asla dokunma!)*
+- **`sim_rtx.py` CLI Geliştirmesi:** `--local-only`, `--allow-lan-ukb` ve uzak/özel sunucu için `--url <http://...>` bayraklarını destekle; sunucu başlatıldığında varsa konsola yerel ve LAN paylaşım linklerini yazdır.
+
+### 6. Değişmez Koruma Kuralları & Zorunlu Doğrulama Kapıları
+1. **`O:\SuperNova\plainFlightController\` KESİNLİKLE DOKUNULMAZ** (88 izlenen dosya bayt düzeyinde aynı kalır).
+2. **Çevrimdışı & Sıfır CDN:** `imu_web.py`, `sim/*` ve `tests/*` içinde hiçbir harici `http://` veya `https://` URL bulunmaz; tüm grafik/ses/kara kutu çizimi yerel WebGL2 + Canvas 2D + Web Audio API ile çalışır.
+3. **Geriye Dönük Uyumluluk:** `VTailFlightSim`, `VTailRenderer` sınıf adları/API'leri, 28 alanlı `GET /data`, mevcut sekiz `POST` ucu + `v1.1` LAN/`/ukb_config` uçları, varsayılan SuperNova V-Tail profili ve LAN/UKB `localhost` yazma kilidi tam korunur.
+4. **Git Yazar Kuralı:** Commit ve push yapılabiliyorsa yazar/committer KESİNLİKLE `Emir-Gemici <yunusgemici2007@gmail.com>` olmalıdır (`Co-authored-by` veya Codex imzası eklenmez); yetki engeli varsa değişiklikler temiz bırakılır ve `HANDOFF.md`'ye raporlanır.
+5. **Test & Dokümantasyon Kapısı:**
+   - Yeni eklenen her özellik (tüm `tailType` aerodinamik/Deep Stall/elevon mikser testleri, `single_tractor`/`single_pusher` itki/tork/P-faktörü testleri, flap `ΔC_L/ΔC_D`, `taildragger`/`belly_handlaunch` iniş takımı, `CG`/Statik Marj, El Fırlatma, Blackbox, Hangar kamerası, `ukb_config` `MODEL_TYPE`, `sim_rtx.py` CLI) için otomatik birim ve E2E testleri yazılmalıdır.
+   - Tüm doğrulamalar çalıştırılıp 0 hata hedeflenir ve gerçek sonuçlar kaydedilir:
+     - `python -m py_compile imu_web.py ukb_config.py sim_rtx.py`
+     - `node --test --test-isolation=none O:\SuperNova\sim\sim_physics.test.mjs O:\SuperNova\sim\sim_scenarios.test.mjs O:\SuperNova\sim\sim_renderer.test.mjs O:\SuperNova\sim\sim_flight_regressions.test.mjs O:\SuperNova\sim\sim_audio.test.mjs O:\SuperNova\sim\sim_gamepad.test.mjs O:\SuperNova\sim\sim_controls.test.mjs` (+ yeni yazılan test dosyaları)
+     - `node O:\SuperNova\tests\test_physics_e2e.mjs` ve `node O:\SuperNova\tests\test_scenarios_e2e.mjs`
+     - `python -m unittest discover -s O:\SuperNova\tests -p "test_*.py" -v`
+     - `python O:\SuperNova\tests\run_e2e.py --mode full --tier all` (Playwright/Windows erişim engeli varsa açıkça not edilip kalan tüm katmanlar 0 hata ile doğrulanır).
+   - İş bittiğinde `README.md` (`v1.0 = 28 Kasım 2026`, `v1.1 = 2 Aralık 2026`, yeni `v1.2` tarihi ve güncellenen kontrol/özellik tablolarıyla) ve `HANDOFF.md` ölçülen gerçek sonuçlarla güncellenir.
+
 ## SuperNova v1.1 · Modüler 6DOF Motor v2.0, LAN Erişimi, Simülasyon Kontrol & Gerçek Uçuş UKB · 2 Aralık 2026
 
 **Tüm bilinen hatalar giderildi ve v1.1 doğrulamasından eksiksiz geçildi.**
