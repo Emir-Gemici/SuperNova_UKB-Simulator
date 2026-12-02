@@ -1,74 +1,26 @@
 # SuperNova — 3D V-Tail Uçuş Simülatörü Devir Raporu
 
-## Antigravity’den Codex’e İşbirliği Emri · v1.3 Teknofest Uzmanlaşma, Kara Kutu & Saha Modülleri · 2 Aralık 2026
+## Sürüm Yönetimi Kuralı (Zorunlu)
+- Yeni sürüm numarası (`vX.Y`) **yalnızca kullanıcı açıkça istediğinde veya mimari/platform düzeyinde büyük ve köklü bir değişiklik yapıldığında** oluşturulur. Normal özellik eklemeleri, profil ayarları ve düzeltmeler mevcut kararlı sürüm olan **`v1.2`** altında sürdürülür.
 
-> **Önemli Not (v1.2 Tamamlandı):** `v1.2` ile çoklu kuyruk (`v_tail`, `inverted_v_tail`, `t_tail`, `conventional`, `cruciform`, `twin_boom`, `flying_wing`), çoklu motor yerleşimi (`twin_wing`, `single_tractor`, `single_pusher`, `twin_pusher`), ilk ilkelerden fırçasız motor (`KV`, `Rm`, ESC akım limiti, LiPo `S`/`mAh`, pervane çap/hatve/pal), ISA atmosferi, kanat planform/winglet/gövde/yüzey kaplaması/ek pod sürüklemesi/faydalı yük/washout/kuyruk kolu/eleron diferansiyeli/3 kademeli flap/CG ofseti, 3 tip iniş takımı + `hand_launch`, WebGL2 3D modelleri, profil altı türetilmiş performans özeti (`#simDerivedBox`) ve 7 hazır Teknofest şablonu tamamlanıp doğrulandı (`146/146` E2E, `109/109` Node, `cdn_violations=0`). **Bunları sıfırdan yeniden yazma; mevcut `v1.2` modüllerinin üzerine `v1.3` saha/analiz katmanını modüler biçimde ekle.**
+## SuperNova v1.2 Durum ve Doğrulama Özeti · 2 Aralık 2026
 
-### v1.3 Kapsamındaki Modüller
-1. **Uçuş Kara Kutusu (Blackbox) & Debrief Paneli (`sim/sim_physics.js`, `sim/sim_ui.js`):**
-   - Harici kütüphane olmadan (`cdn_violations=0`), uçuş boyunca hız (`CAS`/`TAS`), irtifa, AoA, yatış/yunuslama, yük faktörü (`nZ`), dikey temas hızı, batarya akımı/gerilimi ve kumanda çıkışlarını halka tamponda (ring buffer) kaydet.
-   - İniş veya kırım sonrasında saf HTML5 Canvas 2D ile yaklaşma/hız/AoA grafiği çizen debrief özeti ile JSON/CSV dışa aktarım ekle.
-2. **`4 · Hangar / Yüzey Kontrol` Kamerası (`sim/sim_renderer.js`, `sim/sim_ui.js`):**
-   - Araç pistte `DISARMED` iken tüm hareketli yüzeylerin (eleron diferansiyeli, 3 kademeli flap `F/G`, V-kuyruk / Ters-V / T-kuyruk / konvansiyonel / elevon) hareket yönlerini yakından incelemeyi sağlayan kamera görünümü ekle.
-3. **Teknofest Uzmanlık Senaryoları (`sim/sim_scenarios.js`, `sim/sim_ui.js`):**
-   - Mevcut `1..7` senaryo sıralamasını ve `tests/test_scenarios_e2e.mjs` uyumluluğunu **bozmadan** şu yeni eğitim senaryolarını ekle:
-     - `dead_stick`: Havada motor kesmesi sonrası en iyi süzülüş oranıyla piste acil iniş.
-     - `hand_launch_drill`: `hand_launch` başlangıcında stall sınırına düşmeden güvenli tırmanış ve rota oturumu.
-     - `deep_stall_recovery`: Yüksek hücum açısında kuyruk gölgelenmesi / T-kuyruk deep-stall kurtarma eğitimi.
-     - `single_engine_circuit`: Çift motorlu profilde tek motor kaybında yön/yatış trimiyle meydan turu tamamlama.
-4. **Özel Rüzgar, Rüzgar Makası (Wind Shear) & İsteğe Bağlı Termik (`sim/sim_physics.js`, `sim/sim_ui.js`):**
-   - Mevcut rüzgar presetlerini koruyarak `0–18 m/s` hız ve `0–359°` yön kaydırıcıları, pist son yaklaşmasında alçak irtifa rüzgar makası profili ve isteğe bağlı termik kaldırıcı modunu ekle.
-5. **Saha UKB & LAN Ergonomisi (`ukb_config.py`, `ukb_rc_ui.js`, `sim_rtx.py`):**
-   - `plainFlightController/` klasörüne **hiç dokunmadan**, `ukb_config.py` / `ukb_rc_ui.js` içindeki `Config.hpp` dışa aktarıcısına `MODEL_TYPE` seçici ekle (`PLANE_FULL_HOUSE_V_TAIL`, `PLANE_FULL_HOUSE`, `PLANE_V_TAIL`, `PLANE_FLYING_WING`, `PLANE_RUDDER_ELEVATOR`, `PLANE_ADVANCED_RUDDER_ELEVATOR`).
-   - `sim_rtx.py` başlatıcısına `--local-only`, `--allow-lan-ukb`, `--url` bayrakları ve başlangıçta erişilebilir ağ/yerel adres özeti ekle.
+1. **Gerçek `SuperNova` Varsayılan Profili & Kalıcılık (`sim_airframe_calc.js`, `sim_ui.js`, `sim_renderer.js`):**
+   - Varsayılan araç adı **`SuperNova`** olarak ayarlandı; eski tarayıcılardaki dokunulmamış `Varsayılan` kaydı otomatik olarak **`SuperNova`** profiline geçirilir.
+   - Teknik özellikler: **5.5 kg** kalkış kütlesi, **1.4 m** açıklık, **0.35 m²** kanat alanı, **NACA 4412** (`C_L0=0.38`, `C_Lmax=1.48`), **dikdörtgen** kanat planformu, **15° kanat dihedrali** (aerodinamik `C_lβ` + 3B WebGL2 `_mWingL` / `_mWingR` döndürmesiyle tüm kanat/eleron/motor/winglet geometrisine uygulanır; `-5°..+20°`), üstten montaj, flapsız, **EPO köpük**, klasik **45° V-kuyruk**, burun tekerlekli iniş takımı ve sağ/sol kanatta **çift 3115 900 KV** çekici motor (`Rm=0.060 Ω`, `2×60 A ESC`, `4S 8000 mAh LiPo`, `12×6` 2-palli pervane).
+   - Profil veya hazır Teknofest şablonu değiştirildiğinde (`#simProfile` veya `#simApplyTemplate`), **en son açılan profil tarayıcı yeniden açıldığında otomatik olarak yüklenir**.
+2. **İlk İlkelerden Donanım Çözücü & Çoklu Gövde/Aerodinamik Platform (`sim_airframe_calc.js`, `sim_propulsion.js`, `sim_aero.js`, `sim_gear.js`, `sim_physics.js`):**
+   - `computeIsaAtmosphere`, `solveBrushlessPropPoint`, `deriveAeroFromGeometry`, `computeAirframeSummary`; **6 airfoil** (`NACA 2412`, `NACA 4412`, `Clark Y`, `NACA 4415`, `NACA 0012`, `MH 45`), **7 kuyruk**, **4 motor yerleşimi**, planform/wingtip/gövde/yüzey kaplaması/ek pod sürüklemesi/faydalı yük/washout/kuyruk kolu/eleron diferansiyeli/3 kademeli flap (`F`/`G`)/CG Statik Marj/3 iniş takımı + `hand_launch` ve **8 hazır şablon**; profil altında `#simDerivedBox` canlı mühendislik özeti.
+3. **Uçuş Kara Kutusu, Hangar Kamerası, Teknofest Saha Dersleri & UKB/Başlatıcı Araçları:**
+   - **Kara Kutusu & Debrief (`sim/sim_blackbox.js`, `sim/sim_debrief.js`):** `10 Hz` / `6.000` örneklik halka tampon; temas/kırım sonrası saf Canvas 2D grafik (TAS, irtifa, AoA) + **JSON / CSV dışa aktarım**.
+   - **`4 · Hangar / Yüzey Kontrol` Kamerası (`sim/sim_renderer.js`, `sim/sim_ui.js`):** Pistte `DISARMED` iken tüm hareketli yüzeylerin ve 3 kademeli flabın `360°` incelenmesi; ARM veya kalkışta otomatik `Chase` kamerasına dönüş.
+   - **Saha Dersleri 8–11 (`sim/sim_scenarios.js`):** `dead_stick`, `hand_launch_drill`, `deep_stall_recovery`, `single_engine_circuit` (ders bitiminde geçici profil düzeni otomatik geri yüklenir).
+   - **Hava & Saha Araçları (`sim/sim_physics.js`, `ukb_config.py`, `sim/ukb_rc_ui.js`, `sim_rtx.py`):** Özel rüzgâr (`0–18 m/s`, `0–359°`), alçak irtifa rüzgâr makası (`wind shear`) ve termik; UKB `Config.hpp` içinde `6` `MODEL_TYPE` seçici; `sim_rtx.py` için `--local-only`, `--allow-lan-ukb`, `--url` bayrakları.
 
 ### Koruma & Doğrulama Kuralları (Zorunlu)
 - **Korunan Dosyalar:** `plainFlightController/` altı (`88` dosya) asla değiştirilmez. Geriye dönük uyumluluk (`VTailFlightSim`, `VTailRenderer`, 28 anahtarlı `GET /data`, eski profiller ve `1..7` senaryoları) korunur. Harici CDN URL'i eklenmez.
-- **Zorunlu Test Kapıları:** Teslim öncesi `node --test`, `python -m unittest discover -s tests -p "test_v11*.py"`, `python -m unittest discover -s tests -p "test_rc*.py"` ve `python -u tests/run_e2e.py --mode full --tier all` sıfır hata ile geçilmelidir.
+- **Zorunlu Test Kapıları:** Teslim öncesi `node --test`, `python -m unittest discover -s tests -p "test_v11*.py"`, `python -m unittest discover -s tests -p "test_rc*.py"`, `python -m unittest discover -s tests -p "test_field*.py"` ve `python -u tests/run_e2e.py --mode full --tier all` sıfır hata ile geçilmelidir.
 - **Git Yazarı:** Commit yetkisi verildiğinde yazar kesinlikle `Emir-Gemici <yunusgemici2007@gmail.com>` olur; `Co-authored-by` eklenmez.
-
-### v1.3 uygulama ve doğrulama · 2 Aralık 2026, 21.01 TSİ
-
-**Yerel uygulama hazır. Sürüm kabulü açık.** Çalışma ağacı v1.2 `2dbfdb1` tabanındadır. Son tam E2E denemesinde 146 testin 92’si geçti, 54 tarayıcı testi başlayamadı. Güncel sayımlar [tests/full_report.json](tests/full_report.json) dosyasındadır.
-
-- **Kara kutu.** Fizik motoru 10 Hz’de son 6.000 örneği saklar. Temas veya kırım, örnekleme aralığını beklemeden bir kayıt ve ayrı bir uçuş özeti oluşturur. İnişten sonraki taksi bu özeti korur. Uçuşu sıfırlamak kaydı temizler. Paneldeki TAS, irtifa ve AoA grafiklerinin yanı sıra JSON/CSV dosyalarında CAS, yatış, yunuslama, nZ, temas hızı, akım, gerilim ve kumanda çıkışları bulunur.
-- **Hangar.** Pistte DISARMED durumundayken 4 tuşu yakın görünümü seçer. Açı kaydırıcısıyla uçağın çevresinde dönülebilir. Seçilen uçak geometrisi ile mikser çıkışları kullanılır. Flaplı profilde F/G üç konum arasında geçer. ARM veya pistten ayrılma takip kamerasına döndürür.
-- **Dersler.** 8–11. sıralarda motorsuz acil iniş, elden fırlatma, T-kuyruk derin stall kurtarması ve tek motorla meydan turu bulunur. Motor arızası ders boyunca uygulanır. Gerektiğinde ders geçici olarak T-kuyruk veya çift motor seçer. Simülatör seçilen uçak profilini ders bitiminde başka bir derse geçerken geri yükler. Tek motor turunda beş kapının ardından piste iniş gerekir.
-- **Hava.** Özel hız 0–18 m/s ve akış yönü 0–359° aralığındadır. Rüzgâr makası yatay akışı en alt 30 metrede azaltır. İsteğe bağlı termik pist merkezinin 45 m doğusundadır. İki etki de başlangıçta kapalıdır.
-- **Saha araçları.** UKB sekmesinde altı `MODEL_TYPE` seçeneği önizleme, Config.hpp parçası indirme ve profil kaydında kullanılabilir. Başlatıcı `--local-only`, `--allow-lan-ukb` ve `--url` seçeneklerini destekler. Çalışan sunucunun erişim ayarı istekle çelişirse gerekçeyi bildirir.
-
-**Çalıştırılan kontroller**
-
-- `node --test --test-isolation=none "sim/*.test.mjs"` → **116/116**, çıkış 0. Yeni yedi test halka tampon taşmasını, temas örneğini, grafik çizim çağrılarını, indirilen dosya içeriğini, rüzgâr alanını, hangarı ve ders koşullarını kapsar. Canlı fizik döngüsünde T-kuyruk kurtarması ve elden fırlatma 100/100 puana ulaştı. Proje kökünden yalın `node --test` bu Windows oturumunda alt süreç başlatırken `spawn EPERM` döndürdü. Kökte otomatik keşif ayrıca `tmp/publish-*` altındaki eski ve eksik çalışma kopyalarını buluyor.
-- Python unittest grupları `test_v11*.py` **3/3**, `test_rc*.py` **4/4**, `test_v13*.py` **3/3**. Python derleme kontrolü çıkış 0. UKB testi her koşu için ayrı bir geçici JSON dosyası kullanıyor.
-- Tam E2E sonucu **19 sunucu + 62 fizik + 11 senaryo geçti**, 0 başarısız, 0 atlanan, **54 çalıştırılamayan**, çıkış **1**. Playwright sürücüsünün Windows IPC kanalı kurulurken `WinError 5` oluştu. Bu koşuda tarayıcı FPS’i ve JS/WebGL/ağ hata sayıları ölçülemedi. Statik taramada `cdn_violations=0`.
-- İzole HTTP sunucusunda `/`, `/data` ve yeni kara kutu/debrief modülleri dahil kontrol edilen simülatör dosyaları HTTP 200 verdi. `/data` 28 anahtar döndürdü. Firmware koruma kontrolü iki ölçümde de `ok=True`, `tracked_count=88`, `untracked=[]`, `max_pfc_mtime=1795956020.1975756` verdi.
-
-**Antigravity / Neon için devam promptu**
-
-> Mevcut yerel v1.3 değişiklikleriyle çalış. Playwright ve Chromium’un başlatılabildiği Windows oturumunda `python -u tests/run_e2e.py --mode full --tier all --json tests/full_report.json` çalıştır. Tarayıcıda hangara 4 ile girip ARM geçişini, iniş sonrası Canvas grafiğini ve iki indirmenin içeriğini, yeni dersleri ve MODEL_TYPE önizlemesini kontrol et. Gözlenen sonuçları bu bölüme işle. Sürüm kabulü için 146/146 geçiş, sıfır çalıştırılamayan test, sıfır CDN ihlali ve temiz firmware koruma sonucu gerekir.
-
-### v1.3 Antigravity Tarayıcı Doğrulaması ve Sürüm Kabulü · 2 Aralık 2026
-
-**Sürüm Kabulü: ONAYLANDI (v1.3 KABUL EDİLDİ).**
-
-- **Tam 4 Katmanlı E2E Paketi (`run_e2e.py --mode full --tier all --json tests/full_report.json`):** `exit_code=0` · **`146 / 146 PASS`** (`test_server_api.py` 19/19, `test_physics_e2e.mjs` 62/62, `test_scenarios_e2e.mjs` 11/11, Playwright WebGL2 `test_browser_e2e.py` **54/54** `276.586s`, `0` fail, `0` skipped, `0` not_run). `playwright_probe.ok=True`, `webgl2.hasWebGL2=True` (`WebGL 2.0 (OpenGL ES 3.0 Chromium)` / `WebKit WebGL`).
-- **Statik & Firmware Koruma Kontrolleri:** `py_checked=8`, `js_checked=29`, `cdn_violations=0`, `pfc_tracked_files=88` (`plainFlightController/` tamamen dokunulmamış).
-- **Birim Testleri:** `node --test --test-isolation=none sim/*.test.mjs` (**`116 / 116 PASS`**, çıkış 0); `py_compile` çıkış 0; Python unittest `test_v11*.py` (**3/3**), `test_rc*.py` (**4/4**), `test_v13*.py` (**3/3**) -> **`10 / 10 OK`**.
-- **Canlı Chromium v1.3 Fonksiyon Doğrulaması (0 konsol hatası, 0 sayfa hatası, 0 HTTP>=400, 0 harici istek):**
-  - **Hangar & Flap Kontrolü:** Pistte `DISARMED` iken `[data-camera="hangar"]` etkin; `4` tuşu hangar kamerasını ve `#simHangarHint` panelini açtı, `#simHangarAngle=-120` uygulandı; `hasFlaps` açıkken `F/G` `%0 → %50 → %100 → %50` geçti; `T` (`ARM`) sonrası kamera otomatik olarak `chase`'e dönüp hangar düğmesi devre dışı kaldı.
-  - **Saha Dersleri (8–11):** `dead_stick` motor arızasını `0,0` olarak kilitledi; `hand_launch_drill` yüklendi; `deep_stall_recovery` geçici T-kuyruk bildirimi (`"Bu ders için geçici T-kuyruk düzeni."`) gösterdi; `single_engine_circuit` arızayı `0,1` olarak kilitledi; `free`'ye dönüşte kısıtlar ve geçici bildirim temizlendi.
-  - **Özel Rüzgâr / Makas / Termik:** `12.5 m/s` ve `245°` sürgüleri `#simWind` değerini `custom`'a çekti, `#simShear` ve `#simThermal` onay kutuları doğrulandı.
-  - **Kara Kutu & Debrief + Dışa Aktarım:** `airborne` dalış temasında (`Kırım · 3.6 sn · Dikey temas hızı 24.14 m/s · 37 örnek`) `#simDebrief` açıldı; Canvas 2D (`853×246`, `15414` çizili piksel) 3 eğriyi çizdi; `SuperNova-ucus-3.6.json` (`37` örnek; `tasMs`, `casMs`, `altitudeM`, `aoaDeg`, `rollDeg`, `pitchDeg`, `nZ`, `currentA`, `voltageV`, `contactSinkMs`) ve `SuperNova-ucus-3.6.csv` (`37` satır) doğrulandı.
-  - **UKB `MODEL_TYPE` Önizleme & Export:** `#secRc` altında `6` model tipi listelendi, `#ukbHppPreview` üzerinde `PLANE_FLYING_WING` ve `PLANE_FULL_HOUSE` canlı güncellendi ve `/ukb_config/export_hpp?model_type=PLANE_FLYING_WING` HTTP `200` döndürdü (`test_v11_lan_and_ukb.py` geçersiz `model_type=bad` için HTTP `400` doğruladı).
-
----
-
-## SuperNova v1.2 Özet Raporu · İlk İlkelerden Donanım & Çoklu Gövde Platformu · 2 Aralık 2026
-
-- **Yeni Fizik & Hesaplama Katmanı (`sim/sim_airframe_calc.js`):** `computeIsaAtmosphere`, `solveBrushlessPropPoint` (LiPo voltaj çökmesi + ESC akım limiti + `KV`/`Rm` + pervane çap/hatve/pal `CT/CP`), `deriveAeroFromGeometry` (Helmbold, Raymer/Shevell `oswaldE`, bileşen `cd0`, statik stabilite payı) ve `computeAirframeSummary`; 7 hazır Teknofest profil şablonu (`AIRFRAME_TEMPLATES`), 7 kuyruk (`v_tail`, `t_tail`, `conventional`, `cruciform`, `twin_boom`, `flying_wing`, `inverted_v_tail`), 4 motor yerleşimi (`twin_wing`, `single_tractor`, `single_pusher`, `twin_pusher`), 4 kanat planformu, 4 kanat ucu tipi, 4 gövde formu, 3 yüzey kaplaması, 3 iniş takımı (`tricycle`, `taildragger`, `belly_handlaunch`) ve `hand_launch`.
-- **Simülasyon & 3B Görselleştirme (`sim_propulsion.js`, `sim_aero.js`, `sim_gear.js`, `sim_physics.js`, `sim_renderer.js`, `sim_controls*.js`, `sim_ui.js`, `sim_styles.css`):** Tek motor tork/P-faktörü/kayma akışı, iticilerde sıfır kanat propwash'ı, T-kuyruk deep-stall, ters-V ters yatış/sapma kuplajı, 3 kademeli flap (`KeyF`/`KeyG`), eleron diferansiyeli, ek faydalı yük (`payloadMassKg`) ve gövde altı pod sürüklemesi, canlı batarya `mAh` tüketimi, bağımsız L/R pervane dönüşü/Dead-Stick `0,0` ve profil kartı altında gerçek zamanlı türetilmiş mühendislik özeti (`#simDerivedBox`) ile Türkçe eğitim uyarıları.
-- **Doğrulama (`v1.2`):** `python -u tests/run_e2e.py --mode full --tier all` -> **`146 / 146 PASS`** (`cdn_violations=0`, Playwright WebGL2 `54/54`), `node --test` -> **`109 / 109 PASS`**.
 
 ---
 

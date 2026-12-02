@@ -22,7 +22,8 @@ import { mountSimControlsPanel } from './sim_controls_ui.js';
 
 const root = document.getElementById('secSim');
 const storageKey = 'supernova_vtail_profiles_v1';
-const defaultName = 'Varsayılan';
+const defaultName = 'SuperNova';
+const legacyDefaultName = 'Varsayılan';
 const cameras = { los: 'Yer Gözlemcisi (LOS)', chase: 'Takip (Chase)', fpv: 'Kokpit (FPV)', hangar: 'Hangar / Yüzey Kontrol' };
 
 const enumFields = [
@@ -42,7 +43,7 @@ const geomFields = [
   ['payloadMassKg', 'Faydalı Yük (kg)', 0, 25],
   ['wingspanM', 'Kanat açıklığı (m)', 0.6, 5],
   ['wingAreaM2', 'Kanat alanı (m²)', 0.1, 3],
-  ['wingDihedralDeg', 'Kanat dihedrali (°)', -5, 10],
+  ['wingDihedralDeg', 'Kanat dihedrali (°)', -5, 20],
   ['wingSweepDeg', 'Kanat ok açısı (°)', 0, 35],
   ['wingWashoutDeg', 'Kanat Burulması / Washout (°)', -2, 5],
   ['cgOffsetMacPct', 'CG kayması (% MAC, + arka)', -10, 12],
@@ -307,16 +308,31 @@ const limit = v => Math.max(-1, Math.min(1, v));
 const axis = (negative, positive) => Number(positive.some(k => held.has(k))) - Number(negative.some(k => held.has(k)));
 const virtual = () => elements.simSource.value === 'virtual';
 
+const RESOLVED_SUPERNOVA_DEFAULT = sim.setAircraftParams({
+  ...DEFAULT_AIRCRAFT_PARAMS,
+  ...AIRFRAME_TEMPLATES.supernova.params,
+  propulsionMode: 'hardware',
+  aeroMode: 'auto',
+});
+
 function factoryParams() {
   const out = {};
-  for (const [k] of enumFields) out[k] = DEFAULT_AIRCRAFT_PARAMS[k];
-  out.hasFlaps = DEFAULT_AIRCRAFT_PARAMS.hasFlaps;
-  out.externalPodDrag = DEFAULT_AIRCRAFT_PARAMS.externalPodDrag;
-  for (const [k] of numericFields) out[k] = DEFAULT_AIRCRAFT_PARAMS[k];
-  out.propulsionMode = DEFAULT_AIRCRAFT_PARAMS.propulsionMode;
-  out.aeroMode = DEFAULT_AIRCRAFT_PARAMS.aeroMode;
+  for (const [k] of enumFields) out[k] = RESOLVED_SUPERNOVA_DEFAULT[k];
+  out.hasFlaps = RESOLVED_SUPERNOVA_DEFAULT.hasFlaps;
+  out.externalPodDrag = RESOLVED_SUPERNOVA_DEFAULT.externalPodDrag;
+  for (const [k] of numericFields) out[k] = RESOLVED_SUPERNOVA_DEFAULT[k];
+  out.propulsionMode = RESOLVED_SUPERNOVA_DEFAULT.propulsionMode;
+  out.aeroMode = RESOLVED_SUPERNOVA_DEFAULT.aeroMode;
   return out;
 }
+
+const isUntouchedLegacyProfile = p => (
+  Math.abs((p?.massKg ?? 6) - 6) < 1e-6 &&
+  (p?.airfoilType === undefined || p.airfoilType === 'naca_2412') &&
+  (p?.motorKv === undefined || p.motorKv === 525) &&
+  (p?.propulsionMode === undefined || p.propulsionMode === 'manual') &&
+  (p?.wingDihedralDeg === undefined || p.wingDihedralDeg === 0)
+);
 
 const VALID_ENUMS = {
   tailType: TAIL_TYPES,
@@ -332,10 +348,17 @@ const VALID_ENUMS = {
 
 function readProfiles(data) {
   if (data?.version !== 1 || !Array.isArray(data.profiles) || !data.profiles.length) throw Error();
+  const hasSuperNova = data.profiles.some(item => item?.name === defaultName);
   const names = new Set();
-  const profiles = data.profiles.map(({ name, params }) => {
-    if (typeof name !== 'string' || !name.trim() || name !== name.trim() || name.length > 64 || names.has(name)) throw Error();
+  const profiles = data.profiles.map(({ name: rawName, params }) => {
+    if (typeof rawName !== 'string' || !rawName.trim() || rawName !== rawName.trim() || rawName.length > 64) throw Error();
+    const migratedFromLegacy = !hasSuperNova && rawName === legacyDefaultName;
+    const name = migratedFromLegacy ? defaultName : rawName;
+    if (names.has(name)) throw Error();
     names.add(name);
+    if (migratedFromLegacy && isUntouchedLegacyProfile(params)) {
+      return { name, params: factoryParams() };
+    }
     const values = {};
     for (const [key] of enumFields) {
       const rawEnum = params?.[key];
@@ -364,16 +387,23 @@ function readProfiles(data) {
       : DEFAULT_AIRCRAFT_PARAMS.aeroMode;
     return { name, params: values };
   });
-  if (!names.has(defaultName) || !names.has(data.selected)) throw Error();
-  return { version: 1, selected: data.selected, profiles };
+  const selected = !hasSuperNova && data.selected === legacyDefaultName ? defaultName : data.selected;
+  if (!names.has(defaultName) || !names.has(selected)) throw Error();
+  return { version: 1, selected, profiles };
 }
 
 let library = { version: 1, selected: defaultName, profiles: [{ name: defaultName, params: factoryParams() }] };
 let newProfile = false;
+let needsMigrationPersist = false;
 try {
   const raw = localStorage.getItem(storageKey);
-  if (raw) library = readProfiles(JSON.parse(raw));
-} catch { show('profileNotice', 'Kayıt okunamadı. Fabrika değerleri yüklendi.'); }
+  if (raw) {
+    const parsed = JSON.parse(raw);
+    library = readProfiles(parsed);
+    needsMigrationPersist = parsed?.selected !== library.selected ||
+      parsed?.profiles?.[0]?.name !== library.profiles?.[0]?.name;
+  }
+} catch { show('profileNotice', 'Kayıt okunamadı. SuperNova varsayılan değerleri yüklendi.'); }
 
 function persist(message) {
   try { localStorage.setItem(storageKey, JSON.stringify(library)); show('profileNotice', message); }
@@ -494,10 +524,11 @@ function loadProfile() {
 }
 
 function formParams() {
+  const live = sim.getAircraftParams();
   const base = activeProfile()?.params || factoryParams();
   const p = {
-    propulsionMode: base.propulsionMode || 'manual',
-    aeroMode: base.aeroMode || 'manual',
+    propulsionMode: live?.propulsionMode || base.propulsionMode || 'manual',
+    aeroMode: live?.aeroMode || base.aeroMode || 'manual',
   };
   for (const [key] of enumFields) p[key] = elements['sim-' + key].value;
   p.hasFlaps = elements['sim-hasFlaps'].checked;
@@ -577,20 +608,35 @@ for (const [key] of numericFields) elements['sim-' + key].oninput = () => handle
 elements.simApplyTemplate.onclick = () => {
   const tpl = AIRFRAME_TEMPLATES[elements.simTemplate.value];
   if (!tpl) return;
+  if (tpl.id === 'supernova') {
+    library.selected = defaultName;
+    activeProfile().params = factoryParams();
+    loadProfile();
+    persist(`${defaultName} donanım profili yüklendi ve kaydedildi.`);
+    return;
+  }
+  const profileName = tpl.label.split(' (')[0].trim().slice(0, 64);
   const next = {
-    ...factoryParams(),
+    ...DEFAULT_AIRCRAFT_PARAMS,
     ...tpl.params,
     propulsionMode: 'hardware',
     aeroMode: 'auto',
   };
-  const applied = apply(next);
-  const stored = { ...applied };
-  writeFormInputs(applied);
-  if (!newProfile && activeProfile()) {
-    activeProfile().params = stored;
-  }
-  compare(applied);
-  show('profileNotice', `${tpl.label} donanım parametreleri hesaplandı ve uygulandı (${applied.maxThrustPerMotorN.toFixed(1)} N/motor).`);
+  const applied = sim.setAircraftParams(next);
+  const savedParams = {
+    ...Object.fromEntries(enumFields.map(([k]) => [k, applied[k]])),
+    hasFlaps: applied.hasFlaps,
+    externalPodDrag: applied.externalPodDrag,
+    ...Object.fromEntries(numericFields.map(([k]) => [k, applied[k]])),
+    propulsionMode: 'hardware',
+    aeroMode: 'auto',
+  };
+  const existing = library.profiles.find(p => p.name === profileName);
+  if (existing) existing.params = savedParams;
+  else library.profiles.push({ name: profileName, params: savedParams });
+  library.selected = profileName;
+  loadProfile();
+  persist(`${profileName} profili yüklendi ve kaydedildi (${applied.maxThrustPerMotorN.toFixed(1)} N/motor).`);
 };
 
 elements.simProfile.onchange = () => { library.selected = elements.simProfile.value; loadProfile(); persist('Profil yüklendi.'); };
@@ -654,7 +700,7 @@ elements.simFile.onchange = async () => {
   elements.simFile.value = '';
 };
 loadProfile();
-if (!elements.profileNotice.textContent) persist('');
+if (!elements.profileNotice.textContent || needsMigrationPersist) persist(elements.profileNotice.textContent || '');
 
 function setCamera(mode) {
   if (mode === 'hangar' && !hangarAvailable(sim.getState())) mode = 'chase';
@@ -943,6 +989,7 @@ function syncLoop() {
 }
 new ResizeObserver(() => { if (active) renderer?.resize(); }).observe(stage);
 document.addEventListener('visibilitychange', syncLoop);
+window.addEventListener('pagehide', () => { cancelAnimationFrame(frame); renderer?.dispose(); });
 resetFlight();
 window.__supernovaSim = {
   onTelemetry(d) {

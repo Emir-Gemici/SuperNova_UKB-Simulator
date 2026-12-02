@@ -82,7 +82,7 @@ export function deriveAeroConstants(p) {
   const tipMeta = WINGTIP_TYPES[p?.wingtipType] || WINGTIP_TYPES.standard;
   const fuseMeta = FUSELAGE_TYPES[p?.fuselageType] || FUSELAGE_TYPES.streamlined;
 
-  const wingDihedralDeg = clamp(Number.isFinite(p?.wingDihedralDeg) ? p.wingDihedralDeg : 0, -5, 10);
+  const wingDihedralDeg = clamp(Number.isFinite(p?.wingDihedralDeg) ? p.wingDihedralDeg : 0, -5, 20);
   const wingSweepDeg = clamp(Number.isFinite(p?.wingSweepDeg) ? p.wingSweepDeg : 0, 0, 35);
   const wingWashoutDeg = clamp(Number.isFinite(p?.wingWashoutDeg) ? p.wingWashoutDeg : 0, -2, 5);
   const tailArmRatio = clamp(Number.isFinite(p?.tailArmRatio) ? p.tailArmRatio : 1.0, 0.70, 1.45);
@@ -137,8 +137,9 @@ export function deriveAeroConstants(p) {
     ? (0.14 * p.wingAreaM2 * p.wingspanM) / (p.clAlpha * aileronAreaArmSum)
     : 0.35;
 
-  const clBeta = -0.06 - 0.009 * wingDihedralDeg + (mountMeta.clBetaBonus || 0) -
+  const clBeta = -0.06 - 0.003 * wingDihedralDeg + (mountMeta.clBetaBonus || 0) -
     0.0015 * wingSweepDeg + (tipMeta.clBetaBonus || 0);
+  const cnBetaBase = 0.032 + 0.0035 * Math.max(0, wingDihedralDeg);
   const baseTailArm = 0.50 * Math.sqrt((p.wingspanM / 1.4) * (p.meanChordM / 0.25));
 
   return {
@@ -160,6 +161,7 @@ export function deriveAeroConstants(p) {
     cmAlphaEff,
     cm0,
     clBeta,
+    cnBetaBase,
     elevDihedralFactor,
     rudDihedralFactor,
     strips,
@@ -397,7 +399,7 @@ export function evaluateAirframeAero(
   const cnBetaTip = aero.tipMeta?.cnBetaBonus ?? 0;
   const cnYaw =
     dirFactor * aero.rudDihedralFactor ** 2 *
-      ((0.032 + cnBetaTip + 0.22 * stallInfo.stallSeverity * Math.abs(sideFlow)) * sideFlow - 0.19 * rHat) -
+      (((aero.cnBetaBase ?? 0.032) + cnBetaTip + 0.22 * stallInfo.stallSeverity * Math.abs(sideFlow)) * sideFlow - 0.19 * rHat) -
     0.65 * separation * Math.abs(rHat) * rHat +
     profileAdverseYaw;
   const nAero = nWing + qSb * cnYaw - aero.tailArmM * tail.right + prop.yawMomentNm;

@@ -275,6 +275,7 @@ test('VTailRenderer renders all 7 tailTypes, 4 motorLayouts, wingtips, flaps and
           wingspanM: 1.6, wingAreaM2: 0.4, tailType, motorLayout,
           wingMount: Object.keys(WING_MOUNTS)[idx % 3],
           wingtipType: tipIds[idx % tipIds.length],
+          wingDihedralDeg: idx % 2 ? 15 : 0,
           tailArmRatio: 1.15,
           hasFlaps, gearType, propDiameterIn: 13,
         });
@@ -357,21 +358,39 @@ test('Planform, wingtip, fuselage, finish, pod drag, washout, tailArm, aileron d
   assert.ok(mLoaded.thrustToWeight < mEmpty.thrustToWeight);
 });
 
-test('NACA 4412 airfoil and SuperNova NACA 4412 template yield accurate high-lift polar and lower stall speed', () => {
-  const base2412 = deriveAeroFromGeometry(AIRFRAME_TEMPLATES.supernova_vtail.params);
-  const a4412 = deriveAeroFromGeometry(AIRFRAME_TEMPLATES.supernova_naca4412.params);
+test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 12x6 15deg-dihedral template yield accurate physics and 3D render', () => {
+  const sn = AIRFRAME_TEMPLATES.supernova.params;
+  const snAero = deriveAeroFromGeometry(sn);
+  const a4412Only = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, airfoilType: 'naca_4412' });
+  const a2412 = deriveAeroFromGeometry(AIRFRAME_TEMPLATES.supernova_vtail.params);
   const a4415 = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, airfoilType: 'naca_4415' });
 
-  assert.equal(a4412.airfoil.id, 'naca_4412');
-  assert.equal(a4412.cl0, 0.38);
-  assert.equal(a4412.clMax, 1.48);
-  assert.equal(a4412.stallAlphaDeg, 15.5);
-  assert.ok(a4412.cd0 > base2412.cd0 && a4412.cd0 < a4415.cd0);
+  assert.equal(snAero.airfoil.id, 'naca_4412');
+  assert.equal(snAero.cl0, 0.38);
+  assert.equal(snAero.clMax, 1.48);
+  assert.equal(snAero.stallAlphaDeg, 16.0);
+  assert.equal(a4412Only.stallAlphaDeg, 15.5);
+  assert.equal(snAero.wingDihedralDeg, 15);
+  assert.ok(a4412Only.cd0 > a2412.cd0 && a4412Only.cd0 < a4415.cd0);
 
-  const p2412 = new VTailFlightSim('airborne', { ...AIRFRAME_TEMPLATES.supernova_vtail.params, propulsionMode: 'hardware', aeroMode: 'auto' }).getAircraftParams();
-  const p4412 = new VTailFlightSim('airborne', { ...AIRFRAME_TEMPLATES.supernova_naca4412.params, propulsionMode: 'hardware', aeroMode: 'auto' }).getAircraftParams();
-  const sum2412 = computeAirframeSummary(p2412);
-  const sum4412 = computeAirframeSummary(p4412);
-  assert.ok(sum4412.stallSpeed1gMs < 14.0 && sum4412.stallSpeed1gMs < sum2412.stallSpeed1gMs);
-  assert.ok(sum4412.maxLevelSpeedMs > sum4412.stallSpeed1gMs && sum4412.estFlightTimeMin > 3);
+  const pSn = new VTailFlightSim('airborne', { ...sn, propulsionMode: 'hardware', aeroMode: 'auto' }).getAircraftParams();
+  const sumSn = computeAirframeSummary(pSn);
+  assert.equal(pSn.massKg, 5.5);
+  assert.equal(pSn.wingDihedralDeg, 15);
+  assert.equal(pSn.wingPlanform, 'rectangular');
+  assert.equal(pSn.surfaceFinish, 'epo_foam');
+  assert.equal(pSn.gearType, 'tricycle');
+  assert.equal(pSn.hasFlaps, false);
+  assert.equal(sumSn.escLimited, false);
+  assert.ok(sumSn.stallSpeed1gMs < 13.5 && sumSn.stallSpeed1gMs > 12.5);
+  assert.ok(sumSn.thrustToWeight > 1.1 && sumSn.maxLevelSpeedMs > 30);
+
+  const glCanvas = makeCompactMockGlCanvas();
+  const hudCanvas = makeHudCanvasSpy();
+  const renderer = new VTailRenderer(glCanvas, hudCanvas);
+  renderer.setAircraftGeometry(pSn);
+  assert.equal(renderer.getAircraftGeometry().wingDihedralDeg, 15);
+  renderer.render(new VTailFlightSim('runway', pSn).getState(), 1 / 60);
+  assert.equal(glCanvas._stats().errCount, 0);
+  renderer.dispose();
 });

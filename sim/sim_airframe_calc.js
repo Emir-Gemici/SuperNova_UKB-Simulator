@@ -240,41 +240,50 @@ export const GEAR_TYPES = Object.freeze({
 });
 
 export const AIRFRAME_TEMPLATES = Object.freeze({
-  supernova_naca4412: Object.freeze({
-    id: 'supernova_naca4412',
-    label: 'SuperNova Çift Motor V-Tail · NACA 4412 (6 kg)',
+  supernova: Object.freeze({
+    id: 'supernova',
+    label: 'SuperNova (5.5 kg · NACA 4412 · 4S 8000 · 3115 900KV 12×6)',
     params: Object.freeze({
-      massKg: 6.0,
+      massKg: 5.5,
+      payloadMassKg: 0,
       wingspanM: 1.4,
       wingAreaM2: 0.35,
       tailType: 'v_tail',
       motorLayout: 'twin_wing',
-      wingMount: 'mid',
+      wingMount: 'high',
       airfoilType: 'naca_4412',
+      wingPlanform: 'rectangular',
+      wingtipType: 'standard',
+      fuselageType: 'streamlined',
+      surfaceFinish: 'epo_foam',
       gearType: 'tricycle',
-      wingDihedralDeg: 0,
+      wingDihedralDeg: 15,
       wingSweepDeg: 0,
+      wingWashoutDeg: 0,
+      tailArmRatio: 1.0,
+      aileronDiffPct: 0,
       hasFlaps: false,
+      externalPodDrag: false,
       cgOffsetMacPct: 0,
       vTailDihedralDeg: 45,
       vTailElevatorMix: 0.5,
       vTailRudderMix: 0.5,
       fieldElevationM: 0,
       airTempC: 15,
-      batteryCellsS: 6,
-      batteryCapacityMah: 6000,
-      motorKv: 525,
-      motorRmOhm: 0.050,
-      escMaxCurrentA: 80,
-      propDiameterIn: 11,
-      propPitchInHw: 9,
+      batteryCellsS: 4,
+      batteryCapacityMah: 8000,
+      motorKv: 900,
+      motorRmOhm: 0.060,
+      escMaxCurrentA: 60,
+      propDiameterIn: 12,
+      propPitchInHw: 6,
       propBlades: 2,
       gravity: 9.80665,
     }),
   }),
   supernova_vtail: Object.freeze({
     id: 'supernova_vtail',
-    label: 'SuperNova Çift Motor V-Tail (6 kg · Varsayılan)',
+    label: 'Referans Çift Motor V-Tail (6 kg · NACA 2412)',
     params: Object.freeze({
       massKg: 6.0,
       wingspanM: 1.4,
@@ -668,7 +677,7 @@ export function deriveAeroFromGeometry(raw) {
   const fuseMeta = FUSELAGE_TYPES[raw?.fuselageType] || FUSELAGE_TYPES.streamlined;
   const finishMeta = SURFACE_FINISHES[raw?.surfaceFinish] || SURFACE_FINISHES.monokote_film;
 
-  const wingDihedralDeg = clamp(Number.isFinite(raw?.wingDihedralDeg) ? raw.wingDihedralDeg : 0, -5, 10);
+  const wingDihedralDeg = clamp(Number.isFinite(raw?.wingDihedralDeg) ? raw.wingDihedralDeg : 0, -5, 20);
   const wingSweepDeg = clamp(Number.isFinite(raw?.wingSweepDeg) ? raw.wingSweepDeg : 0, 0, 35);
   const wingWashoutDeg = clamp(Number.isFinite(raw?.wingWashoutDeg) ? raw.wingWashoutDeg : 0, -2, 5);
   const tailArmRatio = clamp(Number.isFinite(raw?.tailArmRatio) ? raw.tailArmRatio : 1.0, 0.70, 1.45);

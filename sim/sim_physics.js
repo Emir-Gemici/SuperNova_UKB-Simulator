@@ -218,7 +218,7 @@ function buildAircraftParams(overrides, base = DEFAULT_AIRCRAFT_PARAMS) {
   const surfaceFinish = pickEnum('surfaceFinish', SURFACE_FINISHES, 'monokote_film');
   const motorCount = MOTOR_LAYOUTS[motorLayout].motorCount;
 
-  const wingDihedralDeg = num('wingDihedralDeg', -5, 10);
+  const wingDihedralDeg = num('wingDihedralDeg', -5, 20);
   const wingSweepDeg = num('wingSweepDeg', 0, 35);
   const wingWashoutDeg = num('wingWashoutDeg', -2, 5);
   const tailArmRatio = num('tailArmRatio', 0.70, 1.45);

@@ -674,7 +674,7 @@ class TestBrowserE2E(unittest.TestCase):
         self.sim.goto_home()
         self.sim.open_sim_tab()
         mass = self.page.locator("#sim-massKg")
-        self.assertEqual(float(mass.input_value()), 6.0)
+        self.assertEqual(float(mass.input_value()), 5.5)
         loading = self.page.locator("#simComparison tr").first.locator("td").nth(1)
         mass.fill("7.5")
         self.assertAlmostEqual(float(loading.inner_text()), 7.5 / 0.35, places=2)
@@ -683,8 +683,8 @@ class TestBrowserE2E(unittest.TestCase):
         self.sim.open_sim_tab()
         self.assertEqual(float(mass.input_value()), 7.5)
         self.assertTrue(self.sim.click_sim_button(r"Fabrika"))
-        self.assertEqual(float(mass.input_value()), 6.0)
-        self.assertAlmostEqual(float(loading.inner_text()), 6.0 / 0.35, places=2)
+        self.assertEqual(float(mass.input_value()), 5.5)
+        self.assertAlmostEqual(float(loading.inner_text()), 5.5 / 0.35, places=2)
         self.sim.assert_clean()
 
     def test_T1_F12_04_yeni_profil_ekle_persists_in_localstorage_across_reload(self) -> None:
@@ -727,13 +727,14 @@ class TestBrowserE2E(unittest.TestCase):
         data = json.loads(file.read_text(encoding="utf-8"))
         self.assertEqual(data["selected"], "Planör")
         self.assertTrue(self.sim.click_sim_button("^Sil$"))
-        self.assertEqual(self.page.locator("#simProfile").input_value(), "Varsayılan")
+        self.assertEqual(self.page.locator("#simProfile").input_value(), "SuperNova")
         with self.page.expect_file_chooser() as chooser:
             self.page.locator("#simImport").click()
-        # Prior version-1 exports had neither propeller field.
+        # Prior version-1 exports had neither propeller field nor hardware propulsionMode.
         for item in data["profiles"]:
             item["params"].pop("propMaxRpm")
             item["params"].pop("propPitchIn")
+            item["params"].pop("propulsionMode", None)
         chooser.value.set_files({"name": "profiller.json", "mimeType": "application/json",
                                  "buffer": json.dumps(data).encode("utf-8")})
         self.sim.wait_readout("#profileNotice", "içe aktarıldı")
@@ -938,7 +939,7 @@ class TestBrowserE2E(unittest.TestCase):
         chooser.value.set_files({"name": "bozuk.json", "mimeType": "application/json", "buffer": b"{invalid"})
         self.sim.wait_readout("#profileNotice", "Geçersiz")
         self.assertEqual(before, self.page.evaluate("JSON.stringify(localStorage)"))
-        self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 6)
+        self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 5.5)
         self.sim.assert_clean()
 
     def test_T2_F12_05_corrupt_localstorage_profiles_recovers_default_cleanly(self) -> None:
@@ -953,8 +954,8 @@ class TestBrowserE2E(unittest.TestCase):
         )
         self.sim.reload_home()
         self.sim.open_sim_tab()
-        self.assertEqual(self.page.locator("#simProfile").input_value(), "Varsayılan")
-        self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 6)
+        self.assertEqual(self.page.locator("#simProfile").input_value(), "SuperNova")
+        self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 5.5)
         self.sim.assert_clean()
 
     # ------------------------------------------------------------------
@@ -1026,19 +1027,11 @@ class TestBrowserE2E(unittest.TestCase):
         self.sim.open_sim_tab()
         self.assertTrue(self.sim.select_option_in_sim(r"Teknofest|Savaşan İHA"))
         before = self.sim.sim_text()
-        self.page.evaluate(
-            """() => {
-                const sec = document.querySelector('#secSim');
-                for (const inp of sec.querySelectorAll('input[type="number"]')) {
-                    if (Math.abs(Number(inp.value) - 29) < 0.1) {
-                        inp.value = '42';
-                        inp.dispatchEvent(new Event('input', { bubbles: true }));
-                        inp.dispatchEvent(new Event('change', { bubbles: true }));
-                        break;
-                    }
-                }
-            }"""
-        )
+        manual_box = self.page.locator("#simManualOverride")
+        if manual_box.count() and not manual_box.evaluate("el => el.open"):
+            manual_box.locator("summary").click()
+        thrust = self.page.locator("#sim-maxThrustPerMotorN")
+        thrust.fill("42")
         self.sim.click_sim_button(r"Kaydet|Uygula|Güncelle")
         self.page.wait_for_timeout(200)
         after = self.sim.sim_text()
