@@ -18,6 +18,14 @@ export const AIRFOIL_LIBRARY = Object.freeze({
     stallAlphaDeg: 15.0,
     cd0Wing: 0.011,
   }),
+  naca_4412: Object.freeze({
+    id: 'naca_4412',
+    label: 'NACA 4412 (Yüksek Kaldırma · SuperNova / Teknofest)',
+    cl0: 0.38,
+    clMax: 1.48,
+    stallAlphaDeg: 15.5,
+    cd0Wing: 0.0115,
+  }),
   clark_y: Object.freeze({
     id: 'clark_y',
     label: 'Clark Y (Eğitim / Yüksek Kaldırma)',
@@ -232,6 +240,38 @@ export const GEAR_TYPES = Object.freeze({
 });
 
 export const AIRFRAME_TEMPLATES = Object.freeze({
+  supernova_naca4412: Object.freeze({
+    id: 'supernova_naca4412',
+    label: 'SuperNova Çift Motor V-Tail · NACA 4412 (6 kg)',
+    params: Object.freeze({
+      massKg: 6.0,
+      wingspanM: 1.4,
+      wingAreaM2: 0.35,
+      tailType: 'v_tail',
+      motorLayout: 'twin_wing',
+      wingMount: 'mid',
+      airfoilType: 'naca_4412',
+      gearType: 'tricycle',
+      wingDihedralDeg: 0,
+      wingSweepDeg: 0,
+      hasFlaps: false,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 6,
+      batteryCapacityMah: 6000,
+      motorKv: 525,
+      motorRmOhm: 0.050,
+      escMaxCurrentA: 80,
+      propDiameterIn: 11,
+      propPitchInHw: 9,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
   supernova_vtail: Object.freeze({
     id: 'supernova_vtail',
     label: 'SuperNova Çift Motor V-Tail (6 kg · Varsayılan)',

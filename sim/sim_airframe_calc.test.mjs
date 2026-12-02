@@ -356,3 +356,22 @@ test('Planform, wingtip, fuselage, finish, pod drag, washout, tailArm, aileron d
   assert.ok(mLoaded.stallSpeed1gMs > mEmpty.stallSpeed1gMs + 1.5);
   assert.ok(mLoaded.thrustToWeight < mEmpty.thrustToWeight);
 });
+
+test('NACA 4412 airfoil and SuperNova NACA 4412 template yield accurate high-lift polar and lower stall speed', () => {
+  const base2412 = deriveAeroFromGeometry(AIRFRAME_TEMPLATES.supernova_vtail.params);
+  const a4412 = deriveAeroFromGeometry(AIRFRAME_TEMPLATES.supernova_naca4412.params);
+  const a4415 = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, airfoilType: 'naca_4415' });
+
+  assert.equal(a4412.airfoil.id, 'naca_4412');
+  assert.equal(a4412.cl0, 0.38);
+  assert.equal(a4412.clMax, 1.48);
+  assert.equal(a4412.stallAlphaDeg, 15.5);
+  assert.ok(a4412.cd0 > base2412.cd0 && a4412.cd0 < a4415.cd0);
+
+  const p2412 = new VTailFlightSim('airborne', { ...AIRFRAME_TEMPLATES.supernova_vtail.params, propulsionMode: 'hardware', aeroMode: 'auto' }).getAircraftParams();
+  const p4412 = new VTailFlightSim('airborne', { ...AIRFRAME_TEMPLATES.supernova_naca4412.params, propulsionMode: 'hardware', aeroMode: 'auto' }).getAircraftParams();
+  const sum2412 = computeAirframeSummary(p2412);
+  const sum4412 = computeAirframeSummary(p4412);
+  assert.ok(sum4412.stallSpeed1gMs < 14.0 && sum4412.stallSpeed1gMs < sum2412.stallSpeed1gMs);
+  assert.ok(sum4412.maxLevelSpeedMs > sum4412.stallSpeed1gMs && sum4412.estFlightTimeMin > 3);
+});
