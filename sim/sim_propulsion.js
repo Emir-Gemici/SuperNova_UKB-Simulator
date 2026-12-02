@@ -1,7 +1,10 @@
 /**
- * Twin-Motor Actuator-Disk & Advance-Ratio Propulsion Model
+ * Multi-Layout Actuator-Disk, BEMT & Brushless Electromechanical Propulsion Model
+ * Supports twin-wing tractor, single nose tractor, single aft pusher & twin pusher.
  * Pure ES Module — zero DOM / browser dependencies.
  */
+
+import { MOTOR_LAYOUTS, solveBrushlessPropPoint } from './sim_airframe_calc.js';
 
 const NOMINAL_MAX_RPM = 9500;
 const NOMINAL_WING_AREA_M2 = 0.35;
@@ -13,22 +16,40 @@ const MATCHED_PITCH_TO_EFFLUX = 1.75;
 // UIUC / APC wind-tunnel BEMT dynamic thrust lapse exponent: T(J) ~ T_static * (1 - (V / V_pitch)^1.75).
 const BEMT_ADVANCE_EXPONENT = 1.75;
 
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
 function smoothStep(edge0, edge1, x) {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
 
-/** Per-motor swept propeller disk area (m^2), scaled with airframe wing area. */
+/** Active motor count derived from configured motorLayout (1 or 2). */
+export function getMotorCount(p) {
+  const layout = MOTOR_LAYOUTS[p?.motorLayout];
+  if (layout) return layout.motorCount;
+  return Number.isFinite(p?.motorCount) ? clamp(Math.round(p.motorCount), 1, 2) : 2;
+}
+
+/** Per-motor swept propeller disk area (m^2), exact in hardware mode or scaled from wing area. */
 export function propellerDiskArea(p) {
-  return 0.06 * (p.wingAreaM2 / NOMINAL_WING_AREA_M2);
+  if (p?.propulsionMode === 'hardware') {
+    const r = clamp(Number(p.propDiameterIn) || 11, 3, 36) * 0.0254 * 0.5;
+    return Math.PI * r * r;
+  }
+  return 0.06 * ((Number(p?.wingAreaM2) || NOMINAL_WING_AREA_M2) / NOMINAL_WING_AREA_M2);
 }
 
 /**
  * Full-throttle pitch speed (m/s) where geometric blade advance yields zero net thrust.
- * Automatic mode (`propPitchIn === 0`) scales matched pitch speed consistently with
- * Rankine-Froude static actuator-disk efflux so thrust upgrades translate into airspeed.
+ * Hardware mode solves the coupled LiPo-ESC-brushless-prop equilibrium directly.
  */
 export function fullPitchSpeed(p) {
+  if (p?.propulsionMode === 'hardware') {
+    const pt = solveBrushlessPropPoint(p, 1, p.cruiseSpeedMs || 25, p.rho, getMotorCount(p));
+    return Math.max(5, pt.zeroThrustSpeedMs || 40);
+  }
   if (p.propPitchIn > 0) {
     return (p.propPitchIn * 0.0254 * p.propMaxRpm) / 60;
   }
@@ -42,6 +63,9 @@ export function fullPitchSpeed(p) {
 /** Single-motor dynamic thrust (N) vs rotor speed ratio and axial forward airspeed. */
 export function motorThrust(p, rotorRatio, forwardSpeed) {
   if (rotorRatio <= 0) return 0;
+  if (p?.propulsionMode === 'hardware') {
+    return solveBrushlessPropPoint(p, rotorRatio, forwardSpeed, p.rho, getMotorCount(p)).thrustPerMotorN;
+  }
   const vPitch = Math.max(fullPitchSpeed(p) * rotorRatio, 1e-6);
   const advance = Math.max(0, forwardSpeed) / vPitch;
   if (advance >= 1) return 0;
@@ -50,43 +74,118 @@ export function motorThrust(p, rotorRatio, forwardSpeed) {
 }
 
 /**
- * Evaluate independent left/right motor thrust, actuator-disk induced slipstream,
- * windmilling drag past pitch speed, differential yaw moment, counter-rotating
- * gyroscopic precession torque, and electrical power/current draw.
+ * Evaluate single or twin motor thrust, slipstream distribution, windmilling drag,
+ * single-prop torque/P-factor/spiralling slipstream, gyroscopic precession, and power draw.
  */
-export function evaluateTwinPropulsion(p, ratioL, ratioR, forwardSpeed, factors = [1, 1], omegaBody = [0, 0, 0]) {
+export function evaluatePropulsion(
+  p,
+  ratioL,
+  ratioR,
+  forwardSpeed,
+  factors = [1, 1],
+  omegaBody = [0, 0, 0],
+  alphaRad = 0
+) {
+  const layoutId = MOTOR_LAYOUTS[p?.motorLayout] ? p.motorLayout : 'twin_wing';
+  const motorCount = getMotorCount(p);
+  const hwMode = p?.propulsionMode === 'hardware';
   const fL = factors[0] ?? 1;
-  const fR = factors[1] ?? 1;
-  const left = fL * motorThrust(p, ratioL, forwardSpeed);
-  const right = fR * motorThrust(p, ratioR, forwardSpeed);
+  const fR = motorCount === 1 ? 0 : (factors[1] ?? 1);
+  const effRatioL = fL > 0 ? clamp(ratioL, 0, 1) : 0;
+  const effRatioR = motorCount === 2 && fR > 0 ? clamp(ratioR, 0, 1) : 0;
+
   const vPitch = fullPitchSpeed(p);
   const disk = propellerDiskArea(p);
   const uPos = Math.max(0, forwardSpeed);
-
+  const propDiamM = clamp(Number(p?.propDiameterIn) || 11, 3, 36) * 0.0254;
   const inducedVel = thrust => 0.5 * (-uPos + Math.sqrt(uPos * uPos + (2 * Math.max(0, thrust)) / (p.rho * disk)));
-  const slipstreamL = inducedVel(left);
-  const slipstreamR = inducedVel(right);
+
+  let left = 0;
+  let right = 0;
+  let powerW = 0;
+  let currentA = 0;
+  let packVoltageV = (Number(p?.batteryCellsS) || 6) * 3.85;
+  let propEfficiency = 0;
+  let escLimited = false;
+  let tipMach = 0;
+  let rpmL = 0;
+  let rpmR = 0;
+  let torqueL = 0;
+  let torqueR = 0;
+
+  if (hwMode) {
+    const activeCount = Math.max(1, (effRatioL > 0.001 ? 1 : 0) + (effRatioR > 0.001 ? 1 : 0));
+    const ptL = effRatioL > 0.001 ? solveBrushlessPropPoint(p, effRatioL, forwardSpeed, p.rho, activeCount) : null;
+    const ptR = effRatioR > 0.001 ? solveBrushlessPropPoint(p, effRatioR, forwardSpeed, p.rho, activeCount) : null;
+    left = ptL ? fL * ptL.thrustPerMotorN : 0;
+    right = ptR ? fR * ptR.thrustPerMotorN : 0;
+    rpmL = ptL ? ptL.rpm : 0;
+    rpmR = ptR ? ptR.rpm : 0;
+    torqueL = ptL ? ptL.propTorqueNm : 0;
+    torqueR = ptR ? ptR.propTorqueNm : 0;
+    powerW = (ptL ? ptL.elecPowerW / activeCount : 0) + (ptR ? ptR.elecPowerW / activeCount : 0);
+    currentA = (ptL ? ptL.currentPerMotorA : 0) + (ptR ? ptR.currentPerMotorA : 0);
+    packVoltageV = ptL ? ptL.packVoltageV : ptR ? ptR.packVoltageV : packVoltageV;
+    propEfficiency = Math.max(ptL?.propEfficiency ?? 0, ptR?.propEfficiency ?? 0);
+    escLimited = Boolean(ptL?.escLimited || ptR?.escLimited);
+    tipMach = Math.max(ptL?.tipMach ?? 0, ptR?.tipMach ?? 0);
+  } else {
+    left = fL * motorThrust(p, effRatioL, forwardSpeed);
+    right = fR * motorThrust(p, effRatioR, forwardSpeed);
+    rpmL = effRatioL * p.propMaxRpm;
+    rpmR = effRatioR * p.propMaxRpm;
+    const slipApproxL = inducedVel(left);
+    const slipApproxR = inducedVel(right);
+    const shaftW = left * (uPos + slipApproxL) + right * (uPos + slipApproxR);
+    const profileW = (effRatioL ** 3 + effRatioR ** 3) * 0.08 * p.maxThrustPerMotorN * 12;
+    powerW = shaftW / 0.74 + profileW;
+    currentA = powerW / Math.max(6, (Number(p?.batteryCellsS) || 6) * 3.7 || NOMINAL_PACK_VOLTAGE_V);
+    const nRevL = Math.max(10, rpmL / 60);
+    const nRevR = Math.max(10, rpmR / 60);
+    torqueL = left > 0 ? (left * (uPos + slipApproxL + 6)) / (2 * Math.PI * nRevL * 0.65) : 0;
+    torqueR = right > 0 ? (right * (uPos + slipApproxR + 6)) / (2 * Math.PI * nRevR * 0.65) : 0;
+  }
 
   const windmillDrag = ratio => {
     if (ratio <= 0) return 0;
     const excess = Math.max(0, forwardSpeed - vPitch * ratio);
     return 0.5 * p.rho * disk * 0.035 * excess * excess * smoothStep(0, 0.1, ratio);
   };
-  const drag = windmillDrag(ratioL) + windmillDrag(ratioR);
+  const drag = windmillDrag(effRatioL) + windmillDrag(effRatioR);
 
-  const yawMomentNm = (left - right) * (0.24 * p.wingspanM);
+  let slipstreamL = 0;
+  let slipstreamR = 0;
+  let slipstreamCenter = 0;
+  let yawMomentNm = 0;
+  let rollTorqueNm = 0;
+  let pitchMomentNm = 0;
 
-  // Counter-rotating props (+omega_x left, -omega_x right) cancel at equal RPM and
-  // induce realistic gyroscopic precession (-h_prop x omega) on asymmetric failure.
+  if (motorCount === 1) {
+    const thrust = left;
+    const isPusher = layoutId === 'single_pusher';
+    slipstreamCenter = isPusher ? 0 : inducedVel(thrust);
+    // Single-prop reaction roll torque, P-factor & spiralling tail slipstream (tractor pulls left)
+    rollTorqueNm = (isPusher ? 0.85 : -1.0) * torqueL;
+    const pFactorYaw = -0.085 * thrust * propDiamM * Math.sin(alphaRad);
+    const spiralFactor = !isPusher && p?.tailType !== 'flying_wing'
+      ? -0.032 * thrust * p.wingspanM * Math.max(0.25, 1 - uPos / 35)
+      : 0;
+    yawMomentNm = pFactorYaw + spiralFactor;
+    pitchMomentNm = isPusher ? -thrust * 0.035 : thrust * 0.01;
+  } else {
+    const isTwinPusher = layoutId === 'twin_pusher';
+    slipstreamL = isTwinPusher ? 0 : inducedVel(left);
+    slipstreamR = isTwinPusher ? 0 : inducedVel(right);
+    yawMomentNm = (left - right) * (0.24 * p.wingspanM);
+    rollTorqueNm = -(torqueL - torqueR);
+    pitchMomentNm = isTwinPusher ? -(left + right) * 0.025 : 0;
+  }
+
+  // Gyroscopic precession (-h_prop x omega): counter-rotating props cancel at equal RPM
   const iProp = 0.00018 * (p.wingspanM / NOMINAL_SPAN_M) ** 2;
-  const netSpinRadS = ((ratioL - ratioR) * p.propMaxRpm * 2 * Math.PI) / 60;
+  const netSpinRadS = (((rpmL - rpmR) * 2 * Math.PI) / 60);
   const hx = iProp * netSpinRadS;
   const gyroTorqueBody = [0, hx * omegaBody[2], -hx * omegaBody[1]];
-
-  const shaftW = left * (uPos + slipstreamL) + right * (uPos + slipstreamR);
-  const profileW = (ratioL ** 3 + ratioR ** 3) * 0.08 * p.maxThrustPerMotorN * 12;
-  const powerW = shaftW / 0.74 + profileW;
-  const currentA = powerW / NOMINAL_PACK_VOLTAGE_V;
 
   return {
     left,
@@ -95,12 +194,25 @@ export function evaluateTwinPropulsion(p, ratioL, ratioR, forwardSpeed, factors 
     drag,
     slipstreamL,
     slipstreamR,
+    slipstreamCenter,
     yawMomentNm,
+    rollTorqueNm,
+    pitchMomentNm,
     gyroTorqueBody,
     powerW,
     currentA,
+    packVoltageV,
+    propEfficiency,
+    escLimited,
+    tipMach,
+    rpmL,
+    rpmR,
+    motorCount,
   };
 }
+
+/** Backward-compatible alias preserved for existing tests and consumers. */
+export const evaluateTwinPropulsion = evaluatePropulsion;
 
 /** Bisection trim solver for 1g steady level flight at target airspeed (m/s). */
 export function solveCruiseTrimThrottle(p, airspeedMs = p.cruiseSpeedMs) {
@@ -111,14 +223,15 @@ export function solveCruiseTrimThrottle(p, airspeedMs = p.cruiseSpeedMs) {
   const k = 1 / (Math.PI * aspectRatio * p.oswaldE);
   const cl = weightN / Math.max(qS, 1e-6);
   const dragReq = qS * (p.cd0 + k * cl * cl);
+  const count = getMotorCount(p);
 
   let lo = 0;
   let hi = 1;
   for (let i = 0; i < 24; i++) {
     const mid = 0.5 * (lo + hi);
     const ratio = mid ** 0.75;
-    if (2 * motorThrust(p, ratio, v) >= dragReq) hi = mid;
+    if (count * motorThrust(p, ratio, v) >= dragReq) hi = mid;
     else lo = mid;
   }
-  return Math.max(0, Math.min(1, hi));
+  return clamp(hi, 0, 1);
 }

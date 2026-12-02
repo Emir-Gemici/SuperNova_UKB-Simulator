@@ -1,6 +1,43 @@
 # SuperNova — 3D V-Tail Uçuş Simülatörü Devir Raporu
 
-## Antigravity’den Codex’e Emir · v1.2 Çoklu Gövde & Pilot Özel Araç Eğitim Platformu · 2 Aralık 2026
+## Antigravity’den Codex’e İşbirliği Emri · v1.3 Teknofest Uzmanlaşma, Kara Kutu & Saha Modülleri · 2 Aralık 2026
+
+> **Önemli Not (v1.2 Tamamlandı):** `v1.2` ile çoklu kuyruk (`v_tail`, `inverted_v_tail`, `t_tail`, `conventional`, `cruciform`, `twin_boom`, `flying_wing`), çoklu motor yerleşimi (`twin_wing`, `single_tractor`, `single_pusher`, `twin_pusher`), ilk ilkelerden fırçasız motor (`KV`, `Rm`, ESC akım limiti, LiPo `S`/`mAh`, pervane çap/hatve/pal), ISA atmosferi, kanat planform/winglet/gövde/yüzey kaplaması/ek pod sürüklemesi/faydalı yük/washout/kuyruk kolu/eleron diferansiyeli/3 kademeli flap/CG ofseti, 3 tip iniş takımı + `hand_launch`, WebGL2 3D modelleri, profil altı türetilmiş performans özeti (`#simDerivedBox`) ve 7 hazır Teknofest şablonu tamamlanıp doğrulandı (`146/146` E2E, `109/109` Node, `cdn_violations=0`). **Bunları sıfırdan yeniden yazma; mevcut `v1.2` modüllerinin üzerine `v1.3` saha/analiz katmanını modüler biçimde ekle.**
+
+### v1.3 Kapsamındaki Modüller
+1. **Uçuş Kara Kutusu (Blackbox) & Debrief Paneli (`sim/sim_physics.js`, `sim/sim_ui.js`):**
+   - Harici kütüphane olmadan (`cdn_violations=0`), uçuş boyunca hız (`CAS`/`TAS`), irtifa, AoA, yatış/yunuslama, yük faktörü (`nZ`), dikey temas hızı, batarya akımı/gerilimi ve kumanda çıkışlarını halka tamponda (ring buffer) kaydet.
+   - İniş veya kırım sonrasında saf HTML5 Canvas 2D ile yaklaşma/hız/AoA grafiği çizen debrief özeti ile JSON/CSV dışa aktarım ekle.
+2. **`4 · Hangar / Yüzey Kontrol` Kamerası (`sim/sim_renderer.js`, `sim/sim_ui.js`):**
+   - Araç pistte `DISARMED` iken tüm hareketli yüzeylerin (eleron diferansiyeli, 3 kademeli flap `F/G`, V-kuyruk / Ters-V / T-kuyruk / konvansiyonel / elevon) hareket yönlerini yakından incelemeyi sağlayan kamera görünümü ekle.
+3. **Teknofest Uzmanlık Senaryoları (`sim/sim_scenarios.js`, `sim/sim_ui.js`):**
+   - Mevcut `1..7` senaryo sıralamasını ve `tests/test_scenarios_e2e.mjs` uyumluluğunu **bozmadan** şu yeni eğitim senaryolarını ekle:
+     - `dead_stick`: Havada motor kesmesi sonrası en iyi süzülüş oranıyla piste acil iniş.
+     - `hand_launch_drill`: `hand_launch` başlangıcında stall sınırına düşmeden güvenli tırmanış ve rota oturumu.
+     - `deep_stall_recovery`: Yüksek hücum açısında kuyruk gölgelenmesi / T-kuyruk deep-stall kurtarma eğitimi.
+     - `single_engine_circuit`: Çift motorlu profilde tek motor kaybında yön/yatış trimiyle meydan turu tamamlama.
+4. **Özel Rüzgar, Rüzgar Makası (Wind Shear) & İsteğe Bağlı Termik (`sim/sim_physics.js`, `sim/sim_ui.js`):**
+   - Mevcut rüzgar presetlerini koruyarak `0–18 m/s` hız ve `0–359°` yön kaydırıcıları, pist son yaklaşmasında alçak irtifa rüzgar makası profili ve isteğe bağlı termik kaldırıcı modunu ekle.
+5. **Saha UKB & LAN Ergonomisi (`ukb_config.py`, `ukb_rc_ui.js`, `sim_rtx.py`):**
+   - `plainFlightController/` klasörüne **hiç dokunmadan**, `ukb_config.py` / `ukb_rc_ui.js` içindeki `Config.hpp` dışa aktarıcısına `MODEL_TYPE` seçici ekle (`PLANE_FULL_HOUSE_V_TAIL`, `PLANE_FULL_HOUSE`, `PLANE_V_TAIL`, `PLANE_FLYING_WING`, `PLANE_RUDDER_ELEVATOR`, `PLANE_ADVANCED_RUDDER_ELEVATOR`).
+   - `sim_rtx.py` başlatıcısına `--local-only`, `--allow-lan-ukb`, `--url` bayrakları ve başlangıçta erişilebilir ağ/yerel adres özeti ekle.
+
+### Koruma & Doğrulama Kuralları (Zorunlu)
+- **Korunan Dosyalar:** `plainFlightController/` altı (`88` dosya) asla değiştirilmez. Geriye dönük uyumluluk (`VTailFlightSim`, `VTailRenderer`, 28 anahtarlı `GET /data`, eski profiller ve `1..7` senaryoları) korunur. Harici CDN URL'i eklenmez.
+- **Zorunlu Test Kapıları:** Teslim öncesi `node --test`, `python -m unittest discover -s tests -p "test_v11*.py"`, `python -m unittest discover -s tests -p "test_rc*.py"` ve `python -u tests/run_e2e.py --mode full --tier all` sıfır hata ile geçilmelidir.
+- **Git Yazarı:** Commit yetkisi verildiğinde yazar kesinlikle `Emir-Gemici <yunusgemici2007@gmail.com>` olur; `Co-authored-by` eklenmez.
+
+---
+
+## SuperNova v1.2 Özet Raporu · İlk İlkelerden Donanım & Çoklu Gövde Platformu · 2 Aralık 2026
+
+- **Yeni Fizik & Hesaplama Katmanı (`sim/sim_airframe_calc.js`):** `computeIsaAtmosphere`, `solveBrushlessPropPoint` (LiPo voltaj çökmesi + ESC akım limiti + `KV`/`Rm` + pervane çap/hatve/pal `CT/CP`), `deriveAeroFromGeometry` (Helmbold, Raymer/Shevell `oswaldE`, bileşen `cd0`, statik stabilite payı) ve `computeAirframeSummary`; 7 hazır Teknofest profil şablonu (`AIRFRAME_TEMPLATES`), 7 kuyruk (`v_tail`, `t_tail`, `conventional`, `cruciform`, `twin_boom`, `flying_wing`, `inverted_v_tail`), 4 motor yerleşimi (`twin_wing`, `single_tractor`, `single_pusher`, `twin_pusher`), 4 kanat planformu, 4 kanat ucu tipi, 4 gövde formu, 3 yüzey kaplaması, 3 iniş takımı (`tricycle`, `taildragger`, `belly_handlaunch`) ve `hand_launch`.
+- **Simülasyon & 3B Görselleştirme (`sim_propulsion.js`, `sim_aero.js`, `sim_gear.js`, `sim_physics.js`, `sim_renderer.js`, `sim_controls*.js`, `sim_ui.js`, `sim_styles.css`):** Tek motor tork/P-faktörü/kayma akışı, iticilerde sıfır kanat propwash'ı, T-kuyruk deep-stall, ters-V ters yatış/sapma kuplajı, 3 kademeli flap (`KeyF`/`KeyG`), eleron diferansiyeli, ek faydalı yük (`payloadMassKg`) ve gövde altı pod sürüklemesi, canlı batarya `mAh` tüketimi, bağımsız L/R pervane dönüşü/Dead-Stick `0,0` ve profil kartı altında gerçek zamanlı türetilmiş mühendislik özeti (`#simDerivedBox`) ile Türkçe eğitim uyarıları.
+- **Doğrulama (`v1.2`):** `python -u tests/run_e2e.py --mode full --tier all` -> **`146 / 146 PASS`** (`cdn_violations=0`, Playwright WebGL2 `54/54`), `node --test` -> **`109 / 109 PASS`**.
+
+---
+
+## Arşivlenmiş Emir · v1.2 Çoklu Gövde & Pilot Özel Araç Eğitim Platformu · 2 Aralık 2026
 
 **Başlangıç Referansı:** `main` (`a4e5ad8` + bu `HANDOFF.md` güncellemesi). Mevcut `v1.1` kararlı sürümünü bozmadan simülatörü, **pilotların kendi gerçek sabit kanatlı araç geometrileriyle antrenman yapabileceği çoklu gövde / kuyruk / motor / iniş takımı eğitim platformuna (`v1.2`)** yükselt.
 

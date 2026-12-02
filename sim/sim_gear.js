@@ -1,5 +1,6 @@
 /**
- * 3-Wheel Tricycle Undercarriage & Coulomb Tire Contact Model
+ * Multi-Configuration Undercarriage & Coulomb Ground Contact Model
+ * Supports Tricycle, Taildragger (nose-up sit & ground-loop), and Belly Skid / Hand-Launch.
  * Pure ES Module — zero DOM / browser dependencies.
  */
 
@@ -41,53 +42,76 @@ function smoothStep(edge0, edge1, x) {
 }
 
 /**
- * Evaluate 3-wheel tricycle strut normal loads, nose-wheel steering, service/parking
- * brakes, Coulomb tire cornering friction, and exact r x F body torques.
- * Returns zero force & zero torque whenever all struts are uncompressed or extending upward.
+ * Evaluate landing gear / belly skid contact forces, braking, wheel steering,
+ * taildragger ground-loop tendency, and exact r x F body torques.
  */
-export function evaluateTricycleGear({
-  params,
-  posNed,
-  velNed,
-  omegaBody,
-  axes,
-  euler,
-  fExtNed,
-  ctrl,
-  brakeInput,
-  armed,
-  fcState,
-  waitingState,
-  onRunway,
-  landingEvent,
-  flightTimeS,
-  airspeed,
-  dtSub,
-}) {
+export function evaluateLandingGear(ctx) {
+  const {
+    params,
+    posNed,
+    velNed,
+    omegaBody,
+    axes,
+    euler,
+    fExtNed,
+    ctrl,
+    brakeInput,
+    armed,
+    fcState,
+    waitingState,
+    onRunway,
+    landingEvent,
+    flightTimeS,
+    airspeed,
+    dtSub,
+  } = ctx;
+
   const up = -posNed[2];
   const scale = clamp(params.wingspanM / 1.4, 0.4, 3.0);
   if (up > params.gearHeightM) {
     return { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
   }
 
-  const massRatio = params.massKg / 6.0;
+  const effMassTotal = params.totalMassKg ?? params.massKg;
+  const gearType = params.gearType || 'tricycle';
+  const massRatio = effMassTotal / 6.0;
   const kTotal = 2800 * massRatio;
   const cTotal = 194.4 * massRatio;
-
-  // Static weight share satisfies x_n * w_n + x_m * (1 - w_n) = 0 -> zero pitch kick at rest.
-  const xNose = 0.32 * scale;
-  const xMain = -0.14 * scale;
   const yMain = 0.22 * scale;
-  const wNose = -xMain / (xNose - xMain);
-  const wMain = 0.5 * (1 - wNose);
 
-  const wheels = [
-    { posBody: [xNose, 0, params.gearHeightM], weight: wNose, steerable: true, braked: false },
-    { posBody: [xMain, -yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
-    { posBody: [xMain, yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
-  ];
+  let wheels;
+  let targetGroundPitchDeg = 0;
+  let isBelly = false;
+  if (gearType === 'taildragger') {
+    const xMain = 0.14 * scale;
+    const xTail = -0.52 * scale;
+    const wTail = xMain / (xMain - xTail);
+    const wMain = 0.5 * (1 - wTail);
+    targetGroundPitchDeg = 7.5;
+    wheels = [
+      { posBody: [xMain, -yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
+      { posBody: [xMain, yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
+      { posBody: [xTail, 0, params.gearHeightM * 0.45], weight: wTail, steerable: true, braked: false },
+    ];
+  } else if (gearType === 'belly_handlaunch') {
+    isBelly = true;
+    wheels = [
+      { posBody: [0.22 * scale, 0, params.gearHeightM], weight: 0.5, steerable: false, braked: true },
+      { posBody: [-0.22 * scale, 0, params.gearHeightM], weight: 0.5, steerable: false, braked: true },
+    ];
+  } else {
+    const xNose = 0.32 * scale;
+    const xMain = -0.14 * scale;
+    const wNose = -xMain / (xNose - xMain);
+    const wMain = 0.5 * (1 - wNose);
+    wheels = [
+      { posBody: [xNose, 0, params.gearHeightM], weight: wNose, steerable: true, braked: false },
+      { posBody: [xMain, -yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
+      { posBody: [xMain, yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
+    ];
+  }
 
-  const muRoll = onRunway ? 0.025 : 0.19;
+  const muRoll = isBelly ? (onRunway ? 0.36 : 0.48) : (onRunway ? 0.025 : 0.19);
   const muLat = onRunway ? 0.85 : 0.65;
   const autoBrake = landingEvent && ctrl.throttleOut < 0.02
     ? smoothStep(0, 1.2, flightTimeS - landingEvent.timestampS)
@@ -121,8 +145,9 @@ export function evaluateTricycleGear({
     totalNormalUp += fUp;
 
     const vFwdCG = hn * velNed[0] + he * velNed[1];
+    const steerSign = gearType === 'taildragger' ? -1 : 1;
     const steerAngle = w.steerable
-      ? clamp(ctrl.uRud, -1, 1) * 22 * DEG2RAD * clamp(Math.abs(vFwdCG) / 0.5, 0, 1)
+      ? steerSign * clamp(ctrl.uRud, -1, 1) * 22 * DEG2RAD * clamp(Math.abs(vFwdCG) / 0.5, 0, 1)
       : 0;
     const wn = Math.cos(heading + steerAngle);
     const we = Math.sin(heading + steerAngle);
@@ -131,10 +156,10 @@ export function evaluateTricycleGear({
     const vSlide = -we * vxN + wn * vyE;
     const fExtRoll = (wn * fExtNed[0] + we * fExtNed[1]) * w.weight;
     const fExtSlide = (-we * fExtNed[0] + wn * fExtNed[1]) * w.weight;
-    const effMass = params.massKg * w.weight;
+    const effMass = effMassTotal * w.weight;
 
     const stopChock = !parkChock && ctrl.throttleOut < 0.02 && Math.abs(vFwdCG) < 0.35;
-    const brakeActive = parkChock || stopChock || (w.braked && serviceBrake > 0);
+    const brakeActive = parkChock || stopChock || (w.braked && serviceBrake > 0 && !isBelly);
 
     let fTireRoll;
     if (brakeActive) {
@@ -165,16 +190,20 @@ export function evaluateTricycleGear({
     tauGearBody[2] += clamp(tauWheel[2], -maxWheelMoment, maxWheelMoment);
   }
 
-  // Smooth gear-attitude alignment damper active ONLY when gear actually bears weight,
-  // preserving crisp takeoff rotation past 6..12 m/s without premature rotation or chatter.
   if (anyContact && totalNormalUp > 0) {
     const [p, q, r] = omegaBody;
-    const gearBlend = clamp(totalNormalUp / (0.25 * params.massKg * params.gravity), 0, 1);
-    const pitchStiffness = euler.pitchDeg < 0 ? 45 : 25 - 17 * smoothStep(6, 12, airspeed);
+    const gearBlend = clamp(totalNormalUp / (0.25 * effMassTotal * params.gravity), 0, 1);
+    const pitchErrRad = (euler.pitchDeg - targetGroundPitchDeg) * DEG2RAD;
+    const pitchStiffness = euler.pitchDeg < targetGroundPitchDeg ? 45 : 25 - 17 * smoothStep(6, 12, airspeed);
     const extraRoll = (-34 * (euler.rollDeg * DEG2RAD) - 6.0 * p) * massRatio * gearBlend;
-    const extraPitch = (-pitchStiffness * (euler.pitchDeg * DEG2RAD) - 8.0 * q) * massRatio * gearBlend;
+    const extraPitch = (-pitchStiffness * pitchErrRad - 8.0 * q) * massRatio * gearBlend;
     const yawDamp = Math.hypot(velNed[0], velNed[1]) < 1.0 ? 22.0 : 2.5;
-    const extraYaw = (-yawDamp * r) * massRatio * gearBlend;
+    // Taildragger ground-loop tendency above 4 m/s when yawed/drifting
+    const vLat = nedToBody(axes, velNed)[1];
+    const groundLoop = gearType === 'taildragger' && airspeed > 4.0
+      ? -Math.sign(vLat) * Math.min(2.2, Math.abs(vLat) * 0.6) * 0.08 * airspeed * massRatio
+      : 0;
+    const extraYaw = (-yawDamp * r + groundLoop) * massRatio * gearBlend;
     const maxCap = totalNormalUp * 0.25;
     tauGearBody[0] = clamp(tauGearBody[0] + extraRoll, -maxCap, maxCap);
     tauGearBody[1] = clamp(tauGearBody[1] + extraPitch, -maxCap, maxCap);
@@ -183,3 +212,6 @@ export function evaluateTricycleGear({
 
   return { fGearNed, tauGearBody, totalNormalUp, anyContact };
 }
+
+/** Backward-compatible alias preserved for existing imports. */
+export const evaluateTricycleGear = evaluateLandingGear;

@@ -80,7 +80,7 @@ def _run_py_unittest(script_name: str, tier: str, base_url: str | None, baseline
         env.pop("SUPERNOVA_BASELINE_ONLY", None)
 
     cmd = [sys.executable, str(TESTS_DIR / script_name), "-v"]
-    proc = subprocess.run(cmd, cwd=str(e2e_lib.ROOT_DIR), capture_output=True, encoding="utf-8", env=env, timeout=240)
+    proc = subprocess.run(cmd, cwd=str(e2e_lib.ROOT_DIR), capture_output=True, encoding="utf-8", env=env, timeout=420)
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
     ran_m = re.search(r"Ran\s+(\d+)\s+test", combined)

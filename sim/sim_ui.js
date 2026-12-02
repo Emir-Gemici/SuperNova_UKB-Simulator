@@ -1,4 +1,17 @@
 import { DEFAULT_AIRCRAFT_PARAMS, MAX_STATIC_THRUST_PER_MOTOR_N, computePerformanceMetrics, VTailFlightSim, WIND_PRESETS } from './sim_physics.js';
+import {
+  AIRFOIL_LIBRARY,
+  TAIL_TYPES,
+  MOTOR_LAYOUTS,
+  WING_MOUNTS,
+  GEAR_TYPES,
+  WING_PLANFORMS,
+  WINGTIP_TYPES,
+  FUSELAGE_TYPES,
+  SURFACE_FINISHES,
+  AIRFRAME_TEMPLATES,
+  computeAirframeSummary,
+} from './sim_airframe_calc.js';
 import { VTailRenderer } from './sim_renderer.js';
 import { GamepadSource } from './sim_gamepad.js';
 import { FlightAudio } from './sim_audio.js';
@@ -10,31 +23,90 @@ const root = document.getElementById('secSim');
 const storageKey = 'supernova_vtail_profiles_v1';
 const defaultName = 'Varsayılan';
 const cameras = { los: 'Yer Gözlemcisi (LOS)', chase: 'Takip (Chase)', fpv: 'Kokpit (FPV)' };
-const fields = [
-  ['massKg', 'Kütle (kg)', 0.5, 50], ['wingspanM', 'Kanat açıklığı (m)', 0.6, 5],
-  ['wingAreaM2', 'Kanat alanı (m²)', 0.1, 3], ['cruiseSpeedMs', 'Seyir hızı (m/s)', 8, 80],
+
+const enumFields = [
+  ['tailType', 'Kuyruk Tipi', Object.values(TAIL_TYPES).map(t => [t.id, t.label])],
+  ['motorLayout', 'Motor Yerleşimi', Object.values(MOTOR_LAYOUTS).map(m => [m.id, m.label])],
+  ['wingMount', 'Kanat Yerleşimi', Object.values(WING_MOUNTS).map(w => [w.id, w.label])],
+  ['airfoilType', 'Kanat Profili (Airfoil)', Object.values(AIRFOIL_LIBRARY).map(a => [a.id, a.label])],
+  ['wingPlanform', 'Kanat Planformu', Object.values(WING_PLANFORMS).map(x => [x.id, x.label])],
+  ['wingtipType', 'Kanat Ucu Tasarımı', Object.values(WINGTIP_TYPES).map(x => [x.id, x.label])],
+  ['fuselageType', 'Gövde Geometrisi', Object.values(FUSELAGE_TYPES).map(x => [x.id, x.label])],
+  ['surfaceFinish', 'Yüzey Kaplaması', Object.values(SURFACE_FINISHES).map(x => [x.id, x.label])],
+  ['gearType', 'İniş Takımı', Object.values(GEAR_TYPES).map(g => [g.id, g.label])],
+];
+
+const geomFields = [
+  ['massKg', 'Kuru Kütle (kg)', 0.5, 50],
+  ['payloadMassKg', 'Faydalı Yük (kg)', 0, 25],
+  ['wingspanM', 'Kanat açıklığı (m)', 0.6, 5],
+  ['wingAreaM2', 'Kanat alanı (m²)', 0.1, 3],
+  ['wingDihedralDeg', 'Kanat dihedrali (°)', -5, 10],
+  ['wingSweepDeg', 'Kanat ok açısı (°)', 0, 35],
+  ['wingWashoutDeg', 'Kanat Burulması / Washout (°)', -2, 5],
+  ['cgOffsetMacPct', 'CG kayması (% MAC, + arka)', -10, 12],
+  ['tailArmRatio', 'Kuyruk Kolu Çarpanı', 0.70, 1.45],
+  ['aileronDiffPct', 'Aileron Diferansiyeli (%)', 0, 60],
+  ['vTailDihedralDeg', 'V / Ters-V Kuyruk açısı (°)', 15, 75],
+  ['vTailElevatorMix', 'Elevatör miksi (%)', 10, 100, 100],
+  ['vTailRudderMix', 'Dümen miksi (%)', 10, 100, 100],
+  ['fieldElevationM', 'Saha rakımı (m)', -500, 6000],
+  ['airTempC', 'Hava sıcaklığı (°C)', -40, 55],
+];
+
+const hwPropFields = [
+  ['batteryCellsS', 'Batarya LiPo (S)', 2, 14],
+  ['batteryCapacityMah', 'Batarya kapasitesi (mAh)', 500, 40000],
+  ['motorKv', 'Motor KV (dev/dk/V)', 100, 5000],
+  ['motorRmOhm', 'Motor iç direnci (Ω)', 0.005, 0.5],
+  ['escMaxCurrentA', 'ESC maks. akım (A)', 10, 300],
+  ['propDiameterIn', 'Pervane çapı (inç)', 3, 36],
+  ['propPitchInHw', 'Pervane hatvesi (inç)', 2, 30],
+  ['propBlades', 'Pervane pal sayısı', 2, 4],
+];
+
+const manualOverrideFields = [
   ['maxThrustPerMotorN', 'Motor başına statik itki (N)', 1, MAX_STATIC_THRUST_PER_MOTOR_N],
-  ['propMaxRpm', 'Tam gaz yüklü pervane devri (dev/dk)', 500, 60000], ['propPitchIn', 'Pervane hatvesi (inç, 0 = otomatik)', 0, 60],
-  ['vTailDihedralDeg', 'V-kuyruk açısı (°)', 15, 75],
-  ['vTailElevatorMix', 'Elevatör miksi (%)', 10, 100, 100], ['vTailRudderMix', 'Dümen miksi (%)', 10, 100, 100],
-  ['cl0', 'Sıfır açıda kaldırma katsayısı', -0.5, 1.2], ['clAlpha', 'Kaldırma eğimi (1/rad)', 1, 8],
-  ['clMax', 'Maksimum kaldırma katsayısı', 0.5, 2.5], ['stallAlphaDeg', 'Stall açısı (°)', 6, 30],
-  ['cd0', 'Parazit sürükleme katsayısı', 0.005, 0.25], ['oswaldE', 'Oswald verimi', 0.3, 1],
-  ['rho', 'Hava yoğunluğu (kg/m³)', 0.3, 2], ['gravity', 'Yerçekimi (m/s²)', 1, 20],
+  ['propMaxRpm', 'Tam gaz yüklü devir (dev/dk)', 500, 60000],
+  ['propPitchIn', 'Manuel hatve sınırı (inç, 0 = oto)', 0, 60],
+  ['cruiseSpeedMs', 'Seyir hızı (m/s)', 8, 80],
+  ['cl0', 'C_L0 (Sıfır açıda kaldırma)', -0.5, 1.2],
+  ['clAlpha', 'C_Lα (Kaldırma eğimi 1/rad)', 1, 8],
+  ['clMax', 'C_Lmax (Maks. kaldırma)', 0.5, 2.5],
+  ['stallAlphaDeg', 'Stall açısı (°)', 6, 30],
+  ['cd0', 'C_D0 (Parazit sürükleme)', 0.005, 0.25],
+  ['oswaldE', 'Oswald verimi (e)', 0.3, 1],
+  ['rho', 'Hava yoğunluğu ρ (kg/m³)', 0.3, 2],
+  ['gravity', 'Yerçekimi (m/s²)', 1, 20],
   ['gearHeightM', 'İniş takımı yüksekliği (m)', 0.05, 1],
 ];
+
+const numericFields = [...geomFields, ...hwPropFields, ...manualOverrideFields];
+const hwPropKeys = new Set(hwPropFields.map(([k]) => k));
+const geomAeroKeys = new Set([
+  'wingDihedralDeg', 'wingSweepDeg', 'wingWashoutDeg', 'tailArmRatio', 'aileronDiffPct',
+  'fieldElevationM', 'airTempC', 'wingspanM', 'wingAreaM2', 'externalPodDrag',
+]);
+const manualPropKeys = new Set(['maxThrustPerMotorN', 'propMaxRpm', 'propPitchIn', 'cruiseSpeedMs']);
+const manualAeroKeys = new Set(['cl0', 'clAlpha', 'clMax', 'stallAlphaDeg', 'cd0', 'oswaldE', 'rho', 'gearHeightM']);
+
 const comparison = [
-  ['Kanat yükü (kg/m²)', 'wingLoadingKgM2'], ['İtki/ağırlık', 'thrustToWeight'], ['Stall (m/s)', 'stallSpeed1gMs'],
-  ['Köşe hızı (m/s)', 'cornerSpeedMs'], ['Sürekli dönüş min. yarıçapı (m)', 'minTurnRadiusM'],
-  ['Sürekli dönüş (°/s)', 'maxSustainedTurnRateDegS'], ['Seyir Ps (m/s)', 'specificExcessPowerCruiseMs'],
+  ['Kanat yükü (kg/m²)', 'wingLoadingKgM2'],
+  ['İtki/ağırlık', 'thrustToWeight'],
+  ['Statik Marj (%)', 'staticMarginPct'],
+  ['Stall (m/s)', 'stallSpeed1gMs'],
+  ['Tahmini Uçuş (dk)', 'estFlightTimeMin'],
   ['En iyi L/D', 'maxLiftToDrag'],
-  ['Tahmini tam gaz düz uçuş (km/sa)', 'maxLevelSpeedMs', 3.6], ['Pervane hatve hızı (km/sa)', 'propPitchSpeedMs', 3.6],
+  ['Tam gaz düz uçuş (km/sa)', 'maxLevelSpeedMs', 3.6],
+  ['Hatve hızı (km/sa)', 'propPitchSpeedMs', 3.6],
 ];
+
 const primaryGauges = [
   ['alt', 'İrtifa', 'm', s => s.pose.up],
   ['vz', 'Dikey hız', 'm/s', s => s.velocity.verticalSpeedMs],
   ['heading', 'İstikamet', '°', s => s.pose.yawDeg],
 ];
+
 const secondaryGauges = [
   ['simThrustN', 'Anlık toplam itki', 'N', s => s.surfaces.motor1ThrustN + s.surfaces.motor2ThrustN],
   ['simRpm', 'Pervane devri', 'dev/dk', s => s.surfaces.propRpm],
@@ -45,8 +117,11 @@ const secondaryGauges = [
   ['angleOfAttack', 'Hücum açısı', '°', s => s.velocity.aoaDeg],
   ['loadFactor', 'Yük faktörü', 'g', s => s.velocity.gForce],
   ['simPowerW', 'Elektrik gücü', 'W', s => s.propulsion?.powerW ?? 0],
+  ['simCurrentA', 'Akım', 'A', s => s.propulsion?.currentA ?? 0],
+  ['simBattPct', 'Batarya (%)', '%', s => s.propulsion?.batteryRemainingPct ?? 100],
   ['simStallPct', 'Stall (Sol/Sağ)', '%', s => Math.round(Math.max(s.aero?.leftStallFrac ?? 0, s.aero?.rightStallFrac ?? 0) * 100)],
 ];
+
 const gauges = [...primaryGauges, ...secondaryGauges];
 const energy = [
   ['specificEnergyM', 'Özgül enerji Es', 'm'], ['specificExcessPowerMs', 'Özgül aşırı güç Ps', 'm/s'],
@@ -54,25 +129,28 @@ const energy = [
   ['turnRadiusM', 'Dönüş yarıçapı', 'm'], ['accelStallSpeedMs', 'Yatışta stall', 'm/s'],
   ['stallMarginMs', 'Stall marjı', 'm/s'],
 ];
+
 const metricCells = list => list.map(([id, label, unit]) =>
   '<div><dt>' + label + '</dt><dd><output id="' + id + '">—</output> ' + unit + '</dd></div>').join('');
 const fieldInputs = list => list.map(([key, label, min, max]) =>
   `<label>${label}<input type="number" id="sim-${key}" min="${min}" max="${max}" step="any" required></label>`).join('');
 const options = entries => entries.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+const enumSelects = list => list.map(([key, label, opts]) =>
+  `<label>${label}<select id="sim-${key}">${options(opts)}</select></label>`).join('');
 
 root.innerHTML = `
 <div class="sim-workspace">
   <section class="sim-panel">
-    <h2>V-Tail uçuş eğitimi</h2>
-    <div class="sim-row"><label>Senaryo<select id="simLesson">${options(SCENARIOS.map(s => [s.id,s.label]))}</select></label>
-      <label id="startLabel">Başlangıç<select id="simStart"><option value="runway">Pist</option><option value="airborne">Havada</option></select></label>
+    <h2>Sabit Kanat İHA Uçuş Eğitimi</h2>
+    <div class="sim-row"><label>Senaryo<select id="simLesson">${options(SCENARIOS.map(s => [s.id, s.label]))}</select></label>
+      <label id="startLabel">Başlangıç<select id="simStart"><option value="runway">Pist</option><option value="airborne">Havada</option><option value="hand_launch">El Fırlatma (Hand Launch)</option></select></label>
       <button id="simReset">Uçuşu Sıfırla</button></div>
     <dl class="sim-metrics sim-instruments" aria-label="Canlı uçuş göstergeleri">
       <div><dt>Hava hızı</dt><dd><output id="speed">—</output> m/s <span class="sim-kmh"><output id="simSpeedKmh">—</output> km/sa</span></dd></div>
       ${metricCells(primaryGauges)}
     </dl>
     <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas></div>
-    <div class="sim-row" aria-label="Kamera">${Object.entries(cameras).map(([id,label],i) => `<button data-camera="${id}">${i+1} · ${label}</button>`).join('')}</div>
+    <div class="sim-row" aria-label="Kamera">${Object.entries(cameras).map(([id, label], i) => `<button data-camera="${id}">${i + 1} · ${label}</button>`).join('')}</div>
     <div class="sim-row" aria-label="Ses ve grafik"><button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
       <label class="sim-check">Ses <input id="simVolume" type="range" min="0" max="100" value="100" style="width:110px"><output id="simVolOut">100%</output></label>
       <span class="sim-note">Etkin GPU · <output id="simGpu">Bekleniyor</output></span></div>
@@ -86,42 +164,74 @@ root.innerHTML = `
     <p id="simLink" class="sim-status"></p><p id="simFc"></p>
     <label class="sim-check"><input id="simInvert" type="checkbox">Pitch Tersle</label>
     <fieldset id="simVirtual"><div class="sim-row"><button id="simArm">ARM</button>
-      <label>Uçuş modu (CH5)<select id="simMode">${options(['PASS_THROUGH','RATE','SELF_LEVELLED'].map((label,i) => [i,label]))}</select></label></div>
-      ${[['Gaz',0,100],['Roll',-100,100],['Pitch',-100,100],['Yaw',-100,100]].map(([key,min,max]) =>
+      <label>Uçuş modu (CH5)<select id="simMode">${options(['PASS_THROUGH', 'RATE', 'SELF_LEVELLED'].map((label, i) => [i, label]))}</select></label></div>
+      ${[['Gaz', 0, 100], ['Roll', -100, 100], ['Pitch', -100, 100], ['Yaw', -100, 100]].map(([key, min, max]) =>
         `<label>${key}<input id="sim${key}" type="range" min="${min}" max="${max}" value="0"></label>`).join('')}
-      <p class="sim-note" id="simKbHelp">A/D yatış, W/S veya ↑/↓ burun yukarı/aşağı, Q/E dümen. Shift gaz verir, Ctrl gaz keser, B tekerlek frenidir.</p>
+      <div class="sim-row" id="simFlapRow" hidden><button type="button" id="simFlapStep">Flap: %0</button><span class="sim-note">F/G ile %0/%50/%100</span></div>
+      <p class="sim-note" id="simKbHelp"></p>
     </fieldset>
     <p id="simPadHelp" class="sim-note" hidden>USB veya Bluetooth ile bağlayıp bir düğmeye basın. Sağ çubuk yatış/yunuslama, sol çubuk dümen, R2 gaz, L2 fren. Çarpı/A düşük gazda ARM, tekrar basınca DISARM.</p>
     <p id="simCommands" class="sim-note"></p>
     <h3>Hava koşulları</h3>
-    <label>Rüzgar<select id="simWind">${options(Object.values(WIND_PRESETS).map(w => [w.id,w.label]))}</select></label>
+    <label>Rüzgar<select id="simWind">${options(Object.values(WIND_PRESETS).map(w => [w.id, w.label]))}</select></label>
     <label class="sim-check"><input id="simGust" type="checkbox">Ani Rüzgar (Gust)</label>
     <h3>Arıza eğitimi</h3>
-    <label>Motor durumu<select id="simMotorFault"><option value="1,1">İki Motor Normal</option><option value="0,1">Sol Motor Arızası</option><option value="1,0">Sağ Motor Arızası</option></select></label>
+    <label>Motor durumu<select id="simMotorFault"><option value="1,1">İki Motor Normal</option><option value="0,1">Sol Motor Arızası</option><option value="1,0">Sağ Motor Arızası</option><option value="0,0">Tam Motor Kesintisi (Dead-Stick)</option></select></label>
   </section>
 </div>
-<section class="sim-panel"><h2>Uçak profilleri</h2>
-  <div class="sim-row"><label>Etkin profil<select id="simProfile"></select></label>
+<section class="sim-panel"><h2>Uçak profilleri &amp; Donanım Mühendisliği</h2>
+  <div class="sim-row">
+    <label>Etkin profil<select id="simProfile"></select></label>
+    <label>Teknofest Hazır Şablon<select id="simTemplate">${options(Object.values(AIRFRAME_TEMPLATES).map(t => [t.id, t.label]))}</select></label>
+    <button type="button" id="simApplyTemplate">Şablonu Forma Yükle</button>
+  </div>
+  <div class="sim-row">
     <label id="nameLabel" hidden>Yeni profil adı<input type="text" id="simProfileName" maxlength="64"></label>
     <button id="simSave">Kaydet / Uygula</button><button id="simNew">Yeni Profil Ekle</button><button id="simDelete">Sil</button>
-    <button id="simFactory">Fabrika Varsayılanına Sıfırla</button></div>
+    <button id="simFactory">Fabrika Varsayılanına Sıfırla</button>
+  </div>
   <p id="profileNotice" class="sim-status" role="status"></p>
-  <div class="sim-fields">${fieldInputs(fields.slice(0,10))}</div>
-  <details><summary>Aerodinamik ve ortam parametreleri</summary><div class="sim-fields">${fieldInputs(fields.slice(10))}</div></details>
+
+  <div class="sim-section-hdr">1. Gövde, Kuyruk, Kanat &amp; İniş Takımı Seçimi</div>
+  <div class="sim-fields">
+    ${enumSelects(enumFields)}
+    <label class="sim-check"><input type="checkbox" id="sim-hasFlaps">Flap Sistemi (3 Kademe)</label>
+    <label class="sim-check"><input type="checkbox" id="sim-externalPodDrag">Harici Görev Podu / Gimbal (+CD0)</label>
+  </div>
+
+  <div class="sim-section-hdr">2. Fiziksel Ölçüler, CG &amp; Saha Atmosferi</div>
+  <div class="sim-fields">${fieldInputs(geomFields)}</div>
+
+  <div class="sim-section-hdr">3. Gerçek Güç Sistemi Donanımı (Motor KV · Batarya S · Pervane İnç/Hatve)</div>
+  <p class="sim-note">Motor KV, batarya seri hücre (S), ESC akım limiti ve pervane ölçülerini girdiğinizde statik itki, yüklü devir, akım ve tam gaz hızları gerçek tork dengesiyle hesaplanır.</p>
+  <div class="sim-fields">${fieldInputs(hwPropFields)}</div>
+
+  <details id="simManualOverride"><summary>Gelişmiş: Hesaplanan / Manuel Geçersiz Kılma Değerleri (İtki · Devir · Aerodinamik Katsayılar)</summary>
+    <p class="sim-note">Üstteki donanım veya geometri alanları değiştirildiğinde aşağıdaki alanlar otomatik güncellenir; doğrudan buradaki değerleri değiştirirseniz manuel geçersiz kılma etkin olur.</p>
+    <div class="sim-fields">${fieldInputs(manualOverrideFields)}</div>
+  </details>
+
+  <div class="sim-summary-box" id="simDerivedBox">
+    <h3>Simülatör Tarafından Hesaplanan Mühendislik &amp; Aerodinamik Özeti</h3>
+    <dl class="sim-summary-grid" id="simDerivedSummary"></dl>
+    <div class="sim-warn-list" id="simDerivedWarnings"></div>
+  </div>
+
   <div class="sim-row"><button id="simExport">JSON Dışa Aktar</button><button id="simImport">JSON İçe Aktar</button>
     <input type="file" id="simFile" accept="application/json,.json" hidden></div>
-  <h3>Profil karşılaştırması</h3><div class="sim-scroll"><table><thead><tr><th>Profil</th>${comparison.map(([label])=>'<th>'+label+'</th>').join('')}</tr></thead><tbody id="simComparison"></tbody></table></div>
+  <h3>Profil karşılaştırması</h3><div class="sim-scroll"><table><thead><tr><th>Profil</th>${comparison.map(([label]) => '<th>' + label + '</th>').join('')}</tr></thead><tbody id="simComparison"></tbody></table></div>
 </section>
 <section class="sim-panel"><details id="simControlsDetails"></details></section>`;
 
 const elements = Object.fromEntries(Array.from(root.querySelectorAll('[id]'), el => [el.id, el]));
 const show = (id, value) => {
   const el = elements[id];
-  if (el.textContent !== value) el.textContent = value;
+  if (el && el.textContent !== value) el.textContent = value;
 };
 const sim = new VTailFlightSim();
 const audio = new FlightAudio();
 let userMuted = false;
+
 function syncSoundButton() {
   elements.simSound.setAttribute('aria-pressed', String(audio.enabled));
   show('simSound', audio.enabled ? 'Sesi kapat' : 'Sesi aç');
@@ -154,17 +264,20 @@ elements.simVolume.oninput = () => {
   audio.setVolume(v);
   if (!userMuted && !audio.enabled && v > 0) enableSound();
 };
+
 let renderer, lesson, packet = null, lastPacketAt = -Infinity;
 let active = false, frame = 0, previousTime = null, lastDisplay = -Infinity;
-let camera = 'chase', armed = false;
+let camera = 'chase', armed = false, flapPos = 0;
 let simControls = loadSimControls(typeof localStorage !== 'undefined' ? localStorage : null);
 const gamepad = new GamepadSource(simControls.gamepad);
 const held = new Set();
+
 const controlsUi = mountSimControlsPanel(elements.simControlsDetails, simControls, next => {
   simControls = next;
   gamepad.setConfig(simControls.gamepad);
   updateKbHelp();
 });
+
 function updateKbHelp() {
   const kb = simControls.keyboard;
   show('simKbHelp',
@@ -172,50 +285,162 @@ function updateKbHelp() {
     `${formatKeyCode(kb.pitchUp)}/${formatKeyCode(kb.pitchDown)} burun, ` +
     `${formatKeyCode(kb.yawLeft)}/${formatKeyCode(kb.yawRight)} dümen. ` +
     `${formatKeyCode(kb.throttleUp)}/${formatKeyCode(kb.throttleDown)} gaz, ${formatKeyCode(kb.brake)} fren, ` +
-    `${formatKeyCode(kb.armToggle)} ARM, ${formatKeyCode(kb.resetFlight)} sıfırla.`
+    `${formatKeyCode(kb.flapUp)}/${formatKeyCode(kb.flapDown)} flap, ${formatKeyCode(kb.armToggle)} ARM, ${formatKeyCode(kb.resetFlight)} sıfırla.`
   );
 }
 updateKbHelp();
+
 const limit = v => Math.max(-1, Math.min(1, v));
 const axis = (negative, positive) => Number(positive.some(k => held.has(k))) - Number(negative.some(k => held.has(k)));
 const virtual = () => elements.simSource.value === 'virtual';
 
 function factoryParams() {
-  return Object.fromEntries(fields.map(([k]) => [k, DEFAULT_AIRCRAFT_PARAMS[k]]));
+  const out = {};
+  for (const [k] of enumFields) out[k] = DEFAULT_AIRCRAFT_PARAMS[k];
+  out.hasFlaps = DEFAULT_AIRCRAFT_PARAMS.hasFlaps;
+  out.externalPodDrag = DEFAULT_AIRCRAFT_PARAMS.externalPodDrag;
+  for (const [k] of numericFields) out[k] = DEFAULT_AIRCRAFT_PARAMS[k];
+  out.propulsionMode = DEFAULT_AIRCRAFT_PARAMS.propulsionMode;
+  out.aeroMode = DEFAULT_AIRCRAFT_PARAMS.aeroMode;
+  return out;
 }
+
+const VALID_ENUMS = {
+  tailType: TAIL_TYPES,
+  motorLayout: MOTOR_LAYOUTS,
+  wingMount: WING_MOUNTS,
+  airfoilType: AIRFOIL_LIBRARY,
+  wingPlanform: WING_PLANFORMS,
+  wingtipType: WINGTIP_TYPES,
+  fuselageType: FUSELAGE_TYPES,
+  surfaceFinish: SURFACE_FINISHES,
+  gearType: GEAR_TYPES,
+};
+
 function readProfiles(data) {
   if (data?.version !== 1 || !Array.isArray(data.profiles) || !data.profiles.length) throw Error();
   const names = new Set();
-  const profiles = data.profiles.map(({name, params}) => {
+  const profiles = data.profiles.map(({ name, params }) => {
     if (typeof name !== 'string' || !name.trim() || name !== name.trim() || name.length > 64 || names.has(name)) throw Error();
     names.add(name);
     const values = {};
-    for (const [key,,min,max,scale=1] of fields) {
-      const addedPropField = key === 'propMaxRpm' || key === 'propPitchIn';
-      const v = addedPropField && params?.[key] === undefined ? DEFAULT_AIRCRAFT_PARAMS[key] : params?.[key];
+    for (const [key] of enumFields) {
+      const rawEnum = params?.[key];
+      if (rawEnum === undefined) {
+        values[key] = DEFAULT_AIRCRAFT_PARAMS[key];
+      } else if (typeof rawEnum === 'string' && VALID_ENUMS[key][rawEnum]) {
+        values[key] = rawEnum;
+      } else {
+        throw Error();
+      }
+    }
+    values.hasFlaps = params?.hasFlaps === undefined ? DEFAULT_AIRCRAFT_PARAMS.hasFlaps : Boolean(params.hasFlaps);
+    values.externalPodDrag = params?.externalPodDrag === undefined
+      ? DEFAULT_AIRCRAFT_PARAMS.externalPodDrag
+      : Boolean(params.externalPodDrag);
+    for (const [key, , min, max, scale = 1] of numericFields) {
+      const v = params?.[key] === undefined ? DEFAULT_AIRCRAFT_PARAMS[key] : params[key];
       if (!Number.isFinite(v) || v * scale < min || v * scale > max) throw Error();
       values[key] = v;
     }
+    values.propulsionMode = params?.propulsionMode === 'hardware' || params?.propulsionMode === 'manual'
+      ? params.propulsionMode
+      : DEFAULT_AIRCRAFT_PARAMS.propulsionMode;
+    values.aeroMode = params?.aeroMode === 'auto' || params?.aeroMode === 'manual'
+      ? params.aeroMode
+      : DEFAULT_AIRCRAFT_PARAMS.aeroMode;
     return { name, params: values };
   });
   if (!names.has(defaultName) || !names.has(data.selected)) throw Error();
   return { version: 1, selected: data.selected, profiles };
 }
+
 let library = { version: 1, selected: defaultName, profiles: [{ name: defaultName, params: factoryParams() }] };
 let newProfile = false;
 try {
   const raw = localStorage.getItem(storageKey);
   if (raw) library = readProfiles(JSON.parse(raw));
 } catch { show('profileNotice', 'Kayıt okunamadı. Fabrika değerleri yüklendi.'); }
+
 function persist(message) {
   try { localStorage.setItem(storageKey, JSON.stringify(library)); show('profileNotice', message); }
   catch { show('profileNotice', 'Profil bu oturumda etkin. Tarayıcı kaydına yazılamadı.'); }
 }
 function activeProfile() { return library.profiles.find(p => p.name === library.selected); }
-function apply(params) {
-  sim.setAircraftParams(params);
-  renderer?.setAircraftGeometry(sim.getAircraftParams());
+
+function syncMotorFaultOptions(motorCount) {
+  const sel = elements.simMotorFault;
+  if (!sel) return;
+  const prev = sel.value;
+  const opts = motorCount === 1
+    ? [['1,1', 'Motor Normal'], ['0,0', 'Motor Kesintisi (Dead-Stick)']]
+    : [
+        ['1,1', 'İki Motor Normal'],
+        ['0,1', 'Sol Motor Arızası'],
+        ['1,0', 'Sağ Motor Arızası'],
+        ['0,0', 'Çift Motor Kesintisi (Dead-Stick)'],
+      ];
+  sel.innerHTML = options(opts);
+  sel.value = opts.some(([v]) => v === prev) ? prev : opts[0][0];
 }
+
+function syncFlapUi(hasFlaps) {
+  elements.simFlapRow.hidden = !hasFlaps;
+  if (!hasFlaps) flapPos = 0;
+  show('simFlapStep', `Flap: %${Math.round(flapPos * 100)}`);
+}
+
+function renderDerivedSummary(p) {
+  const s = computeAirframeSummary(p);
+  const items = [
+    ...(s.payloadMassKg > 0
+      ? [['Toplam Kalkış Kütlesi', `${s.effectiveMassKg.toFixed(2)} kg (${Number(p.massKg).toFixed(2)} boş + ${s.payloadMassKg.toFixed(2)} yük)`]]
+      : []),
+    ['Statik İtki / Motor', `${s.staticThrustPerMotorN.toFixed(1)} N (${s.staticThrustPerMotorKgf.toFixed(2)} kgf)`],
+    ['Toplam Statik İtki', `${s.totalStaticThrustN.toFixed(1)} N (${s.motorCount} motor) · T/W ${s.thrustToWeight.toFixed(2)}`],
+    ['Tam Gaz Devir & Uç Hızı', `${s.staticRpm} dev/dk · Mach ${s.tipMach.toFixed(2)}`],
+    ['Tam Gaz Akım & Güç', `${s.staticCurrentA.toFixed(1)} A · ${Math.round(s.staticPowerW)} W (${s.staticPackVoltageV.toFixed(1)} V)`],
+    ['Tahmini Uçuş & Menzil', `${s.estFlightTimeMin.toFixed(1)} dk (${s.cruiseCurrentA.toFixed(1)} A) · ${s.estRangeKm.toFixed(1)} km`],
+    ['Saha Yoğunluğu (ISA)', `ρ ${s.rho.toFixed(3)} kg/m³ · Y.İrtifa ${Math.round(s.densityAltitudeM)} m`],
+    ['Geometri & Kanat Yükü', `AR ${s.aspectRatio.toFixed(2)} · MAC ${s.meanChordM.toFixed(3)} m · ${s.wingLoadingKgM2.toFixed(1)} kg/m²`],
+    ['Aerodinamik Polar', `CL0 ${Number(p.cl0).toFixed(2)} · CLα ${Number(p.clAlpha).toFixed(2)} · CD0 ${Number(p.cd0).toFixed(4)} · e ${Number(p.oswaldE).toFixed(2)}`],
+    ['Stall Hızları (1g / 55°)', `${s.stallSpeed1gMs.toFixed(1)} m/s (${(s.stallSpeed1gMs * 3.6).toFixed(0)} km/sa) / ${(s.stallSpeed55BankMs * 3.6).toFixed(0)} km/sa`],
+    ...(p.hasFlaps ? [['Flap Açık Stall Hızı', `${s.stallSpeedFlapMs.toFixed(1)} m/s (${(s.stallSpeedFlapMs * 3.6).toFixed(0)} km/sa)`]] : []),
+    ['En İyi L/D & Süzülüş', `L/D ${s.maxLiftToDrag.toFixed(1)} @ ${(s.bestGlideSpeedMs * 3.6).toFixed(0)} km/sa · Önerilen ${(s.optCruiseSpeedMs * 3.6).toFixed(0)} km/sa`],
+    ['Düz Uçuş Maks. & Hatve Hızı', `${s.maxLevelSpeedMs > 0 ? (s.maxLevelSpeedMs * 3.6).toFixed(0) + ' km/sa' : 'Yetersiz'} · Hatve ${(s.propPitchSpeedMs * 3.6).toFixed(0)} km/sa`],
+    ['Statik Marj (CG)', `%${s.staticMarginPct.toFixed(1)}`],
+    ['Tırmanma & Kalkış Koşusu', `+${s.maxClimbRateMs.toFixed(1)} m/s · ${p.gearType === 'belly_handlaunch' ? 'El Fırlatma' : Math.round(s.takeoffDistanceM) + ' m pist'}`],
+  ];
+  elements.simDerivedSummary.innerHTML = items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
+  if (s.warnings.length) {
+    elements.simDerivedWarnings.innerHTML = s.warnings.map(w => `<div class="sim-warn-item">⚠ ${w}</div>`).join('');
+  } else {
+    elements.simDerivedWarnings.innerHTML = '';
+  }
+}
+
+function writeFormInputs(p) {
+  for (const [key] of enumFields) elements['sim-' + key].value = p[key];
+  elements['sim-hasFlaps'].checked = Boolean(p.hasFlaps);
+  elements['sim-externalPodDrag'].checked = Boolean(p.externalPodDrag);
+  for (const [key, , , , scale = 1] of numericFields) {
+    elements['sim-' + key].value = +(Number(p[key]) * scale).toFixed(6);
+  }
+  const isVTail = p.tailType === 'v_tail' || p.tailType === 'inverted_v_tail';
+  for (const k of ['vTailDihedralDeg', 'vTailElevatorMix', 'vTailRudderMix']) {
+    elements['sim-' + k].disabled = !isVTail;
+  }
+}
+
+function apply(params) {
+  const applied = sim.setAircraftParams(params);
+  renderer?.setAircraftGeometry(applied);
+  syncMotorFaultOptions(applied.motorCount);
+  syncFlapUi(applied.hasFlaps);
+  renderDerivedSummary(applied);
+  return applied;
+}
+
 function compare(params) {
   const body = elements.simComparison;
   body.replaceChildren();
@@ -232,10 +457,11 @@ function compare(params) {
       if (belowStall) cell.textContent = 'Düz seyir mümkün değil';
       else if (key === 'minTurnRadiusM' && metrics.maxSustainedTurnRateDegS === 0) cell.textContent = 'Sürekli dönüş mümkün değil';
       else if (key === 'maxLevelSpeedMs' && metrics[key] === 0) cell.textContent = 'Düz uçuş mümkün değil';
-      else cell.textContent = (metrics[key] * scale).toFixed(2);
+      else cell.textContent = (Number(metrics[key]) * scale).toFixed(2);
     }
   }
 }
+
 function loadProfile() {
   newProfile = false;
   elements.nameLabel.hidden = true;
@@ -243,14 +469,22 @@ function loadProfile() {
   elements.simProfile.value = library.selected;
   elements.simDelete.disabled = library.selected === defaultName;
   const p = activeProfile().params;
-  for (const [key,,,,scale=1] of fields) elements['sim-'+key].value = +(p[key] * scale).toFixed(6);
-  apply(p);
-  compare(p);
+  const applied = apply(p);
+  writeFormInputs(applied);
+  compare(applied);
 }
+
 function formParams() {
-  const p = {};
-  for (const [key,label,min,max,scale=1] of fields) {
-    const input = elements['sim-'+key];
+  const base = activeProfile()?.params || factoryParams();
+  const p = {
+    propulsionMode: base.propulsionMode || 'manual',
+    aeroMode: base.aeroMode || 'manual',
+  };
+  for (const [key] of enumFields) p[key] = elements['sim-' + key].value;
+  p.hasFlaps = elements['sim-hasFlaps'].checked;
+  p.externalPodDrag = elements['sim-externalPodDrag'].checked;
+  for (const [key, label, min, max, scale = 1] of numericFields) {
+    const input = elements['sim-' + key];
     input.setAttribute('aria-invalid', String(!input.validity.valid));
     if (!input.validity.valid) {
       show('profileNotice', label + ' için ' + min + ' ile ' + max + ' arasında bir değer girin. Son geçerli profil etkin.');
@@ -260,14 +494,86 @@ function formParams() {
   }
   return p;
 }
-for (const [key] of fields) elements['sim-'+key].oninput = () => {
+
+function handleFieldChange(changedKey) {
   const params = formParams();
-  if (params) {
-    apply(params);
-    compare(params);
-    show('profileNotice', 'Uçuşa uygulandı · ' + params.maxThrustPerMotorN + ' N/motor. Kalıcı kayıt için Kaydet’i seçin.');
+  if (!params) return;
+
+  if (hwPropKeys.has(changedKey) || changedKey === 'motorLayout') {
+    params.propulsionMode = 'hardware';
+    if (changedKey === 'motorLayout') params.aeroMode = 'auto';
+  } else if (enumFields.some(([k]) => k === changedKey) || geomAeroKeys.has(changedKey) || changedKey === 'cgOffsetMacPct') {
+    params.aeroMode = 'auto';
+  } else if (manualPropKeys.has(changedKey)) {
+    params.propulsionMode = 'manual';
+  } else if (manualAeroKeys.has(changedKey)) {
+    params.aeroMode = 'manual';
   }
+
+  const applied = apply(params);
+  if (!newProfile && activeProfile()) {
+    activeProfile().params = {
+      ...params,
+      ...Object.fromEntries([
+        ...enumFields.map(([k]) => [k, applied[k]]),
+        ['hasFlaps', applied.hasFlaps],
+        ['externalPodDrag', applied.externalPodDrag],
+        ...numericFields.map(([k]) => [k, applied[k]]),
+      ]),
+      propulsionMode: applied.propulsionMode,
+      aeroMode: applied.aeroMode,
+    };
+  }
+  // Keep manual override display synced without overwriting the active input mid-typing
+  if (changedKey !== 'maxThrustPerMotorN' && changedKey !== 'propMaxRpm') {
+    elements['sim-maxThrustPerMotorN'].value = +Number(applied.maxThrustPerMotorN).toFixed(2);
+    elements['sim-propMaxRpm'].value = Math.round(applied.propMaxRpm);
+    elements['sim-cruiseSpeedMs'].value = +Number(applied.cruiseSpeedMs).toFixed(2);
+  }
+  if (!manualAeroKeys.has(changedKey)) {
+    for (const [k] of manualOverrideFields) {
+      if (manualAeroKeys.has(k)) elements['sim-' + k].value = +Number(applied[k]).toFixed(4);
+    }
+  }
+  const isVTail = applied.tailType === 'v_tail' || applied.tailType === 'inverted_v_tail';
+  for (const k of ['vTailDihedralDeg', 'vTailElevatorMix', 'vTailRudderMix']) {
+    elements['sim-' + k].disabled = !isVTail;
+  }
+
+  compare(applied);
+  if (changedKey === 'maxThrustPerMotorN') {
+    show('profileNotice', 'Uçuşa uygulandı · ' + applied.maxThrustPerMotorN + ' N/motor. Kalıcı kayıt için Kaydet’i seçin.');
+  } else if (applied.propulsionMode === 'hardware') {
+    show('profileNotice', `Hesaplandı ve uygulandı · ${applied.maxThrustPerMotorN.toFixed(1)} N/motor (${applied.propMaxRpm} dev/dk). Kalıcı kayıt için Kaydet’i seçin.`);
+  } else {
+    show('profileNotice', `Gövde / aerodinamik uçuşa uygulandı · Statik Marj %${applied.staticMarginPct.toFixed(1)}. Kalıcı kayıt için Kaydet’i seçin.`);
+  }
+}
+
+for (const [key] of enumFields) elements['sim-' + key].onchange = () => handleFieldChange(key);
+elements['sim-hasFlaps'].onchange = () => handleFieldChange('hasFlaps');
+elements['sim-externalPodDrag'].onchange = () => handleFieldChange('externalPodDrag');
+for (const [key] of numericFields) elements['sim-' + key].oninput = () => handleFieldChange(key);
+
+elements.simApplyTemplate.onclick = () => {
+  const tpl = AIRFRAME_TEMPLATES[elements.simTemplate.value];
+  if (!tpl) return;
+  const next = {
+    ...factoryParams(),
+    ...tpl.params,
+    propulsionMode: 'hardware',
+    aeroMode: 'auto',
+  };
+  const applied = apply(next);
+  const stored = { ...applied };
+  writeFormInputs(applied);
+  if (!newProfile && activeProfile()) {
+    activeProfile().params = stored;
+  }
+  compare(applied);
+  show('profileNotice', `${tpl.label} donanım parametreleri hesaplandı ve uygulandı (${applied.maxThrustPerMotorN.toFixed(1)} N/motor).`);
 };
+
 elements.simProfile.onchange = () => { library.selected = elements.simProfile.value; loadProfile(); persist('Profil yüklendi.'); };
 elements.simNew.onclick = () => {
   newProfile = true;
@@ -281,12 +587,21 @@ elements.simNew.onclick = () => {
 elements.simSave.onclick = () => {
   const params = formParams();
   if (!params) return;
+  const applied = sim.setAircraftParams(params);
+  const fullSaved = {
+    ...params,
+    ...Object.fromEntries(numericFields.map(([k]) => [k, applied[k]])),
+    propulsionMode: applied.propulsionMode,
+    aeroMode: applied.aeroMode,
+  };
   if (newProfile) {
     const name = elements.simProfileName.value.trim();
     if (!name || library.profiles.some(p => p.name === name)) { show('profileNotice', 'Benzersiz bir profil adı girin.'); return; }
-    library.profiles.push({name, params});
+    library.profiles.push({ name, params: fullSaved });
     library.selected = name;
-  } else activeProfile().params = params;
+  } else {
+    activeProfile().params = fullSaved;
+  }
   loadProfile();
   persist('Profil kaydedildi.');
 };
@@ -302,7 +617,7 @@ elements.simFactory.onclick = () => {
   loadProfile(); persist('Fabrika değerleri yüklendi.');
 };
 elements.simExport.onclick = () => {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(library,null,2)], {type:'application/json'}));
+  const url = URL.createObjectURL(new Blob([JSON.stringify(library, null, 2)], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url; link.download = 'supernova-profiller.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -328,14 +643,32 @@ function setCamera(mode) {
   for (const b of root.querySelectorAll('[data-camera]')) b.setAttribute('aria-pressed', String(b.dataset.camera === mode));
 }
 for (const b of root.querySelectorAll('[data-camera]')) b.onclick = () => setCamera(b.dataset.camera);
+function stepFlap(dir) {
+  if (!sim.getAircraftParams().hasFlaps) return;
+  const levels = [0, 0.5, 1.0];
+  const curIdx = levels.reduce((best, v, idx) => Math.abs(v - flapPos) < Math.abs(levels[best] - flapPos) ? idx : best, 0);
+  const nextIdx = Math.max(0, Math.min(2, curIdx + dir));
+  flapPos = levels[nextIdx];
+  show('simFlapStep', `Flap: %${Math.round(flapPos * 100)}`);
+}
+elements.simFlapStep.onclick = () => {
+  if (flapPos >= 0.99) flapPos = 0;
+  else if (flapPos >= 0.49) flapPos = 1.0;
+  else flapPos = 0.5;
+  show('simFlapStep', `Flap: %${Math.round(flapPos * 100)}`);
+};
+
 function clearVirtual() {
   held.clear();
   gamepad.reset();
   armed = false;
-  for (const k of ['Gaz','Roll','Pitch','Yaw']) elements['sim'+k].value = 0;
+  flapPos = 0;
+  for (const k of ['Gaz', 'Roll', 'Pitch', 'Yaw']) elements['sim' + k].value = 0;
+  syncFlapUi(sim.getAircraftParams().hasFlaps);
 }
 function resetFlight() {
   audio.reset();
+  syncMotorFaultOptions(sim.getAircraftParams().motorCount);
   elements.simMotorFault.value = '1,1';
   const spec = SCENARIOS.find(s => s.id === elements.simLesson.value);
   clearVirtual();
@@ -371,9 +704,9 @@ function configureSource() {
   elements.simVirtual.disabled = source === 'rc';
   elements.simArm.disabled = !virtual();
   elements.simPadHelp.hidden = source !== 'gamepad';
-  for (const key of ['Gaz', 'Roll', 'Pitch', 'Yaw']) elements['sim'+key].disabled = !virtual();
-  sim.setInput({armedSwitch:false, throttle:0, failsafe:false, lostComms:false});
-  sim.step(1/240);
+  for (const key of ['Gaz', 'Roll', 'Pitch', 'Yaw']) elements['sim' + key].disabled = !virtual();
+  sim.setInput({ armedSwitch: false, throttle: 0, failsafe: false, lostComms: false });
+  sim.step(1 / 240);
   lastDisplay = -Infinity;
 }
 elements.simSource.onchange = () => {
@@ -381,7 +714,7 @@ elements.simSource.onchange = () => {
   configureSource();
 };
 configureSource();
-function windChanged() { sim.setWind({preset:elements.simWind.value, gustEnabled:elements.simGust.checked}); }
+function windChanged() { sim.setWind({ preset: elements.simWind.value, gustEnabled: elements.simGust.checked }); }
 elements.simWind.onchange = windChanged;
 elements.simGust.onchange = windChanged;
 const stage = root.querySelector('.sim-stage');
@@ -389,7 +722,7 @@ root.addEventListener('pointerdown', e => {
   if (!e.target.closest('#simSound') && active && !userMuted && !audio.enabled) enableSound();
 });
 for (const control of [elements.simLesson, elements.simStart, elements.simSource, elements.simMode, elements.simWind, elements.simMotorFault]) {
-  control.addEventListener('change', () => stage.focus({preventScroll:true}));
+  control.addEventListener('change', () => stage.focus({ preventScroll: true }));
 }
 function isFlightKey(code) {
   const kb = simControls.keyboard;
@@ -406,6 +739,8 @@ window.addEventListener('keydown', e => {
   const camMap = { [kb.camLos]: 'los', [kb.camChase]: 'chase', [kb.camFpv]: 'fpv' };
   const mode = camMap[e.code];
   if (mode) { e.preventDefault(); setCamera(mode); }
+  else if (virtual() && e.code === kb.flapUp && !e.repeat) { e.preventDefault(); stepFlap(1); }
+  else if (virtual() && e.code === kb.flapDown && !e.repeat) { e.preventDefault(); stepFlap(-1); }
   else if (virtual() && e.code === kb.armToggle && !e.repeat) {
     e.preventDefault();
     armed = !armed;
@@ -425,7 +760,7 @@ window.addEventListener('blur', () => held.clear());
 function rcReady() {
   return packet?.connected && packet.has_rc && performance.now() - lastPacketAt < 750 &&
     Number.isFinite(packet.seq) && Array.isArray(packet.ch) &&
-    packet.ch.length >= 8 && packet.ch.slice(0,8).every(Number.isFinite);
+    packet.ch.length >= 8 && packet.ch.slice(0, 8).every(Number.isFinite);
 }
 function readInput(dt) {
   const pitchInverted = elements.simInvert.checked;
@@ -445,10 +780,10 @@ function readInput(dt) {
       resetFlight();
     }
     armed = input.armedSwitch;
-    return {...input, modePos: +elements.simMode.value, pitchInverted, motorFactors};
+    return { ...input, flapPos, modePos: +elements.simMode.value, pitchInverted, motorFactors };
   }
   if (elements.simSource.value === 'rc') {
-    const valid = rcReady(), ch = valid ? packet.ch : [0,0,-1024,0,0,0,-1024,0];
+    const valid = rcReady(), ch = valid ? packet.ch : [0, 0, -1024, 0, 0, 0, -1024, 0];
     const mapped = mapRcChannelsForSim(ch, simControls.rc);
     return {
       roll: limit(mapped.roll),
@@ -473,6 +808,7 @@ function readInput(dt) {
     yaw: limit(+elements.simYaw.value / 100 + axis([kb.yawLeft], [kb.yawRight]) * kb.rateScale),
     throttle: +elements.simGaz.value / 100,
     brake: Number(held.has(kb.brake)),
+    flapPos,
     modePos: +elements.simMode.value,
     armedSwitch: armed,
     pitchInverted,
@@ -484,7 +820,7 @@ function readInput(dt) {
 function drawFlightMetrics(s) {
   show('speed', s.velocity.airspeedMs.toFixed(1));
   show('simSpeedKmh', s.velocity.airspeedKmh.toFixed(1));
-  for (const [id,,,read] of gauges) show(id, read(s).toFixed(1));
+  for (const [id, , , read] of gauges) show(id, read(s).toFixed(1));
   for (const [key] of energy) {
     const value = s.performance[key];
     const straight = key === 'turnRadiusM' && s.velocity.groundspeedMs > 0.05;
@@ -493,11 +829,12 @@ function drawFlightMetrics(s) {
 }
 function drawReadouts(s, input) {
   drawFlightMetrics(s);
-  show('simCoach', lesson.coach);
+  const deepWarn = (s.aero?.deepStallFactor ?? 0) > 0.35 && !s.status.onGround;
+  show('simCoach', deepWarn ? 'DERİN STALL (T-KUYRUK) — BURNU İNDİR + GAZ VER! ' + lesson.coach : lesson.coach);
   show('simResult', lesson.summary || 'Puan ' + lesson.score + ' / 100');
   show('simFc', 'Simülatör · ' + s.fc.stateName + ' · ' + (s.status.crashed ? 'Kırım' : s.status.onGround ? 'Yerde' : 'Havada'));
   show('simArm', armed ? 'DISARM' : 'ARM');
-  const axes = [input.roll, input.pitch * (input.pitchInverted ? -1 : 1), input.yaw, input.throttle].map(x => Math.round(x*100));
+  const axes = [input.roll, input.pitch * (input.pitchInverted ? -1 : 1), input.yaw, input.throttle].map(x => Math.round(x * 100));
   show('simCommands', 'Roll ' + axes[0] + '% · Pitch ' + axes[1] + '% · Yaw ' + axes[2] + '% · Gaz ' + axes[3] + '%');
   const rc = elements.simSource.value === 'rc';
   let link = virtual() ? 'Sanal kumanda' : rc ? 'COM7 · Kumanda Yok' : (input.name || 'Gamepad bekleniyor');
@@ -508,47 +845,46 @@ function drawReadouts(s, input) {
   controlsUi.updateLiveMeters(elements.simSource.value === 'gamepad' ? gamepad.lastRaw : null, rcReady() ? packet.ch : null);
 }
 function tick(now) {
-  const dt = previousTime === null ? 0 : Math.min(0.1,(now-previousTime)/1000);
+  const dt = previousTime === null ? 0 : Math.min(0.1, (now - previousTime) / 1000);
   previousTime = now;
   const input = readInput(dt);
   sim.setInput(input);
   let s = sim.getState();
   const count = Math.ceil(dt * 60);
-  for (let i=0;i<count;i++) {
-    sim.step(dt/count);
+  for (let i = 0; i < count; i++) {
+    sim.step(dt / count);
     s = sim.getState();
-    lesson.step(s,dt/count);
+    lesson.step(s, dt / count);
   }
   renderer.setScenarioObjects(lesson.objects());
-  renderer.render(s,dt,{scenarioId:lesson.lesson.id, showStallOverlay:true});
+  renderer.render(s, dt, { scenarioId: lesson.lesson.id, showStallOverlay: true });
   audio.update(s);
-  if (now-lastDisplay >= 80) { drawReadouts(s,input); lastDisplay=now; }
-  frame=requestAnimationFrame(tick);
+  if (now - lastDisplay >= 80) { drawReadouts(s, input); lastDisplay = now; }
+  frame = requestAnimationFrame(tick);
 }
 function syncLoop() {
   audio.setActive(active && !document.hidden).catch(() => {});
   cancelAnimationFrame(frame);
-  previousTime=null; held.clear();
+  previousTime = null; held.clear();
   if (!active || document.hidden) { gamepad.reset(); return; }
   if (!renderer) {
-    renderer=new VTailRenderer(elements.simGlCanvas,elements.simHudCanvas);
+    renderer = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas);
     show('simGpu', renderer.glAvailable ? renderer.gpuName : 'WebGL2 kullanılamıyor');
     renderer.setAircraftGeometry(sim.getAircraftParams());
     renderer.setCameraMode(camera);
   }
   renderer.resize();
-  frame=requestAnimationFrame(tick);
+  frame = requestAnimationFrame(tick);
 }
 new ResizeObserver(() => { if (active) renderer?.resize(); }).observe(stage);
-document.addEventListener('visibilitychange',syncLoop);
+document.addEventListener('visibilitychange', syncLoop);
 resetFlight();
 window.__supernovaSim = {
   onTelemetry(d) {
-    // Polling /data can succeed while the serial reader repeats its last sample.
     if (d?.connected && (!packet?.connected || d.seq !== packet.seq)) lastPacketAt = performance.now();
     packet = d && typeof d === 'object' ? d : null;
   },
-  onTabActive(value) { active=!!value; syncLoop(); },
+  onTabActive(value) { active = !!value; syncLoop(); },
 };
 window.__supernovaSim.onTabActive(!root.classList.contains('hidden'));
 if (location.hash === '#sim') document.querySelector('button[data-tab="sim"]')?.click();

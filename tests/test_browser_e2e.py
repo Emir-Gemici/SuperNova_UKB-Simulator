@@ -693,6 +693,9 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertTrue(self.sim.click_sim_button("Yeni Profil Ekle"))
         self.page.locator("#simProfileName").fill("Eğitim 7 kg")
         self.page.locator("#sim-massKg").fill("7")
+        manual_box = self.page.locator("#simManualOverride")
+        if manual_box.count() and not manual_box.evaluate("el => el.open"):
+            manual_box.locator("summary").click()
         thrust = self.page.locator("#sim-maxThrustPerMotorN")
         thrust.fill("290")
         self.sim.wait_readout("#profileNotice", "290 N/motor")

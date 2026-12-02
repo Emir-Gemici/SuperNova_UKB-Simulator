@@ -50,6 +50,8 @@ export const DEFAULT_SIM_CONTROLS = Object.freeze({
     camLos: 'Digit1',
     camChase: 'Digit2',
     camFpv: 'Digit3',
+    flapUp: 'KeyF',
+    flapDown: 'KeyG',
     rateScale: 0.5,
     throttleRatePctS: 90,
   }),
@@ -131,7 +133,7 @@ export function normalizeSimControls(raw) {
   for (const key of [
     'rollLeft', 'rollRight', 'pitchUp', 'pitchUpAlt', 'pitchDown', 'pitchDownAlt',
     'yawLeft', 'yawRight', 'throttleUp', 'throttleUpAlt', 'throttleDown', 'throttleDownAlt',
-    'brake', 'armToggle', 'resetFlight', 'camLos', 'camChase', 'camFpv',
+    'brake', 'armToggle', 'resetFlight', 'camLos', 'camChase', 'camFpv', 'flapUp', 'flapDown',
   ]) {
     def.keyboard[key] = validCode(kbSrc[key], def.keyboard[key]);
   }

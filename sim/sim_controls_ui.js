@@ -26,6 +26,8 @@ const KB_FIELDS = [
   ['camLos', 'Kamera 1 (LOS)'],
   ['camChase', 'Kamera 2 (Takip)'],
   ['camFpv', 'Kamera 3 (Kokpit)'],
+  ['flapUp', 'Flap Aç (+Kademe)'],
+  ['flapDown', 'Flap Kapa (-Kademe)'],
 ];
 
 const RC_CHANNEL_OPTS = Array.from({ length: 8 }, (_, i) => `<option value="${i}">Kanal ${i + 1} (CH${i + 1})</option>`).join('');

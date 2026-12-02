@@ -1,0 +1,883 @@
+/**
+ * First-Principles Airframe Aerodynamics, ISA Atmosphere & Brushless Motor-Prop-Battery Solver
+ * Pure ES Module — zero DOM / browser global dependencies.
+ */
+
+const DEG2RAD = Math.PI / 180;
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export const AIRFOIL_LIBRARY = Object.freeze({
+  naca_2412: Object.freeze({
+    id: 'naca_2412',
+    label: 'NACA 2412 (Yarı-Kamburlu · Varsayılan)',
+    cl0: 0.22,
+    clMax: 1.28,
+    stallAlphaDeg: 15.0,
+    cd0Wing: 0.011,
+  }),
+  clark_y: Object.freeze({
+    id: 'clark_y',
+    label: 'Clark Y (Eğitim / Yüksek Kaldırma)',
+    cl0: 0.28,
+    clMax: 1.38,
+    stallAlphaDeg: 15.0,
+    cd0Wing: 0.012,
+  }),
+  naca_4415: Object.freeze({
+    id: 'naca_4415',
+    label: 'NACA 4415 (Yüksek Yük / Teknofest)',
+    cl0: 0.42,
+    clMax: 1.55,
+    stallAlphaDeg: 16.0,
+    cd0Wing: 0.013,
+  }),
+  naca_0012: Object.freeze({
+    id: 'naca_0012',
+    label: 'NACA 0012 (Simetrik · Akrobasi)',
+    cl0: 0.0,
+    clMax: 1.15,
+    stallAlphaDeg: 13.5,
+    cd0Wing: 0.010,
+  }),
+  mh_45: Object.freeze({
+    id: 'mh_45',
+    label: 'MH 45 (Uçan Kanat / S-Refleks)',
+    cl0: 0.14,
+    clMax: 1.12,
+    stallAlphaDeg: 13.0,
+    cd0Wing: 0.0085,
+  }),
+  custom: Object.freeze({
+    id: 'custom',
+    label: 'Özel Profil (Elle Katsayı)',
+    cl0: 0.22,
+    clMax: 1.28,
+    stallAlphaDeg: 15.0,
+    cd0Wing: 0.011,
+  }),
+});
+
+export const TAIL_TYPES = Object.freeze({
+  v_tail: Object.freeze({
+    id: 'v_tail',
+    label: 'V-Kuyruk (Taileron Miks)',
+    cd0Tail: 0.005,
+    baseStaticMargin: 0.14,
+    firmwareModelType: 'PLANE_FULL_HOUSE_V_TAIL',
+    endPlateFactor: 1.0,
+    cmqFactor: 1.0,
+    tailArmScale: 1.0,
+  }),
+  t_tail: Object.freeze({
+    id: 't_tail',
+    label: 'T-Kuyruk (Yüksek Yatay + Deep Stall)',
+    cd0Tail: 0.0055,
+    baseStaticMargin: 0.15,
+    firmwareModelType: 'PLANE_FULL_HOUSE',
+    endPlateFactor: 1.18,
+    cmqFactor: 1.05,
+    tailArmScale: 1.02,
+  }),
+  conventional: Object.freeze({
+    id: 'conventional',
+    label: 'Konvansiyonel (+) Kuyruk',
+    cd0Tail: 0.0052,
+    baseStaticMargin: 0.15,
+    firmwareModelType: 'PLANE_FULL_HOUSE',
+    endPlateFactor: 1.0,
+    cmqFactor: 1.0,
+    tailArmScale: 1.0,
+  }),
+  cruciform: Object.freeze({
+    id: 'cruciform',
+    label: 'Haç Kuyruk (Cruciform)',
+    cd0Tail: 0.0054,
+    baseStaticMargin: 0.145,
+    firmwareModelType: 'PLANE_FULL_HOUSE',
+    endPlateFactor: 1.08,
+    cmqFactor: 1.02,
+    tailArmScale: 1.0,
+  }),
+  twin_boom: Object.freeze({
+    id: 'twin_boom',
+    label: 'Çift Bomlu H-Kuyruk (İtici İHA)',
+    cd0Tail: 0.0072,
+    baseStaticMargin: 0.16,
+    firmwareModelType: 'PLANE_FULL_HOUSE',
+    endPlateFactor: 1.28,
+    cmqFactor: 1.12,
+    tailArmScale: 1.08,
+  }),
+  flying_wing: Object.freeze({
+    id: 'flying_wing',
+    label: 'Uçan Kanat / Delta (Elevon)',
+    cd0Tail: 0.0018,
+    baseStaticMargin: 0.08,
+    firmwareModelType: 'PLANE_FLYING_WING',
+    endPlateFactor: 0.65,
+    cmqFactor: 0.42,
+    tailArmScale: 0.45,
+  }),
+  inverted_v_tail: Object.freeze({
+    id: 'inverted_v_tail',
+    label: 'Ters V-Kuyruk (TB2 / Çift Bom)',
+    cd0Tail: 0.0065,
+    baseStaticMargin: 0.15,
+    firmwareModelType: 'PLANE_FULL_HOUSE_V_TAIL',
+    endPlateFactor: 1.08,
+    cmqFactor: 1.05,
+    tailArmScale: 1.05,
+  }),
+});
+
+export const WING_PLANFORMS = Object.freeze({
+  tapered: Object.freeze({
+    id: 'tapered',
+    label: 'Trapez / Daralan Kanat (Varsayılan)',
+    oswaldScale: 1.0,
+    stallAlphaBonusDeg: 0,
+    ixxScale: 1.0,
+    chordWeights: Object.freeze([0.82, 0.94, 1.04, 1.10, 1.10, 1.10, 1.10, 1.04, 0.94, 0.82]),
+  }),
+  rectangular: Object.freeze({
+    id: 'rectangular',
+    label: 'Dikdörtgen / Eğitim Kanadı',
+    oswaldScale: 0.96,
+    stallAlphaBonusDeg: 0.5,
+    ixxScale: 1.08,
+    chordWeights: Object.freeze([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+  }),
+  elliptical: Object.freeze({
+    id: 'elliptical',
+    label: 'Eliptik / Yüksek Verimli Kompozit',
+    oswaldScale: 1.08,
+    stallAlphaBonusDeg: -0.5,
+    ixxScale: 0.94,
+    chordWeights: Object.freeze([0.46, 0.75, 0.96, 1.13, 1.24, 1.24, 1.13, 0.96, 0.75, 0.46]),
+  }),
+  delta: Object.freeze({
+    id: 'delta',
+    label: 'Delta / Yüksek Ok Açılı Kanat',
+    oswaldScale: 0.88,
+    stallAlphaBonusDeg: 4.5,
+    ixxScale: 0.86,
+    chordWeights: Object.freeze([0.36, 0.58, 0.84, 1.12, 1.40, 1.40, 1.12, 0.84, 0.58, 0.36]),
+  }),
+});
+
+export const WINGTIP_TYPES = Object.freeze({
+  standard: Object.freeze({ id: 'standard', label: 'Standart Düz Kanat Ucu', arBonus: 0, cd0Tip: 0, clBetaBonus: 0, cnBetaBonus: 0 }),
+  winglet: Object.freeze({ id: 'winglet', label: 'Yukarı Kıvrık Winglet', arBonus: 0.08, cd0Tip: 0.0008, clBetaBonus: -0.012, cnBetaBonus: 0.006 }),
+  hoerner: Object.freeze({ id: 'hoerner', label: 'Hoerner Aerodinamik Uç', arBonus: 0.04, cd0Tip: 0.0002, clBetaBonus: -0.004, cnBetaBonus: 0.002 }),
+  endplate: Object.freeze({ id: 'endplate', label: 'Uç Plakası (Endplate)', arBonus: 0.10, cd0Tip: 0.0014, clBetaBonus: -0.010, cnBetaBonus: 0.014 }),
+});
+
+export const FUSELAGE_TYPES = Object.freeze({
+  streamlined: Object.freeze({ id: 'streamlined', label: 'Aerodinamik Kompozit Gövde', cd0Fuse: 0.004, sideForceScale: 1.0, inertiaScale: 1.0 }),
+  boxy_trainer: Object.freeze({ id: 'boxy_trainer', label: 'Kutu / Köpük / Görev Yükü Gövdesi', cd0Fuse: 0.0095, sideForceScale: 1.35, inertiaScale: 1.08 }),
+  pod_boom: Object.freeze({ id: 'pod_boom', label: 'İnce Pod + Karbon Bom', cd0Fuse: 0.0025, sideForceScale: 0.72, inertiaScale: 0.88 }),
+  blended_body: Object.freeze({ id: 'blended_body', label: 'Gövde-Kanat Bütünleşik (BWB)', cd0Fuse: 0.0015, sideForceScale: 0.60, inertiaScale: 0.90 }),
+});
+
+export const SURFACE_FINISHES = Object.freeze({
+  monokote_film: Object.freeze({ id: 'monokote_film', label: 'Kaplama Filmi / Standart', frictionScale: 1.00 }),
+  composite_smooth: Object.freeze({ id: 'composite_smooth', label: 'Pürüzsüz Karbon / Fiberglas Kalıp', frictionScale: 0.90 }),
+  epo_foam: Object.freeze({ id: 'epo_foam', label: 'EPO / EPP Köpük Gövde', frictionScale: 1.18 }),
+});
+
+export const MOTOR_LAYOUTS = Object.freeze({
+  twin_wing: Object.freeze({
+    id: 'twin_wing',
+    label: 'Çift Motor · Kanat Üstü (Ters Dönen)',
+    motorCount: 2,
+    pos: 'wing_tractor',
+    cd0Nacelle: 0.004,
+  }),
+  single_tractor: Object.freeze({
+    id: 'single_tractor',
+    label: 'Tek Motor · Burun Çekici (Tractor)',
+    motorCount: 1,
+    pos: 'nose_tractor',
+    cd0Nacelle: 0.001,
+  }),
+  single_pusher: Object.freeze({
+    id: 'single_pusher',
+    label: 'Tek Motor · Arka İtici (Pusher)',
+    motorCount: 1,
+    pos: 'aft_pusher',
+    cd0Nacelle: 0.0015,
+  }),
+  twin_pusher: Object.freeze({
+    id: 'twin_pusher',
+    label: 'Çift Motor · Arka İtici (Ters Dönen)',
+    motorCount: 2,
+    pos: 'wing_pusher',
+    cd0Nacelle: 0.0035,
+  }),
+});
+
+export const WING_MOUNTS = Object.freeze({
+  high: Object.freeze({ id: 'high', label: 'Üstten Kanat (High-Wing)', clBetaBonus: -0.025, verticalOffsetM: 0.055 }),
+  mid: Object.freeze({ id: 'mid', label: 'Orta Kanat (Mid-Wing)', clBetaBonus: 0.0, verticalOffsetM: 0.020 }),
+  low: Object.freeze({ id: 'low', label: 'Alttan Kanat (Low-Wing)', clBetaBonus: 0.020, verticalOffsetM: -0.025 }),
+});
+
+export const GEAR_TYPES = Object.freeze({
+  tricycle: Object.freeze({ id: 'tricycle', label: 'Burun Tekerlekli (Tricycle)', cd0Gear: 0.008, gearHeightM: 0.18 }),
+  taildragger: Object.freeze({ id: 'taildragger', label: 'Kuyruk Tekerlekli (Taildragger)', cd0Gear: 0.007, gearHeightM: 0.19 }),
+  belly_handlaunch: Object.freeze({ id: 'belly_handlaunch', label: 'İniş Takımsız · Gövde / El Fırlatma', cd0Gear: 0.0, gearHeightM: 0.08 }),
+});
+
+export const AIRFRAME_TEMPLATES = Object.freeze({
+  supernova_vtail: Object.freeze({
+    id: 'supernova_vtail',
+    label: 'SuperNova Çift Motor V-Tail (6 kg · Varsayılan)',
+    params: Object.freeze({
+      massKg: 6.0,
+      wingspanM: 1.4,
+      wingAreaM2: 0.35,
+      tailType: 'v_tail',
+      motorLayout: 'twin_wing',
+      wingMount: 'mid',
+      airfoilType: 'naca_2412',
+      gearType: 'tricycle',
+      wingDihedralDeg: 0,
+      wingSweepDeg: 0,
+      hasFlaps: false,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 6,
+      batteryCapacityMah: 6000,
+      motorKv: 525,
+      motorRmOhm: 0.050,
+      escMaxCurrentA: 80,
+      propDiameterIn: 11,
+      propPitchInHw: 9,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+  teknofest_twin_boom: Object.freeze({
+    id: 'teknofest_twin_boom',
+    label: 'Teknofest Çift Bomlu İtici İHA (4.2 kg)',
+    params: Object.freeze({
+      massKg: 4.2,
+      wingspanM: 1.8,
+      wingAreaM2: 0.42,
+      tailType: 'twin_boom',
+      motorLayout: 'single_pusher',
+      wingMount: 'high',
+      airfoilType: 'clark_y',
+      gearType: 'tricycle',
+      wingDihedralDeg: 2.0,
+      wingSweepDeg: 0,
+      hasFlaps: true,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 6,
+      batteryCapacityMah: 6000,
+      motorKv: 580,
+      motorRmOhm: 0.045,
+      escMaxCurrentA: 80,
+      propDiameterIn: 13,
+      propPitchInHw: 8,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+  ttail_trainer: Object.freeze({
+    id: 'ttail_trainer',
+    label: 'Üstten Kanat T-Kuyruk Trainer (2.8 kg)',
+    params: Object.freeze({
+      massKg: 2.8,
+      wingspanM: 1.6,
+      wingAreaM2: 0.38,
+      tailType: 't_tail',
+      motorLayout: 'single_tractor',
+      wingMount: 'high',
+      airfoilType: 'clark_y',
+      gearType: 'tricycle',
+      wingDihedralDeg: 3.0,
+      wingSweepDeg: 0,
+      hasFlaps: true,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 4,
+      batteryCapacityMah: 4000,
+      motorKv: 850,
+      motorRmOhm: 0.048,
+      escMaxCurrentA: 60,
+      propDiameterIn: 11,
+      propPitchInHw: 7,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+  classic_trainer: Object.freeze({
+    id: 'classic_trainer',
+    label: 'Klasik Konvansiyonel Trainer (3.2 kg)',
+    params: Object.freeze({
+      massKg: 3.2,
+      wingspanM: 1.8,
+      wingAreaM2: 0.46,
+      tailType: 'conventional',
+      motorLayout: 'single_tractor',
+      wingMount: 'high',
+      airfoilType: 'naca_4415',
+      gearType: 'tricycle',
+      wingDihedralDeg: 3.5,
+      wingSweepDeg: 0,
+      hasFlaps: true,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 4,
+      batteryCapacityMah: 4500,
+      motorKv: 760,
+      motorRmOhm: 0.050,
+      escMaxCurrentA: 60,
+      propDiameterIn: 12,
+      propPitchInHw: 6,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+  flying_wing_delta: Object.freeze({
+    id: 'flying_wing_delta',
+    label: 'Uçan Kanat / Delta · El Fırlatma (1.8 kg)',
+    params: Object.freeze({
+      massKg: 1.8,
+      wingspanM: 1.2,
+      wingAreaM2: 0.30,
+      tailType: 'flying_wing',
+      motorLayout: 'single_pusher',
+      wingMount: 'mid',
+      airfoilType: 'mh_45',
+      gearType: 'belly_handlaunch',
+      wingDihedralDeg: 0,
+      wingSweepDeg: 24,
+      hasFlaps: false,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 4,
+      batteryCapacityMah: 3300,
+      motorKv: 1250,
+      motorRmOhm: 0.042,
+      escMaxCurrentA: 60,
+      propDiameterIn: 9,
+      propPitchInHw: 6,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+  acro_taildragger: Object.freeze({
+    id: 'acro_taildragger',
+    label: 'Alttan Kanat Akrobasi Taildragger (3.0 kg)',
+    params: Object.freeze({
+      massKg: 3.0,
+      wingspanM: 1.5,
+      wingAreaM2: 0.34,
+      tailType: 'conventional',
+      motorLayout: 'single_tractor',
+      wingMount: 'low',
+      airfoilType: 'naca_0012',
+      gearType: 'taildragger',
+      wingDihedralDeg: 1.5,
+      wingSweepDeg: 2,
+      hasFlaps: false,
+      cgOffsetMacPct: 1.5,
+      vTailDihedralDeg: 45,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 6,
+      batteryCapacityMah: 4000,
+      motorKv: 620,
+      motorRmOhm: 0.045,
+      escMaxCurrentA: 80,
+      propDiameterIn: 13,
+      propPitchInHw: 7,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+  tb2_inverted_v: Object.freeze({
+    id: 'tb2_inverted_v',
+    label: 'Ters-V Çift Bom İtici İHA · TB2 Tarzı (5.0 kg)',
+    params: Object.freeze({
+      massKg: 5.0,
+      payloadMassKg: 0,
+      wingspanM: 2.0,
+      wingAreaM2: 0.46,
+      tailType: 'inverted_v_tail',
+      motorLayout: 'single_pusher',
+      wingMount: 'low',
+      airfoilType: 'clark_y',
+      wingPlanform: 'tapered',
+      wingtipType: 'winglet',
+      fuselageType: 'streamlined',
+      surfaceFinish: 'composite_smooth',
+      gearType: 'tricycle',
+      wingDihedralDeg: 1.5,
+      wingSweepDeg: 0,
+      wingWashoutDeg: 2.0,
+      tailArmRatio: 1.12,
+      aileronDiffPct: 30,
+      hasFlaps: true,
+      externalPodDrag: false,
+      cgOffsetMacPct: 0,
+      vTailDihedralDeg: 40,
+      vTailElevatorMix: 0.5,
+      vTailRudderMix: 0.5,
+      fieldElevationM: 0,
+      airTempC: 15,
+      batteryCellsS: 6,
+      batteryCapacityMah: 6000,
+      motorKv: 550,
+      motorRmOhm: 0.045,
+      escMaxCurrentA: 80,
+      propDiameterIn: 13,
+      propPitchInHw: 8,
+      propBlades: 2,
+      gravity: 9.80665,
+    }),
+  }),
+});
+
+/** ISA troposphere density, pressure, speed of sound, and density altitude. */
+export function computeIsaAtmosphere(elevationM = 0, tempC = 15) {
+  const h = clamp(Number.isFinite(elevationM) ? elevationM : 0, -500, 8000);
+  const tC = clamp(Number.isFinite(tempC) ? tempC : 15, -40, 55);
+  const tK = tC + 273.15;
+  const p0 = 101325.0;
+  const t0 = 288.15;
+  const L = 0.0065;
+  const g0 = 9.80665;
+  const R = 287.058;
+  const tStdAtElev = Math.max(200, t0 - L * h);
+  const pressurePa = p0 * Math.pow(tStdAtElev / t0, g0 / (R * L));
+  const rho = pressurePa / (R * tK);
+  const speedOfSoundMs = Math.sqrt(1.4 * R * tK);
+  const densityRatio = clamp(rho / 1.225, 0.1, 1.5);
+  const densityAltitudeM = (t0 / L) * (1 - Math.pow(densityRatio, 1 / (g0 / (R * L) - 1)));
+  return {
+    elevationM: h,
+    tempC: tC,
+    pressurePa,
+    rho,
+    speedOfSoundMs,
+    densityAltitudeM,
+  };
+}
+
+/**
+ * Solve steady torque-balance operating point (motor + LiPo + ESC + UIUC/APC prop)
+ * for one active motor in a multi-motor pack at throttle [0..1] and forwardSpeedMs.
+ */
+export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.225, activeMotorCount = null) {
+  const cells = clamp(Number(cfg?.batteryCellsS) || 6, 2, 14);
+  const mAh = clamp(Number(cfg?.batteryCapacityMah) || 6000, 500, 40000);
+  const kv = clamp(Number(cfg?.motorKv) || 525, 100, 5000);
+  const rm = clamp(Number(cfg?.motorRmOhm) || 0.050, 0.005, 0.5);
+  const escMaxA = clamp(Number(cfg?.escMaxCurrentA) || 80, 10, 300);
+  const dIn = clamp(Number(cfg?.propDiameterIn) || 11, 3, 36);
+  const pIn = clamp(Number(cfg?.propPitchInHw ?? cfg?.propPitchIn) || 9, 2, 30);
+  const blades = clamp(Math.round(Number(cfg?.propBlades) || 2), 2, 4);
+  const layoutMeta = MOTOR_LAYOUTS[cfg?.motorLayout] || MOTOR_LAYOUTS.twin_wing;
+  const motorCount = clamp(
+    Math.round(Number.isFinite(activeMotorCount) ? activeMotorCount : layoutMeta.motorCount),
+    0,
+    4
+  );
+  const rhoSafe = clamp(Number(rho) || 1.225, 0.25, 2.0);
+  const th = clamp(Number(throttle) || 0, 0, 1);
+  const v = Math.max(0, Number(forwardSpeedMs) || 0);
+  const tempC = Number.isFinite(cfg?.airTempC) ? cfg.airTempC : 15;
+  const speedOfSound = Math.sqrt(1.4 * 287.058 * (clamp(tempC, -40, 55) + 273.15));
+
+  const voc = 3.85 * cells;
+  if (th <= 0.001 || motorCount <= 0) {
+    return {
+      rpm: 0,
+      nRevS: 0,
+      thrustPerMotorN: 0,
+      totalThrustN: 0,
+      currentPerMotorA: 0,
+      totalCurrentA: 0,
+      packVoltageV: voc,
+      elecPowerW: 0,
+      shaftPowerW: 0,
+      propEfficiency: 0,
+      propTorqueNm: 0,
+      zeroThrustSpeedMs: 0,
+      tipMach: 0,
+      escLimited: false,
+      advanceRatio: 0,
+    };
+  }
+
+  const D = dIn * 0.0254;
+  const P = pIn * 0.0254;
+  const pd = clamp(P / D, 0.25, 1.8);
+  const ct0 = Math.pow(blades / 2, 0.72) * (0.088 + 0.055 * pd);
+  const cp0 = Math.pow(blades / 2, 0.78) * (0.018 + 0.072 * Math.pow(pd, 1.35));
+  const j0 = 1.14 * pd;
+
+  const rBatt = cells * 0.004 * (5000 / mAh);
+  const kt = 30 / (Math.PI * kv);
+  const i0 = 1.2 * Math.pow(kv / 600, 0.5);
+  const nMaxNoLoad = (voc * th * kv) / 60;
+
+  function evalAtRev(n) {
+    const J = n > 1e-4 ? v / (n * D) : 99;
+    const x = clamp(J / j0, 0, 2.0);
+    const cp = cp0 * Math.max(0.18, 1 - 0.78 * Math.pow(x, 2.1));
+    const qProp = (rhoSafe * n * n * Math.pow(D, 5) * cp) / (2 * Math.PI);
+    const backEmf = (n * 60) / kv;
+    // PWM buck-effective motor terminal voltage with shared pack sag
+    const rEff = rm + th * motorCount * rBatt;
+    const iRaw = Math.max(0, (th * voc - backEmf) / Math.max(1e-4, rEff));
+    const escLimited = iRaw > escMaxA;
+    const iMot = Math.min(escMaxA, iRaw);
+    const qMot = kt * Math.max(0, iMot - i0);
+    return { diff: qMot - qProp, iMot, escLimited, J, x, cp, qProp };
+  }
+
+  let lo = 0;
+  let hi = nMaxNoLoad * 1.15;
+  for (let i = 0; i < 28; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (evalAtRev(mid).diff > 0) lo = mid;
+    else hi = mid;
+  }
+
+  const nRevS = 0.5 * (lo + hi);
+  const pt = evalAtRev(nRevS);
+  const ct = pt.x >= 1 ? 0 : ct0 * (1 - Math.pow(pt.x, 1.75));
+  const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * Math.pow(D, 4) * ct);
+  const totalCurrentA = pt.iMot * motorCount;
+  const packVoltageV = Math.max(2.8 * cells, voc - totalCurrentA * rBatt);
+  const elecPowerW = packVoltageV * totalCurrentA * th;
+  const shaftPowerPerMotorW = 2 * Math.PI * nRevS * pt.qProp;
+  const shaftPowerW = shaftPowerPerMotorW * motorCount;
+  const usefulPowerW = thrustPerMotorN * motorCount * v;
+  const propEfficiency = v > 0.2 && shaftPowerW > 1 ? clamp(usefulPowerW / shaftPowerW, 0, 0.92) : 0;
+
+  return {
+    rpm: Math.round(nRevS * 60),
+    nRevS,
+    thrustPerMotorN,
+    totalThrustN: thrustPerMotorN * motorCount,
+    currentPerMotorA: pt.iMot,
+    totalCurrentA,
+    packVoltageV,
+    elecPowerW,
+    shaftPowerW,
+    propEfficiency,
+    propTorqueNm: pt.qProp,
+    zeroThrustSpeedMs: nRevS * D * j0,
+    tipMach: (nRevS * Math.PI * D) / speedOfSound,
+    escLimited: pt.escLimited,
+    advanceRatio: pt.J,
+  };
+}
+
+/**
+ * Derive finite-wing & component-buildup aerodynamics from airframe geometry & airfoil choice.
+ * Calibrated to exact factory SuperNova V-Tail baseline at default parameters.
+ */
+export function deriveAeroFromGeometry(raw) {
+  const massKg = clamp(Number(raw?.massKg) || 6.0, 0.5, 50.0);
+  const payloadMassKg = clamp(Number.isFinite(raw?.payloadMassKg) ? raw.payloadMassKg : 0, 0, 25.0);
+  const effectiveMassKg = clamp(massKg + payloadMassKg, 0.5, 75.0);
+  const wingspanM = clamp(Number(raw?.wingspanM) || 1.4, 0.4, 6.0);
+  const wingAreaM2 = clamp(Number(raw?.wingAreaM2) || 0.35, 0.05, 5.0);
+  const aspectRatio = (wingspanM * wingspanM) / wingAreaM2;
+  const meanChordM = wingAreaM2 / wingspanM;
+
+  const airfoil = AIRFOIL_LIBRARY[raw?.airfoilType] || AIRFOIL_LIBRARY.naca_2412;
+  const tailMeta = TAIL_TYPES[raw?.tailType] || TAIL_TYPES.v_tail;
+  const motorMeta = MOTOR_LAYOUTS[raw?.motorLayout] || MOTOR_LAYOUTS.twin_wing;
+  const gearMeta = GEAR_TYPES[raw?.gearType] || GEAR_TYPES.tricycle;
+  const mountMeta = WING_MOUNTS[raw?.wingMount] || WING_MOUNTS.mid;
+  const planMeta = WING_PLANFORMS[raw?.wingPlanform] || WING_PLANFORMS.tapered;
+  const tipMeta = WINGTIP_TYPES[raw?.wingtipType] || WINGTIP_TYPES.standard;
+  const fuseMeta = FUSELAGE_TYPES[raw?.fuselageType] || FUSELAGE_TYPES.streamlined;
+  const finishMeta = SURFACE_FINISHES[raw?.surfaceFinish] || SURFACE_FINISHES.monokote_film;
+
+  const wingDihedralDeg = clamp(Number.isFinite(raw?.wingDihedralDeg) ? raw.wingDihedralDeg : 0, -5, 10);
+  const wingSweepDeg = clamp(Number.isFinite(raw?.wingSweepDeg) ? raw.wingSweepDeg : 0, 0, 35);
+  const wingWashoutDeg = clamp(Number.isFinite(raw?.wingWashoutDeg) ? raw.wingWashoutDeg : 0, -2, 5);
+  const tailArmRatio = clamp(Number.isFinite(raw?.tailArmRatio) ? raw.tailArmRatio : 1.0, 0.70, 1.45);
+  const aileronDiffPct = clamp(Number.isFinite(raw?.aileronDiffPct) ? raw.aileronDiffPct : 0, 0, 60);
+  const cgOffsetMacPct = clamp(Number.isFinite(raw?.cgOffsetMacPct) ? raw.cgOffsetMacPct : 0, -10, 12);
+  const externalPodDrag = Boolean(raw?.externalPodDrag);
+
+  const effectiveAR = aspectRatio * (1 + tipMeta.arBonus);
+  const sweepRad = wingSweepDeg * DEG2RAD;
+  const cosSweep = Math.max(0.3, Math.cos(sweepRad));
+  // Helmbold swept finite-wing lift slope (calibrated to 4.400 /rad at AR=5.6, standard tip, sweep=0)
+  const clAlpha = clamp(
+    (0.9936 * 2 * Math.PI * effectiveAR) / (2 + Math.sqrt((effectiveAR / cosSweep) ** 2 + 4)),
+    1.5,
+    6.4
+  );
+  // Raymer/Shevell finite-wing Oswald efficiency factor (calibrated to 0.780 at AR=5.6, tapered, standard tip)
+  const oswaldRaw = 0.8848 * (1.78 * (1 - 0.045 * Math.pow(aspectRatio, 0.68)) - 0.64) *
+    Math.pow(cosSweep, 0.25) * planMeta.oswaldScale * (1 + 0.5 * tipMeta.arBonus);
+  const oswaldE = clamp(oswaldRaw, 0.45, 0.96);
+
+  // Component parasite drag buildup * surface roughness (equals 0.032 at default SuperNova V-Tail config)
+  const podCd0 = externalPodDrag ? 0.006 : 0;
+  const cd0Raw = (airfoil.cd0Wing + fuseMeta.cd0Fuse + tailMeta.cd0Tail + motorMeta.cd0Nacelle +
+    gearMeta.cd0Gear + tipMeta.cd0Tip + podCd0) * finishMeta.frictionScale;
+  const cd0 = clamp(cd0Raw, 0.010, 0.18);
+  const stallAlphaDeg = clamp(airfoil.stallAlphaDeg + planMeta.stallAlphaBonusDeg, 8.0, 28.0);
+
+  const staticMarginPct = Number(clamp(tailMeta.baseStaticMargin * tailArmRatio * 100 - cgOffsetMacPct, -12, 45).toFixed(2));
+  const atmo = computeIsaAtmosphere(raw?.fieldElevationM, raw?.airTempC);
+
+  return {
+    aspectRatio,
+    effectiveAR,
+    meanChordM,
+    cl0: airfoil.cl0,
+    clAlpha,
+    clMax: airfoil.clMax,
+    stallAlphaDeg,
+    cd0,
+    oswaldE,
+    rho: atmo.rho,
+    densityAltitudeM: atmo.densityAltitudeM,
+    gearHeightM: gearMeta.gearHeightM,
+    staticMarginPct,
+    tailMeta,
+    motorMeta,
+    mountMeta,
+    gearMeta,
+    planMeta,
+    tipMeta,
+    fuseMeta,
+    finishMeta,
+    airfoil,
+    wingDihedralDeg,
+    wingSweepDeg,
+    wingWashoutDeg,
+    tailArmRatio,
+    aileronDiffPct,
+    cgOffsetMacPct,
+    massKg,
+    payloadMassKg,
+    effectiveMassKg,
+    wingspanM,
+    wingAreaM2,
+    externalPodDrag,
+  };
+}
+
+/**
+ * Compute full engineering & aerodynamic summary for the profile card and comparison table,
+ * works consistently in both hardware-derived propulsion mode and manual-thrust override mode.
+ */
+export function computeAirframeSummary(p) {
+  const g = clamp(Number(p?.gravity) || 9.80665, 1, 20);
+  const rho = clamp(Number(p?.rho) || 1.225, 0.25, 2.0);
+  const massKg = clamp(Number(p?.massKg) || 6.0, 0.5, 50.0);
+  const payloadMassKg = clamp(Number.isFinite(p?.payloadMassKg) ? p.payloadMassKg : 0, 0, 25.0);
+  const effectiveMassKg = clamp(Number.isFinite(p?.totalMassKg) ? p.totalMassKg : massKg + payloadMassKg, 0.5, 75.0);
+  const weightN = effectiveMassKg * g;
+  const b = clamp(Number(p?.wingspanM) || 1.4, 0.4, 6.0);
+  const S = clamp(Number(p?.wingAreaM2) || 0.35, 0.05, 5.0);
+  const ar = (b * b) / S;
+  const mac = S / b;
+  const clMax = clamp(Number(p?.clMax) || 1.28, 0.4, 3.0);
+  const cd0 = clamp(Number(p?.cd0) || 0.032, 0.005, 0.25);
+  const e = clamp(Number(p?.oswaldE) || 0.78, 0.3, 1.0);
+  const k = 1 / (Math.PI * ar * e);
+
+  const tailMeta = TAIL_TYPES[p?.tailType] || TAIL_TYPES.v_tail;
+  const motorMeta = MOTOR_LAYOUTS[p?.motorLayout] || MOTOR_LAYOUTS.twin_wing;
+  const motorCount = clamp(Number.isFinite(p?.motorCount) ? p.motorCount : motorMeta.motorCount, 1, 4);
+  const hwMode = p?.propulsionMode === 'hardware';
+
+  const wingLoadingKgM2 = effectiveMassKg / S;
+  const stallSpeed1gMs = Math.sqrt((2 * weightN) / (rho * S * clMax));
+  const clMaxFlap = p?.hasFlaps ? clMax + 0.42 : clMax;
+  const stallSpeedFlapMs = Math.sqrt((2 * weightN) / (rho * S * clMaxFlap));
+  const stallSpeed55BankMs = stallSpeed1gMs * Math.sqrt(1 / Math.cos(55 * DEG2RAD));
+  const cornerSpeedMs = stallSpeed1gMs * Math.sqrt(4.0);
+
+  const clBestGlide = Math.min(clMax, Math.sqrt(cd0 / k));
+  const maxLiftToDrag = clBestGlide / (cd0 + k * clBestGlide * clBestGlide);
+  const bestGlideSpeedMs = Math.sqrt((2 * weightN) / (rho * S * clBestGlide));
+  const optCruiseSpeedMs = Math.max(stallSpeed1gMs * 1.25, bestGlideSpeedMs * 1.316);
+
+  const manualPitchSpeedMs = () => {
+    const pIn = Number(p?.propPitchIn) || 0;
+    const rpm = clamp(Number(p?.propMaxRpm) || 9500, 500, 60000);
+    if (pIn > 0) return (pIn * 0.0254 * rpm) / 60;
+    const disk = 0.06 * (S / 0.35);
+    const rpmRatio = rpm / 9500;
+    const vCruisePitch = 1.76 * (Number(p?.cruiseSpeedMs) || optCruiseSpeedMs) * rpmRatio;
+    const tMax = clamp(Number(p?.maxThrustPerMotorN) || 29, 1, 500);
+    const vEff = Math.sqrt((2 * tMax) / (rho * disk));
+    return Math.max(vCruisePitch, 1.75 * vEff * rpmRatio);
+  };
+
+  const staticHw = solveBrushlessPropPoint(p, 1, 0, rho, motorCount);
+  const pitchSpeedMs = hwMode
+    ? solveBrushlessPropPoint(p, 1, optCruiseSpeedMs, rho, motorCount).zeroThrustSpeedMs
+    : manualPitchSpeedMs();
+
+  const totalMaxThrustAt = v => {
+    if (hwMode) return solveBrushlessPropPoint(p, 1, v, rho, motorCount).totalThrustN;
+    const vp = pitchSpeedMs;
+    const x = Math.max(0, v) / Math.max(vp, 1e-6);
+    if (x >= 1) return 0;
+    const tEach = clamp(Number(p?.maxThrustPerMotorN) || 29, 1, 500);
+    return motorCount * tEach * (1 - Math.pow(x, 1.75));
+  };
+
+  const staticThrustPerMotorN = hwMode ? staticHw.thrustPerMotorN : clamp(Number(p?.maxThrustPerMotorN) || 29, 1, 500);
+  const totalStaticThrustN = staticThrustPerMotorN * motorCount;
+  const thrustToWeight = totalStaticThrustN / weightN;
+
+  const dragAt = v => {
+    const qS = 0.5 * rho * v * v * S;
+    return qS * cd0 + (k * weightN * weightN) / Math.max(qS, 1e-6);
+  };
+
+  const vScanMax = Math.max(pitchSpeedMs * 1.15, stallSpeed1gMs + 5);
+  let maxLevelSpeedMs = null;
+  let maxClimbRateMs = 0;
+  for (let v = stallSpeed1gMs; v <= vScanMax; v += 0.25) {
+    const tAvail = totalMaxThrustAt(v);
+    const dTotal = dragAt(v);
+    const ps = ((tAvail - dTotal) * v) / weightN;
+    if (ps > maxClimbRateMs) maxClimbRateMs = ps;
+    if (tAvail >= dTotal) maxLevelSpeedMs = v;
+  }
+  if (maxLevelSpeedMs !== null) {
+    let hi = Math.min(vScanMax, maxLevelSpeedMs + 0.25);
+    for (let i = 0; i < 14; i++) {
+      const mid = 0.5 * (maxLevelSpeedMs + hi);
+      if (totalMaxThrustAt(mid) >= dragAt(mid)) maxLevelSpeedMs = mid;
+      else hi = mid;
+    }
+  }
+
+  // Cruise electrical & endurance estimate at optCruiseSpeedMs
+  const targetCruise = clamp(Number(p?.cruiseSpeedMs) || optCruiseSpeedMs, stallSpeed1gMs * 1.05, Math.max(stallSpeed1gMs * 1.1, maxLevelSpeedMs ?? optCruiseSpeedMs));
+  const dragCruise = dragAt(targetCruise);
+  const availCruise = totalMaxThrustAt(targetCruise);
+  const specificExcessPowerCruiseMs = ((availCruise - dragCruise) * targetCruise) / weightN;
+
+  // Estimate cruise throttle current for LiPo endurance (80% usable capacity rule)
+  let cruiseLo = 0;
+  let cruiseHi = 1;
+  for (let i = 0; i < 18; i++) {
+    const mid = 0.5 * (cruiseLo + cruiseHi);
+    const tMid = hwMode
+      ? solveBrushlessPropPoint(p, Math.pow(mid, 0.75), targetCruise, rho, motorCount).totalThrustN
+      : motorCount * staticThrustPerMotorN * Math.pow(mid, 1.5) * Math.max(0, 1 - Math.pow(targetCruise / Math.max(1e-3, pitchSpeedMs * Math.pow(mid, 0.75)), 1.75));
+    if (tMid >= dragCruise) cruiseHi = mid;
+    else cruiseLo = mid;
+  }
+  const cruisePt = solveBrushlessPropPoint(p, Math.pow(cruiseHi, 0.75), targetCruise, rho, motorCount);
+  const capAh = clamp(Number(p?.batteryCapacityMah) || 6000, 500, 40000) * 0.001 * 0.80;
+  const cruiseCurrentA = Math.max(1.0, hwMode ? cruisePt.totalCurrentA : (dragCruise * targetCruise) / (0.65 * 3.85 * (Number(p?.batteryCellsS) || 6)));
+  const estFlightTimeMin = (capAh / cruiseCurrentA) * 60;
+  const estRangeKm = (estFlightTimeMin * 60 * targetCruise) / 1000;
+
+  // Ground roll distance to 1.15 * Vstall
+  const vLo = 1.15 * stallSpeed1gMs;
+  const vRef = 0.7 * vLo;
+  const aNetRoll = Math.max(0.4, (totalMaxThrustAt(vRef) - dragAt(vRef) - 0.035 * weightN) / effectiveMassKg);
+  const takeoffDistanceM = p?.gearType === 'belly_handlaunch' ? 0 : (vLo * vLo) / (2 * aNetRoll);
+
+  const tailArmRatio = clamp(Number.isFinite(p?.tailArmRatio) ? p.tailArmRatio : 1.0, 0.70, 1.45);
+  const staticMarginPct = Number.isFinite(p?.staticMarginPct)
+    ? p.staticMarginPct
+    : Number(clamp(tailMeta.baseStaticMargin * tailArmRatio * 100 - (Number(p?.cgOffsetMacPct) || 0), -12, 45).toFixed(2));
+
+  const atmo = computeIsaAtmosphere(p?.fieldElevationM, p?.airTempC);
+
+  const warnings = [];
+  if (staticMarginPct < 3.0) {
+    warnings.push(`Düşük Statik Marj (%${staticMarginPct.toFixed(1)}): Ağırlık merkezi çok geride, yunuslama kararsızlığı riski.`);
+  }
+  if (thrustToWeight < 0.35) {
+    warnings.push(`Düşük İtki/Ağırlık (${thrustToWeight.toFixed(2)}): Yetersiz tırmanma ve uzun kalkış mesafesi.`);
+  }
+  if (hwMode && staticHw.escLimited) {
+    warnings.push(`ESC Akım Limiti Devrede: İstek ${Number(p?.escMaxCurrentA || 80).toFixed(0)} A ile sınırlanıyor — pervaneyi küçültün veya ESC büyütün.`);
+  }
+  if (staticHw.tipMach > 0.78) {
+    warnings.push(`Yüksek Pervane Uç Hızı (Mach ${staticHw.tipMach.toFixed(2)}): Ses üstü uç kaybı ve aşırı gürültü riski.`);
+  }
+  if (stallSpeed1gMs > targetCruise * 0.9) {
+    warnings.push(`Yüksek Stall Hızı (${stallSpeed1gMs.toFixed(1)} m/s): Kanat yüklemesi yüksek veya profil kaldırması düşük.`);
+  }
+
+  return {
+    motorCount,
+    effectiveMassKg,
+    payloadMassKg,
+    staticThrustPerMotorN,
+    staticThrustPerMotorKgf: staticThrustPerMotorN / g,
+    totalStaticThrustN,
+    totalStaticThrustKgf: totalStaticThrustN / g,
+    staticRpm: hwMode ? staticHw.rpm : clamp(Number(p?.propMaxRpm) || 9500, 500, 60000),
+    staticCurrentA: staticHw.totalCurrentA,
+    staticPowerW: staticHw.elecPowerW,
+    staticPackVoltageV: staticHw.packVoltageV,
+    tipMach: staticHw.tipMach,
+    escLimited: staticHw.escLimited,
+    cruiseCurrentA,
+    estFlightTimeMin,
+    estRangeKm,
+    wingLoadingKgM2,
+    thrustToWeight,
+    aspectRatio: ar,
+    meanChordM: mac,
+    stallSpeed1gMs,
+    stallSpeedFlapMs,
+    stallSpeed55BankMs,
+    cornerSpeedMs,
+    maxLiftToDrag,
+    bestGlideSpeedMs,
+    optCruiseSpeedMs,
+    propPitchSpeedMs: pitchSpeedMs,
+    maxLevelSpeedMs: maxLevelSpeedMs ?? 0,
+    maxClimbRateMs,
+    specificExcessPowerCruiseMs,
+    takeoffDistanceM,
+    staticMarginPct,
+    rho,
+    densityAltitudeM: atmo.densityAltitudeM,
+    warnings,
+  };
+}
