@@ -161,7 +161,7 @@ describe('Suite 2: Level Cruise Equilibrium', () => {
   it('maintains ~25 m/s cruise speed and ~2.85 deg AoA over 5 seconds in calm air', () => {
     const sim = new VTailFlightSim('airborne');
     sim.setWind({ preset: 'calm', gustEnabled: false });
-    sim.setInput({ armedSwitch: true, modePos: 1, throttle: 0.62, roll: 0, pitch: 0, yaw: 0 });
+    sim.setInput({ armedSwitch: true, modePos: 1, throttle: sim.getTrimThrottle(25), roll: 0, pitch: 0, yaw: 0 });
     stepFrames(sim, 300);
     const s = sim.getState();
     assert.ok(s.velocity.airspeedMs >= 24.0 && s.velocity.airspeedMs <= 26.0, `airspeed=${s.velocity.airspeedMs}`);

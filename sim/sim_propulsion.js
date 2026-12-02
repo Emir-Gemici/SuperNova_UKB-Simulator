@@ -7,6 +7,11 @@ const NOMINAL_MAX_RPM = 9500;
 const NOMINAL_WING_AREA_M2 = 0.35;
 const NOMINAL_SPAN_M = 1.4;
 const NOMINAL_PACK_VOLTAGE_V = 22.2;
+// Fixed-wing UAV propellers (P/D ~ 0.70-0.85, cambered airfoil zero-lift offset, unload in flight)
+// reach zero-thrust advance speed V_pitch ~ 1.75 * v_e0 above static momentum efflux velocity v_e0.
+const MATCHED_PITCH_TO_EFFLUX = 1.75;
+// UIUC / APC wind-tunnel BEMT dynamic thrust lapse exponent: T(J) ~ T_static * (1 - (V / V_pitch)^1.75).
+const BEMT_ADVANCE_EXPONENT = 1.75;
 
 function smoothStep(edge0, edge1, x) {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
@@ -20,16 +25,18 @@ export function propellerDiskArea(p) {
 
 /**
  * Full-throttle pitch speed (m/s) where geometric blade advance yields zero net thrust.
- * Automatic mode (`propPitchIn === 0`) enforces a Rankine-Froude momentum lower bound
- * consistent with static thrust so high-thrust setups accelerate physically.
+ * Automatic mode (`propPitchIn === 0`) scales matched pitch speed consistently with
+ * Rankine-Froude static actuator-disk efflux so thrust upgrades translate into airspeed.
  */
 export function fullPitchSpeed(p) {
   if (p.propPitchIn > 0) {
     return (p.propPitchIn * 0.0254 * p.propMaxRpm) / 60;
   }
-  const vCruisePitch = 1.76 * p.cruiseSpeedMs * (p.propMaxRpm / NOMINAL_MAX_RPM);
+  const rpmRatio = p.propMaxRpm / NOMINAL_MAX_RPM;
+  const vCruisePitch = 1.76 * p.cruiseSpeedMs * rpmRatio;
   const vStaticEfflux = Math.sqrt((2 * p.maxThrustPerMotorN) / (p.rho * propellerDiskArea(p)));
-  return Math.max(vCruisePitch, vStaticEfflux);
+  const vMatchedPitch = MATCHED_PITCH_TO_EFFLUX * vStaticEfflux * rpmRatio;
+  return Math.max(vCruisePitch, vMatchedPitch);
 }
 
 /** Single-motor dynamic thrust (N) vs rotor speed ratio and axial forward airspeed. */
@@ -37,8 +44,9 @@ export function motorThrust(p, rotorRatio, forwardSpeed) {
   if (rotorRatio <= 0) return 0;
   const vPitch = Math.max(fullPitchSpeed(p) * rotorRatio, 1e-6);
   const advance = Math.max(0, forwardSpeed) / vPitch;
-  const loading = Math.max(0, 1 - advance ** 3);
-  return p.maxThrustPerMotorN * rotorRatio * rotorRatio * loading * loading;
+  if (advance >= 1) return 0;
+  const loading = 1 - advance ** BEMT_ADVANCE_EXPONENT;
+  return p.maxThrustPerMotorN * rotorRatio * rotorRatio * loading;
 }
 
 /**

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computePerformanceMetrics, VTailFlightSim } from './sim_physics.js';
+import { fullPitchSpeed, motorThrust } from './sim_propulsion.js';
 import { computeHudTelemetryModel } from './sim_renderer.js';
 import { FlightLesson } from './sim_scenarios.js';
 import { measureFlight } from '../tests/flight_measurements.mjs';
@@ -467,18 +468,38 @@ test('Aileron adverse yaw changes sign under negative wing lift', () => {
   assert.ok(yaw(-12, 0.5) > yaw(-12, 0));
 });
 
+test('29 N to 59 N static thrust upgrade raises airborne thrust at 130 km/h and top level speed smoothly', () => {
+  const s29 = new VTailFlightSim('airborne');
+  const s59 = new VTailFlightSim('airborne', { maxThrustPerMotorN: 59 });
+  const p29 = s29.getAircraftParams(), p59 = s59.getAircraftParams();
+  const m29 = computePerformanceMetrics(p29), m59 = computePerformanceMetrics(p59);
+  assert.ok(m29.maxLevelSpeedMs * 3.6 > 145, `29N vmax=${(m29.maxLevelSpeedMs * 3.6).toFixed(1)}`);
+  assert.ok(m59.propPitchSpeedMs > m29.propPitchSpeedMs + 15);
+  assert.ok(m59.maxLevelSpeedMs * 3.6 > 205, `59N vmax=${(m59.maxLevelSpeedMs * 3.6).toFixed(1)}`);
+  const dThrust130 = 2 * motorThrust(p59, 1, 36.11) - 2 * motorThrust(p29, 1, 36.11);
+  assert.ok(dThrust130 > 50, `Expected >50 N thrust gain at 130 km/h, got ${dThrust130.toFixed(1)} N`);
+
+  for (const [sim, minKmh] of [[s29, 145], [s59, 200]]) {
+    sim.setWind('calm');
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: 1, roll: 0, pitch: 0, yaw: 0 });
+    for (let i = 0; i < 1800; i++) sim.step(1 / 60);
+    const kmh = sim.getState().velocity.airspeedKmh;
+    assert.ok(kmh > minKmh, `Expected >${minKmh} km/h in live RK4 flight, got ${kmh.toFixed(1)} km/h`);
+  }
+});
+
 test('Cruise excess power and the sustained-turn envelope use the pitch-speed thrust curve', () => {
   const sim = airborne(), p = sim.getAircraftParams(), m = computePerformanceMetrics(p);
   const weight = p.massKg * p.gravity;
   const k = 1 / (Math.PI * p.aspectRatio * p.oswaldE);
   const qS = v => 0.5 * p.rho * v ** 2 * p.wingAreaM2;
-  const available = v => 2 * p.maxThrustPerMotorN * Math.max(0, 1 - (v / (1.76 * p.cruiseSpeedMs)) ** 3) ** 2;
-  const v = p.cruiseSpeedMs;
+  const available = v => 2 * motorThrust(p, 1, v);
+  const v = p.cruiseSpeedMs, vPitch = fullPitchSpeed(p);
   const thrustRequired = qS(v) * p.cd0 + k * weight ** 2 / qS(v);
   close(m.specificExcessPowerCruiseMs, (available(v) - thrustRequired) * v / weight, 1e-7);
   // Independent fine speed sweep checks the displayed sustained extrema.
   let radius = Infinity, rate = 0;
-  for (let speed = m.stallSpeed1gMs; speed <= 1.76 * v; speed += 0.02) {
+  for (let speed = m.stallSpeed1gMs; speed <= vPitch; speed += 0.02) {
     const nSquared = Math.min(16, (speed / m.stallSpeed1gMs) ** 4,
       (available(speed) - qS(speed) * p.cd0) * qS(speed) / (k * weight ** 2));
     if (nSquared <= 1) continue;
