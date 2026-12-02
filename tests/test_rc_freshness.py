@@ -1,6 +1,14 @@
 """Exercise the production serial reader with a clock and serial stream local to the test."""
 
+import json
+import queue
+import sys
+import threading
 import unittest
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from unittest.mock import patch
 
 import imu_web
@@ -51,3 +59,97 @@ class TestRcFreshness(unittest.TestCase):
         self.assertEqual(snapshots[5]["seq"], 5)
         self.assertEqual(snapshots[5]["roll"], 3.0)
         self.assertEqual(snapshots[6]["ch"][2], 256)
+
+    def test_http_save_uses_firmware_ack_and_preserves_calibrated_channels(self):
+        frames = queue.Queue()
+        commands = []
+        packet = b"GCS R:1 P:2 S:9 A:0 M:0 FS:0 LC:0 TH:0 CH:390,-283,-1024,0,-1024,0,-1024,0 RC:"
+
+        class Receiver:
+            def open(self):
+                frames.put(packet + b"1,0")
+
+            def close(self):
+                pass
+
+            def readline(self):
+                try:
+                    frame = frames.get(timeout=0.02)
+                except queue.Empty:
+                    return b""
+                if frame is None:
+                    raise EndOfStream
+                return frame
+
+            def write(self, command):
+                commands.append(command)
+                frames.put(b"RC_CAL_SAVE_ACK:1")
+                frames.put(packet + b"0,1")
+
+        def read_serial():
+            try:
+                imu_web.serial_reader_loop()
+            except EndOfStream:
+                pass
+
+        with patch.object(imu_web.serial, "Serial", return_value=Receiver()), patch.dict(imu_web.state), \
+                imu_web.ReusableThreadingHTTPServer(("127.0.0.1", 0), imu_web.ImuHandler) as http:
+            reader = threading.Thread(target=read_serial)
+            server = threading.Thread(target=http.serve_forever)
+            reader.start()
+            server.start()
+            base = "http://127.0.0.1:" + str(http.server_port)
+            try:
+                for _ in range(100):
+                    with urlopen(base + "/data", timeout=2) as res:
+                        if json.load(res)["rc_cal_active"]:
+                            break
+                with urlopen(Request(base + "/rc_cal_save", data=b""), timeout=3) as res:
+                    self.assertEqual(res.headers["X-RC-Calibration"], "confirmed")
+                    self.assertEqual(len(json.load(res)), 28)
+                for _ in range(100):
+                    with urlopen(base + "/data", timeout=2) as res:
+                        sample = json.load(res)
+                    if sample["rc_cal_saved"]:
+                        break
+                self.assertTrue(sample["rc_cal_saved"])
+                self.assertEqual(sample["ch"][:3], [390, -283, -1024])
+                self.assertEqual(commands, [b"RC_CAL_SAVE\n"])
+            finally:
+                frames.put(None)
+                reader.join(3)
+                http.shutdown()
+                server.join(3)
+
+    def test_only_matching_serial_ack_resolves_save(self):
+        for bit, expected in [(0, "rejected"), (1, "confirmed")]:
+            sent = threading.Event()
+
+            def firmware():
+                with imu_web.rc_command_cv:
+                    imu_web.rc_command_cv.wait_for(lambda: imu_web.rc_command is not None, 0.5)
+                    imu_web.rc_command["sent"] = True
+                imu_web.handle_rc_ack("RC_CAL_START_ACK:1")
+                self.assertFalse(imu_web.handle_rc_ack("Roll: 0, Pitch: 1"))
+                imu_web.handle_rc_ack(f"RC_CAL_SAVE_ACK:{bit}")
+                sent.set()
+
+            with patch.dict(imu_web.state, connected=True, has_rc=True, rc_cal_active=True,
+                            armed=False, lost_comms=False, failsafe=False):
+                worker = threading.Thread(target=firmware)
+                worker.start()
+                self.assertEqual(imu_web.request_rc_command("RC_CAL_SAVE"), expected)
+                worker.join()
+                self.assertTrue(sent.is_set())
+
+    def test_offline_and_timeout_never_confirm_save(self):
+        with patch.dict(imu_web.state, connected=False):
+            self.assertEqual(imu_web.request_rc_command("RC_CAL_SAVE"), "offline")
+        with patch.dict(imu_web.state, connected=True, has_rc=True, rc_cal_active=True,
+                        armed=False, lost_comms=False, failsafe=False):
+            self.assertEqual(imu_web.request_rc_command("RC_CAL_SAVE", 0.01), "timeout")
+            self.assertIsNone(imu_web.rc_command)
+
+
+if __name__ == "__main__":
+    unittest.main()

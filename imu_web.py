@@ -42,6 +42,46 @@ MODE_NAMES = {
 }
 
 state_lock = threading.Lock()
+rc_command_cv = threading.Condition(state_lock)
+rc_command = None
+rc_late_acks = set()
+RC_ACK = re.compile(r"(RC_CAL_(?:START|SAVE|CANCEL|RESET))_ACK:([01])")
+
+
+def request_rc_command(name, timeout=1.6):
+    global rc_command
+    with rc_command_cv:
+        if not state["connected"] or not state["has_rc"]:
+            return "offline"
+        if name != "RC_CAL_CANCEL" and (state["armed"] or state["lost_comms"] or state["failsafe"]):
+            return "interlock"
+        if rc_command is not None or name in rc_late_acks:
+            return "busy"
+        if name == "RC_CAL_SAVE" and not state["rc_cal_active"]:
+            return "inactive"
+        command = {"name": name, "sent": False, "result": None}
+        rc_command = command
+        rc_command_cv.notify_all()
+        rc_command_cv.wait_for(lambda: command["result"] is not None, timeout)
+        if command["sent"] and command["result"] is None:
+            rc_late_acks.add(name)
+        if rc_command is command:
+            rc_command = None
+        return command["result"] or "timeout"
+
+
+def handle_rc_ack(line):
+    match = RC_ACK.fullmatch(line)
+    if not match:
+        return False
+    with rc_command_cv:
+        rc_late_acks.discard(match[1])
+        if rc_command and rc_command["sent"] and match[1] == rc_command["name"]:
+            rc_command["result"] = "confirmed" if match[2] == "1" else "rejected"
+            rc_command_cv.notify_all()
+    return True
+
+
 raw_roll_buf: deque[float] = deque(maxlen=12)
 raw_pitch_buf: deque[float] = deque(maxlen=12)
 minmax_initialized = False
@@ -838,8 +878,10 @@ HTML_PAGE = """<!DOCTYPE html>
           <button id="btnResetMinMax" class="small">Min/Max Temizle</button>
         </div>
       </div>
+      <output id="rcCalNotice" role="status" aria-live="polite"></output>
       <div id="rcCalBanner" class="note-banner hidden">
         Tüm çubukları ve CH5/CH7 anahtarlarını uçtan uca hareket ettirin, ardından çubukları <strong>MERKEZE</strong> (Gaz <strong>en alta</strong>) bırakıp <strong>Kaydet (ESP32 Flash)</strong> butonuna basın (kalibrasyon sırasında ARM ve AP_WIFI kilitlidir).
+        <div id="rcCalTravel"></div>
       </div>
       <div class="rc-grid">
         <div class="sticks-wrap">
@@ -1669,14 +1711,23 @@ function updateRcAndModesUI(d) {
   const calAct = Boolean(d.rc_cal_active);
   const calSaved = Boolean(d.rc_cal_saved);
   rcCalBannerEl.classList.toggle("hidden", !calAct);
+  if (calAct) {
+    const missing = [0, 1, 2, 3, 4, 6].filter(i => chMax[i] - chMin[i] < 196);
+    document.getElementById("rcCalTravel").textContent = missing.length
+      ? "Henüz iki ucu görülmeyen kanallar: " + missing.map(i => "CH" + (i + 1)).join(", ") + ". Yetersiz hareket eden kanal için UKB varsayılan uçları kaydeder."
+      : "Uçuş kanalları ve mod anahtarlarında yeterli hareket gözlendi.";
+  }
   btnRcCalStartEl.classList.toggle("hidden", calAct);
   btnRcCalSaveEl.classList.toggle("hidden", !calAct);
   btnRcCalCancelEl.classList.toggle("hidden", !calAct);
-  if (calAct) {
+  if (!d.connected || !d.has_rc) {
+    rcCalBadgeEl.textContent = "Kumanda verisi bekleniyor";
+    rcCalBadgeEl.className = "safety-badge warn";
+  } else if (calAct) {
     rcCalBadgeEl.textContent = "KALİBRASYON AKTİF";
     rcCalBadgeEl.className = "safety-badge warn";
   } else if (calSaved) {
-    rcCalBadgeEl.textContent = "ESP32 Flash Kalibreli ✓";
+    rcCalBadgeEl.textContent = "Özel kanal kalibrasyonu etkin ✓";
     rcCalBadgeEl.className = "safety-badge ok";
   } else {
     rcCalBadgeEl.textContent = "Varsayılan SBUS";
@@ -1814,15 +1865,30 @@ document.getElementById("btnResetCal").addEventListener("click", async () => {
   } catch (_) {}
 });
 
+let rcActionPending = false;
 async function postRcAction(url) {
+  if (rcActionPending) return;
+  rcActionPending = true;
+  const notice = document.getElementById("rcCalNotice");
+  notice.textContent = "ESP32 yanıtı bekleniyor…";
   try {
     const res = await fetch(url, { method: "POST", cache: "no-store" });
-    if (res.ok) {
-      const d = await res.json();
-      latestState = d;
-      updateRcAndModesUI(d);
-    }
-  } catch (_) {}
+    if (!res.ok) throw Error();
+    const d = await res.json();
+    latestState = d;
+    updateRcAndModesUI(d);
+    const messages = {
+      confirmed: {"/rc_cal_save":"ESP32 kalibrasyonun flaşa yazıldığını onayladı.",
+        "/rc_cal_start":"Ölçüm başladı.", "/rc_cal_cancel":"Ölçüm iptal edildi.",
+        "/rc_cal_reset":"ESP32 fabrika kalibrasyonuna dönüşü onayladı."}[url],
+      rejected:"ESP32 işlemi reddetti. Kanal hareket aralığını ve merkezleri kontrol edin.",
+      inactive:"Önce kalibrasyonu başlatın.", busy:"Önceki komutun ESP32 yanıtı bekleniyor. Yanıt gelmezse seri bağlantıyı yeniden kurun.",
+      offline:"Güncel kumanda verisi alınamıyor.", interlock:"ARM kapalı ve alıcı bağlantısı sağlıklı olmalı.",
+      timeout:"ESP32 onayı gelmedi. Kayıt durumu belirsiz."
+    };
+    notice.textContent = messages[res.headers.get("X-RC-Calibration")] || "ESP32 onayı doğrulanamadı.";
+  } catch { notice.textContent = "Sunucudan yanıt alınamadı."; }
+  finally { rcActionPending = false; }
 }
 
 btnRcCalStartEl.addEventListener("click", () => postRcAction("/rc_cal_start"));
@@ -1925,6 +1991,20 @@ def serial_reader_loop() -> None:
                 state["has_rc"] = False
 
             while True:
+                outgoing = None
+                with rc_command_cv:
+                    if rc_command and not rc_command["sent"] and rc_command["result"] is None:
+                        if not state["has_rc"] or (rc_expires_at is not None and time.monotonic() >= rc_expires_at):
+                            rc_command["result"] = "offline"
+                            rc_command_cv.notify_all()
+                        elif rc_command["name"] != "RC_CAL_CANCEL" and (state["armed"] or state["failsafe"] or state["lost_comms"]):
+                            rc_command["result"] = "interlock"
+                            rc_command_cv.notify_all()
+                        else:
+                            rc_command["sent"] = True
+                            outgoing = rc_command["name"]
+                if outgoing:
+                    ser.write((outgoing + "\n").encode("ascii"))
                 while True:
                     try:
                         cmd = tx_queue.get_nowait()
@@ -1942,6 +2022,8 @@ def serial_reader_loop() -> None:
                 if not raw:
                     continue
                 text = raw.decode("utf-8", errors="replace").strip()
+                if handle_rc_ack(text):
+                    continue
                 gcs_match = GCS_PATTERN.search(text)
                 if gcs_match:
                     rc_expires_at = received_at + 0.75
@@ -2035,9 +2117,15 @@ def serial_reader_loop() -> None:
                         state["connected"] = True
                         state["seq"] = int(state["seq"]) + 1
         except Exception:
-            with state_lock:
+            with rc_command_cv:
+                rc_late_acks.clear()
                 state["connected"] = False
                 state["has_rc"] = False
+                state["rc_cal_active"] = False
+                state["rc_cal_saved"] = False
+                if rc_command and rc_command["result"] is None:
+                    rc_command["result"] = "offline"
+                    rc_command_cv.notify_all()
                 state["hz"] = 0.0
             time.sleep(1.0)
         finally:
@@ -2059,11 +2147,13 @@ class ImuHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def _send_bytes(self, code: int, content_type: str, body: bytes) -> None:
+    def _send_bytes(self, code: int, content_type: str, body: bytes, rc_result=None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if rc_result:
+            self.send_header("X-RC-Calibration", rc_result)
         self.end_headers()
         self.wfile.write(body)
 
@@ -2181,47 +2271,14 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path == "/rc_cal_start":
-            self._reset_visual_minmax()
-            with state_lock:
-                has_rc = bool(state["has_rc"])
-            if has_rc:
-                self._send_serial_cmd(b"RC_CAL_START\n")
-            with state_lock:
-                payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
-            self._send_bytes(200, "application/json", payload)
-            return
-
-        if self.path == "/rc_cal_save":
-            with state_lock:
-                has_rc = bool(state["has_rc"])
-            if has_rc:
-                self._send_serial_cmd(b"RC_CAL_SAVE\n")
-            self._reset_visual_minmax()
+        if self.path in ("/rc_cal_start", "/rc_cal_save", "/rc_cal_cancel", "/rc_cal_reset"):
+            action = self.path[1:].upper()
+            result = request_rc_command(action)
+            if result == "confirmed" and action in ("RC_CAL_START", "RC_CAL_RESET"):
+                self._reset_visual_minmax()
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
-            self._send_bytes(200, "application/json", payload)
-            return
-
-        if self.path == "/rc_cal_cancel":
-            with state_lock:
-                has_rc = bool(state["has_rc"])
-            if has_rc:
-                self._send_serial_cmd(b"RC_CAL_CANCEL\n")
-            with state_lock:
-                payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
-            self._send_bytes(200, "application/json", payload)
-            return
-
-        if self.path == "/rc_cal_reset":
-            with state_lock:
-                has_rc = bool(state["has_rc"])
-            if has_rc:
-                self._send_serial_cmd(b"RC_CAL_RESET\n")
-            self._reset_visual_minmax()
-            with state_lock:
-                payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
-            self._send_bytes(200, "application/json", payload)
+            self._send_bytes(200, "application/json", payload, rc_result=result)
             return
 
         if self.path == "/reset_rc_minmax":
