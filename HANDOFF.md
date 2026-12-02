@@ -18,7 +18,7 @@
   - **Tam E2E Paketi (`run_e2e.py --mode full --tier all`):** **146 / 146 PASS** (`test_server_api.py` 19/19, `test_physics_e2e.mjs` 62/62, `test_scenarios_e2e.mjs` 11/11, `test_browser_e2e.py` 54/54 Playwright WebGL2, `py=7 js=24`, `cdn_violations=0`, `plainFlightController/` koruma `ok=True / 88 dosya dokunulmadı`).
   - **Node Birim & Regresyon Paketleri:** **99 / 99 PASS** (`sim_physics`, `sim_scenarios`, `sim_renderer`, `sim_flight_regressions`, `sim_audio`, `sim_gamepad`, `sim_controls`).
   - **Donanım ACK & v1.1 API/LAN Testleri:** `test_rc_freshness.py` **4 / 4 OK**, `test_v11_lan_and_ukb.py` **3 / 3 OK**.
-  - **Dokümantasyon:** `README.md` v1.0 (1 Aralık 2026) ve v1.1 (2 Aralık 2026) tarihleriyle, klavye / DualSense-Xbox / T8FB varsayılan kontrol tabloları ve LAN/Güvenlik Duvarı rehberiyle güncellendi.
+  - **Dokümantasyon:** `README.md` v1.0 (28 Kasım 2026) ve v1.1 (2 Aralık 2026) tarihleriyle, klavye / DualSense-Xbox / T8FB varsayılan kontrol tabloları ve LAN/Güvenlik Duvarı rehberiyle güncellendi.
 
 ## Neon’a son devir · 2 Aralık 2026
 

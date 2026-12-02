@@ -8,7 +8,7 @@
 
 | Sürüm | Tarih | Özet Değişiklikler |
 |---|---|---|
-| **v1.0** | **1 Aralık 2026** | İlk monorepo sürümü (`78de27b`–`56b2392`): ESP32-S3 `PLANE_FULL_HOUSE_V_TAIL` UKB firmware koruması, Mission Planner GCS (`127.0.0.1:8765`), WebGL2 3D V-Tail simülatör sahnesi ve HUD, çevrimdışı Web Audio uçuş sesleri, 4 katmanlı E2E doğrulama altyapısı. |
+| **v1.0** | **28 Kasım 2026** | İlk monorepo sürümü (`78de27b`–`56b2392`): ESP32-S3 `PLANE_FULL_HOUSE_V_TAIL` UKB firmware koruması, Mission Planner GCS (`127.0.0.1:8765`), WebGL2 3D V-Tail simülatör sahnesi ve HUD, çevrimdışı Web Audio uçuş sesleri, 4 katmanlı E2E doğrulama altyapısı. |
 | **v1.1** | **2 Aralık 2026** | **Modüler 6DOF Fizik Motoru v2.0** (`sim_propulsion.js`, `sim_aero.js`, `sim_atmosphere.js`, `sim_gear.js`, 4. derece Lie-Grubu RK4 entegratörü, 10 şeritli blade-element kanat + Wieselsberger yer etkisi, Rankine-Froude hatve hızı, Dryden MIL-F-8785C türbülans, 3 tekerlekli iniş takımı, koşullu anti-windup PIDF), **Teknofest Savaşan İHA Hedef Takip & Kilitlenme** senaryosu, sol/sağ **tek motor arızası** eğitimi, **aynı ağdan (LAN) çoklu erişim** (`0.0.0.0:8765` + yerel UKB yazma kilidi), **simülasyon içi modüler klavye/oyun kolu/RC tuş atama ve kalibrasyon paneli**, **gerçek uçuş UKB `CH5–CH8` kanal/mod yapılandırması**, canlı Pre-Flight güvenlik kontrol listesi, `Config.hpp` kod dışa aktarma, ESP32 T8FB `RC_CAL_SAVE_ACK:1` doğrulaması ve PS5 DualSense desteği. |
 
 ---
