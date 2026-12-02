@@ -3,6 +3,125 @@
 ## Sürüm Yönetimi Kuralı (Zorunlu)
 - Yeni sürüm numarası (`vX.Y`) **yalnızca kullanıcı açıkça istediğinde veya mimari/platform düzeyinde büyük ve köklü bir değişiklik yapıldığında** oluşturulur. Normal özellik eklemeleri, profil ayarları ve düzeltmeler mevcut kararlı sürüm olan **`v1.2`** altında sürdürülür.
 
+## Antigravity (Mimar) → Codex (Uygulayıcı) Emir · v1.2 Fizik, Mantık & Bug Düzeltme Paketi · 2 Aralık 2026
+
+- **Rol & Kapsam:** Mimari kararlar ve kök neden analizi **Antigravity** tarafından doğrulandı; uygulama, birim/regresyon test yazımı ve doğrulama koşusu **Codex** sorumluluğundadır.
+- **Başlangıç Referansı:** `main` (`de58907` + bu `HANDOFF.md` güncellemesi).
+- **Sürüm Kuralı:** Tüm düzeltmeler, yorumlar ve raporlar kesinlikle **`v1.2`** altında kalır; yeni sürüm numarası açılmaz.
+- **Öncelik Sırası:** Önce **P0**, ardından **P1**, son olarak **P2** eksiksiz uygulanır. Mevcut tüm testler (`117+` Node, `10+` Python, `146+` E2E) kırılmadan her düzeltme için yeni regresyon testi eklenir.
+
+### P0 — Kritik Fizik, İtki, Çarpışma & Kumanda Hataları
+
+1. **[P0-1] LiPo Batarya DC Akımı vs. Motor Sargı Akımı Çifte Hatası (`sim/sim_airframe_calc.js:610-638, 858-862`, `sim/sim_propulsion.js:126-128`, `sim/sim_physics.js:1549`)**
+   - **Doğrulanmış Kök Neden:** Senkron buck ESC'de PWM görev döngüsü `th` iken motor faz akımı `I_mot`, batarya paket akımı ise `I_batt = th * I_mot` olur (`sim_airframe_calc.js:610` `rEff = rm + th * motorCount * rBatt` ve `:632` `elecPowerW = packVoltageV * totalCurrentA * th` bunu kullanıyor). Ancak:
+     - `sim_airframe_calc.js:631` `packVoltageV = Math.max(2.8 * cells, voc - totalCurrentA * rBatt)` formülünde `I_batt` yerine ölçeklenmemiş faz akımı `totalCurrentA` çıkarıyor -> kısmi gazda gerilim çökmesi `~1/th` kat abartılıyor.
+     - `sim_propulsion.js:127` `hardware` modunda `currentA` alanına motor faz akımını (`ptL.currentPerMotorA + ptR.currentPerMotorA`) yazıyor (oysa `manual` mod `:142` `powerW / V_pack` batarya akımı döndürüyor!) ve `sim_physics.js:1549` batarya `mAh` tüketimini bu faz akımıyla entegre ederek pili seyirde `~2×` hızlı bitiriyor.
+     - `sim_airframe_calc.js:860` `cruiseCurrentA = cruisePt.totalCurrentA` kullandığı için profil kartındaki `estFlightTimeMin` ve `estRangeKm` seyirde yaklaşık yarı yarıya düşük hesaplanıyor.
+   - **Zorunlu Düzeltme:**
+     - `solveBrushlessPropPoint` dönüşüne `packCurrentA = totalCurrentA * th` ekle; `packVoltageV = Math.max(2.8 * cells, voc - packCurrentA * rBatt)` ve `elecPowerW = packVoltageV * packCurrentA` yap (`th = 1` tam gazda `packCurrentA === totalCurrentA`, tam gaz değerleri korunur).
+     - `sim_propulsion.js:127` `currentA` değerini toplam batarya çekiş akımı `(ptL ? ptL.packCurrentA / activeCount : 0) + (ptR ? ptR.packCurrentA / activeCount : 0)` yap (`powerW / packVoltageV` ile tutarlı).
+     - `sim_airframe_calc.js:860` `cruiseCurrentA = Math.max(1.0, hwMode ? cruisePt.packCurrentA : ...)` yap.
+
+2. **[P0-2] RC Kanal Eşlemesinde Orta Gaz (`0`) Anlık Motor Kesintisi Bug'ı (`sim/sim_controls.js:259-260, 272`)**
+   - **Doğrulanmış Kök Neden:** `mapRcChannelsForSim` içinde `Number(src[cfg.throttleCh]) || -1024` (satır 260) ve `Number(src[cfg.armCh]) || -1024` (satır 272) kullanılıyor. JavaScript'te `0` falsy olduğu için gerçek SBUS/T8FB gaz çubuğu tam `%50` (`0`) noktasından geçerken anlık `-1024` (`throttle = 0`) üretip motoru kesiyor; 3 konumlu ARM anahtarında da orta `0` değeri `-1024`'e zorlanıyor.
+   - **Zorunlu Düzeltme:** `const rawOr = (v, fb) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };` kullanarak `0` değerini koru (`src[throttleCh] === 0` -> `throttle === 0.5`, `chOut[2] === 0`; `src[armCh] === 0` -> `chOut[6] === 0`).
+
+3. **[P0-3] Kanat Ucu & Gövde Zemin Çarpışma Fiziği Hataları (`sim/sim_physics.js:601-606, 1569-1577, 1626-1636`)**
+   - **Doğrulanmış Kök Neden:**
+     - `wingHit` (`:1571-1574`) `up - halfSpan * Math.abs(axes.right[2])` ile kanat dihedralini (`wingDihedralDeg`) tamamen yok sayıyor. Varsayılan `SuperNova` (`wingDihedralDeg = 15°`) profilinde kanat uçları `+0.181 m` yukarıda olduğu halde, inişte ~15° yatışta kanat ucu ~18 cm havadayken hatalı **"Kanat ucu zemine çarptı"** kırımı tetikleniyor.
+     - `fuselageClearance` (`:601-606`) sabit 1.4 m uçak kollarını (`0.52`, `-0.58`) ölçeklemeden kullanıyor ve `belly_handlaunch` (`gearHeightM = 0.08 m`) profilinde normal `+8°` flare inişinde kuyruk yüksekliği `0.087 m > 0.08 m` çıkıp gövde inişi tamamlanmadan anında **`bodyHit` ("Gövde zemine çarptı")** kırımı üretiyor.
+   - **Zorunlu Düzeltme:**
+     - `wingHit` için dihedralı kesin 3B projeksiyonla uygula: `const dihRad = (P.wingDihedralDeg || 0) * DEG2RAD; const tipDrop = ax => Math.max(0, halfSpan * (Math.cos(dihRad) * Math.abs(ax.right[2]) - Math.sin(dihRad) * ax.down[2]));` (`wingDihedralDeg === 0` iken eski formülle birebir özdeş).
+     - `fuselageClearance(up, axes, params)` kollarını `scale = clamp(params.wingspanM / 1.4, 0.4, 3.0)` ile ölçekle; `belly_handlaunch` profilinde normal flare/oturuş açısında (`pitchDeg ∈ [-10, +18]`, `|rollDeg| < 25`) karın kayağı teması `gearHit`/`gearCrash` (dikey hız `> 4.2 m/s` veya `badAttitude`) ile değerlendirilsin, yanlış `bodyHit` tetiklenmesin; `taildragger` `+7.5°..+14°` flare'de kuyruk tekerleği varken yanlış `bodyHit` oluşmasın.
+
+4. **[P0-4] İniş Takımı Erken Çıkış Kilidi & Taildragger Ground-Loop Hız Hatası (`sim/sim_physics.js:1256, 1328`, `sim/sim_gear.js:71, 200-206`)**
+   - **Doğrulanmış Kök Neden:**
+     - Hem `sim_physics.js:1328` hem `sim_gear.js:71` `up > gearHeightM` olduğunda tekerlek temasını atlıyor; `+10°..+15°` flare veya `taildragger` oturuşunda arka/ön tekerlek CG'den önce yere değmesine rağmen temas gecikip ani yay darbesi oluşturuyor.
+     - `sim_gear.js:203-205` `groundLoop` hesabında yer hızı yerine `airspeed > 4.0` kullanıyor; pistte duran `taildragger` `> 4 m/s` karşı rüzgarda sahte yalpa torku alıyor.
+   - **Zorunlu Düzeltme:**
+     - `sim_physics.js:1328` ve `sim_gear.js:71` erken çıkış korumasını `gearHeightM + 0.60 * scale` yap (`evaluateLandingGear` içindeki her tekerlek kendi `penetration > 0` kontrolüyle yalnızca gerçek temasta kuvvet üretir; `purelyAirborne = !probeGear.anyContact` korunur).
+     - `sim_gear.js:200-205`: `const groundSpeed = Math.hypot(velNed[0], velNed[1]);` kullanarak `groundLoop` şartını ve ölçeğini `groundSpeed > 4.0` tabanlı yap.
+
+5. **[P0-5] Propulsion & Aerodinamik Tutarlılık Düzeltmeleri (`sim/sim_propulsion.js:149-154, 168-169, 221`, `sim/sim_airframe_calc.js:777, 865-868`, `sim/sim_aero.js:307`)**
+   - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+     - **Faydalı yük trim (`sim_propulsion.js:221`):** `const weightN = (p.totalMassKg ?? p.massKg) * p.gravity;` yap (`payloadMassKg` artık havada trim gazına dahil olsun).
+     - **Durmuş pervane sürüklemesi (`sim_propulsion.js:149-154`):** `ratio <= 0` olunca sıfır yerine, fiziksel olarak mevcut motor(lar) için küçük gerçekçi durgun/windmilling pervane parazit sürüklemesi (`dragStopped ≈ 0.5 * p.rho * disk * 0.016 * uPos * uPos`, `motorCount === 1` için sadece sol, `motorCount === 2` için sol+sağ; çift motorda asimetrik arızada `(dragR - dragL) * 0.24 * p.wingspanM` sürükleme yaw katkısı) ekle; mevcut tüm E2E süzülüş/dead-stick testlerinin geçtiğini doğrula.
+     - **Tek itici P-faktörü işareti (`sim_propulsion.js:168-169`):** `single_pusher` ters dönüşüne göre `const spinSign = isPusher ? -1 : 1; const pFactorYaw = -0.085 * spinSign * thrust * propDiamM * Math.sin(alphaRad);` yap.
+     - **Kalkış koşusu sürüklemesi (`sim_airframe_calc.js:865-868`):** `vRef` hızında `dragAt(vRef)` yerine yer koşusuna uygun `qRef * S * (cd0 + k * cl0 * cl0)` + tekerlek yükü `0.035 * Math.max(0, weightN - qRef * S * cl0)` kullan (imkânsız `L = W` indüklenmiş sürükleme şişmesini kaldır; yüksek rakım/sıcaklıkta `takeoffDistanceM` artış testini `sim_airframe_calc.test.mjs:126` koru).
+     - **Flap ΔC_L özet-fizik eşitliği (`sim_airframe_calc.js:777` vs `sim_aero.js:307`):** 4 iç şerit kanat alanının `~%44`'ünü kaplar; `sim_aero.js:307`'de `clFlap = flapPos * strip.flapWeight * 0.85 * (1 - 0.5 * separation)` (net kanat `ΔC_L ≈ +0.38`) ve `sim_airframe_calc.js:777`'de `clMaxFlap = p?.hasFlaps ? clMax + 0.38 : clMax` yaparak özet kartı stall hızıyla 10 şeritli kanat fiziğini eşitle (`sim_airframe_calc.test.mjs:232-234` `cl1 > cl0 + 0.18` ve `stallSpeedFlapMs < stallSpeed1gMs - 0.8` şartları korunur).
+
+### P1 — Mantık, Durum Senkronizasyonu, Senaryo & Sunucu Hataları
+
+6. **[P1-1] Profil Formu Kirlenmesi, `cruiseSpeedMs` Üzerine Yazma & Saha Dersi Çift Reset (`sim/sim_ui.js:478-491, 526-601, 652-672`)**
+   - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+     - `handleFieldChange` (`:564-576`) kaydetmeden `activeProfile().params` üzerine yazıyor; bu mutasyonu kaldır (canlı uçuş `sim` + `renderer` + özet/karşılaştırma güncellensin, kayıtlı profil nesnesi yalnızca `simSave` / `simApplyTemplate` / `simFactory` / `simImport` ile güncellensin).
+     - `:578-582` içinde `changedKey !== 'cruiseSpeedMs'` (ve `changedKey !== 'propPitchIn'`) korumasını ekle ki kullanıcı `cruiseSpeedMs` yazarken kendi girdisi anında ezilmesin.
+     - `simSave` (`:655-670`) ve `apply()` (`:478-491`) etkileşiminde saha dersindeyken çift `resetFlight()` çağrısını önle (ör. `apply(params, { skipTrainingReset = false })` ve `simSave` sonunda yalnızca `loadProfile()` bir kez `apply` + `resetFlight` yapsın).
+     - **Test Dikkat:** `test_browser_e2e.py:692-714` yeni profilde geçici `thrust.fill("290")` ardından `Kaydet` akışını test eder; `compare(applied)` satır 498–499 `const profile = edited ? params : item.params;` zaten canlı düzenlenen `applied` değerini tabloda gösterdiğinden canlı önizleme davranışı bozulmaz.
+
+7. **[P1-2] `flying_wing` Elevon Diferansiyeli & `configureSource()` Durum Temizliği (`sim/sim_physics.js:1120-1145`, `sim/sim_ui.js:789-799`)**
+   - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+     - `sim_physics.js:1142-1144`: `aileronDiffPct` uçan kanatta (`tailType === 'flying_wing'`) saf burun-aşağı (`uElev < 0`) komutunu kesiyor. `flying_wing` için diferansiyeli yalnızca roll bileşenine uygula (`uRoll` aşağı sapan tarafta `downTravel` ile ölçeklensin, `uElev` simetrik kalsın); diğer tüm kuyruk tiplerinde mevcut `if (leftAileron < 0) leftAileron *= downTravel` davranışı aynen korunsun (`sim_field.test.mjs:125-126` `leftAileron === -0.6` korunur).
+     - `sim_ui.js:789-799`: `configureSource()` içinde `show('simArm', 'ARM')` güncelle; başlangıçta (`lesson` henüz yokken veya kaynak değişiminde) durup dururken uçağı ilerleten gereksiz `sim.step(1 / 240)` yerine (eğer gerçekten FC state senkronu gerekiyorsa sadece `DISARMED` senkronu yap, uçuş süresini / kara kutuyu kirletme).
+
+8. **[P1-3] `sim_scenarios.js` 4 Senaryo Mantık Hatası (`sim/sim_scenarios.js:97-99, 178-179, 210-212, 231, 258, 275-276`)**
+   - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+     - `takeoff` (`:258`): Sabit `0.18` yerine constructor'da `this.startUp = state.pose.up;` kaydedip `pose.up - this.startUp` kullan (tüm `gearType` ve özel `gearHeightM` değerleriyle uyumlu).
+     - `level` (`:97-99, 275-276`): Kapıları `{ north, east: 0, up: 60, yawDeg: 0, radiusM: 5, active: i === 0, passed: false }` ile oluştur; `step()` içinde sıradaki geçilmemiş kapının `active = true`, diğerlerinin `active = false` olmasını sağla ve tüm kapılar geçilince `this.gate = this.gates.length` (negatif `-1` yerine) yap.
+     - `dead_stick` & `single_engine_circuit` (`:178-179, 210-212, 231`): `event.grade === 'crash'` durumunda kesinlikle `0` puan gardı ekle; saha dersleri (`this.lesson.field`) kırımda da tutarlı ders mesajı ve `0` puan üretsin (mevcut `sim_field.test.mjs:134-193` ve `test_scenarios_e2e.mjs` kontratlarını koru).
+
+9. **[P1-4] Gerçek Uçuş UKB Paneli `allowed_models` Varsayılanı & Canlı `Config.hpp` Senkronu (`sim/ukb_rc_ui.js:10-32, 174-187, 217, 262-265, 309-322`, `imu_web.py:2328-2390`, `ukb_config.py:279`)**
+   - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+     - `ukb_rc_ui.js`: `meta` varsayılanına `allowed_models: ['PLANE_FULL_HOUSE_V_TAIL', 'PLANE_FULL_HOUSE', 'PLANE_V_TAIL', 'PLANE_FLYING_WING', 'PLANE_RUDDER_ELEVATOR', 'PLANE_ADVANCED_RUDDER_ELEVATOR']` ekle ve `ukbModelType` seçicisi için ayrı `modelOptions(...)` kullan.
+     - `imu_web.py`: Mevcut `GET /ukb_config/export_hpp` ve `?model_type=` kontratını **%100 koru** (`test_v11_lan_and_ukb.py:128-137` aynen geçmeli!); ek olarak formun canlı (kaydedilmemiş) değerleriyle çakışma-doğrulamalı önizleme/indirme için `POST /ukb_config/export_hpp` (yalnızca salt-okunur C++ metin üretir, diske yazmaz; doğrulama hatasında `400` + JSON hata döner) ekle ve `ukb_rc_ui.js` herhangi bir form alanı değiştiğinde `#ukbHppPreview` ile `Config.hpp İndir` çıktısını canlı form değerleriyle güncel tut (çakışma varsa indirme öncesi uyarı göster).
+     - `ukb_config.py:279` yorum başlığını `// SuperNova UKB v1.2 - PlainFlightController Config.hpp Onerilen Ayarlar` yap (hiçbir test `v1.1` yorum stringini aramıyor).
+
+10. **[P1-5] `imu_web.py` Sunucu Dayanıklılık & LAN Güvenlik Düzeltmeleri (`imu_web.py:22-46, 2244-2249, 2371, 2481-2486`)**
+    - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+      - `_read_body()` (`:2244-2248`): `Content-Length` geçersizse (`ValueError`) veya negatifse veya `65536` bayttan büyükse kontrollü hata döndür (`400` veya `413`), sunucu thread'ini düşürme.
+      - `POST /lan_ukb_policy` (`:2371`): `req_data` `dict` değilse `400` dön; `allow_lan_ukb` değerini `ukb_config._coerce_bool` (veya sıkı `isinstance(v, bool)`) ile ayrıştır (`"false"` stringi `True` olmasın!) ve `ALLOW_LAN_UKB` okuma/yazmasını `state_lock` ile koru.
+      - `POST /reset_rc_minmax` (`:2481-2486`): `if not self._require_ukb_write_access(): return` ekle (`127.0.0.1` lokal çağrılar `200` döner, yetkisiz LAN `403 lan_ukb_locked` alır — `test_server_api.py:165` localhost kullandığından geçer).
+      - `parse_cli_args` (`:39-41`): `--port` için sayısal ve `1..65535` aralık doğrulaması yap (geçersizde açık `ValueError` mesajı).
+
+### P2 — 3B Görselleştirme, Kara Kutu, Ses & Bina Çarpışma Tutarlılığı
+
+11. **[P2-1] 3B İniş Takımı Ayrımı, Dinamik FPV Stall Bandı & Ok Açısı (`wingSweepDeg`) (`sim/sim_renderer.js:1804-1806, 2840-2905, 3660-3664`, `sim/sim_physics.js:1779-1809`)**
+    - **Doğrulanmış Kök Nedenler & Zorunlu Düzeltmeler:**
+      - Burun dikmesi + burun tekerleğini `buildAircraftFuselageData()`'dan ayırıp ayrı mesh/çizim olarak **yalnızca `g.gearType === 'tricycle'`** iken çiz; `g.gearType === 'taildragger'` iken kuyruk altında (`[0, -0.06, 0.50 + tailShiftZ]`) ölçekli kuyruk tekerleği çiz; `g.gearType === 'belly_handlaunch'` iken hiçbir tekerlek çizme!
+      - `sim_physics.js` `status` (veya `performance`) içine `stallSpeed1gMs: P.stallSpeed1gMs` ve `aero` içine `wingDihedralDeg: P.wingDihedralDeg`, `wingSweepDeg: P.wingSweepDeg` ekle (mevcut tüm alanlar korunur).
+      - `sim_renderer.js:3663` FPV HUD sol hız şeridindeki sabit `14.64` yerine dinamik `m.stallSpeed1gMs` (yoksa `14.64` fallback) kullan.
+      - `sim_renderer.js` içinde `wingSweepDeg > 0` olduğunda kanat/eleron/nav/winglet 3B yerleşimini ok açısına göre arkaya kaydır (`wingSweepDeg === 0` iken mevcut tüm matrisler birebir aynı kalır).
+
+12. **[P2-2] Kara Kutu AGL İrtifalı CAS & Debrief Dayanıklılığı (`sim/sim_blackbox.js:23`, `sim/sim_debrief.js:18, 22, 69-72`)**
+    - `sim_blackbox.js:23`: `const agl = Math.max(0, pose.up || 0); const air = computeIsaAtmosphere((params.fieldElevationM || 0) + agl, (params.airTempC ?? 15) - 0.0065 * agl);` yap (`sim_field.test.mjs:21` `(0.7..0.9)` bandı korunur ve tırmanışta CAS artık irtifayla düşer).
+    - `sim_debrief.js`: Boş `samples` erken çıkış koruması ekle; `Math.min(...values)` / `Math.max(...values)` yerine güvenli döngü min/max kullan; `event.kind === 'crash'` iken `event.reason` metnini özet satırında göster (mevcut `Yumuşak iniş` / `Sert iniş` metinlerini ve `sim_field.test.mjs:78-89` kontratını koru).
+
+13. **[P2-3] `sim_audio.js` Dinamik Pervane Devri & Pal Sayısı (`sim/sim_audio.js:195-197`, `sim/sim_physics.js:1758-1778`)**
+    - `sim_physics.js` `propulsion` içine `propMaxRpm: P.propMaxRpm` ve `propBlades: P.propBlades` ekle; `sim_audio.js:195-197` `const maxRpm = Math.max(500, Number(state.propulsion?.propMaxRpm) || 9500);` ve `const blades = Math.max(2, Number(state.propulsion?.propBlades) || 2);` ile dinamik hesaplasın (`sim_audio.test.mjs` uyumlu).
+
+14. **[P2-4] `sim_airfield.js` Çoklu Motor/Kuyruk Bina Çarpışma Kutuları (`sim/sim_airfield.js:68-84`)**
+    - `buildingContact()` içindeki `parts` listesini `params.motorLayout`, `params.tailType`, `params.tailArmRatio` ve `params.wingDihedralDeg` değerlerine göre oluştur (`twin_wing` + `v_tail` + `wingDihedralDeg === 0` için mevcut çarpışma geometrisi birebir korunur; `flying_wing` hayalet kuyrukla, `single_tractor` hayalet kanat motorlarıyla binaya çarpmaz).
+
+### Zorunlu Yeni Regresyon Testleri (Codex Tarafından Eklenecek)
+- **Propulsion & Batarya:** Kısmi gazda `packCurrentA === totalCurrentA * th`, `packVoltageV` düşümü `packCurrentA * rBatt`, `sim_physics` batarya `mAh` tüketimi ile `powerW / packVoltageV` tutarlılığı, `payloadMassKg > 0` iken `solveCruiseTrimThrottle` artışı, durmuş pervanede `drag > 0`, `single_pusher` vs `single_tractor` zıt P-faktörü işareti, flap `ΔC_L` ile `stallSpeedFlapMs` tutarlılığı.
+- **RC & Kontrol:** `mapRcChannelsForSim` `ch[throttleCh] === 0` iken `throttle === 0.5` (motor kesilmez) ve `ch[armCh] === 0` iken `armRawNorm === 0`; `flying_wing` + `aileronDiffPct = 50` iken saf burun-aşağı (`pitch = +1`) simetrik elevon çıktısı.
+- **Çarpışma & İniş Takımı:** `wingDihedralDeg = 15` (SuperNova) inişte 15° yatışta yanlış `wingHit` oluşmaması; `belly_handlaunch` normal `+8°` flare inişinde yanlış `bodyHit` olmaması; `taildragger` dururken `8 m/s` karşı rüzgarda `groundLoop === 0`; flare temasının `up > gearHeightM` noktasında tekerlek değdiğinde başlaması.
+- **Senaryo, Blackbox, Audio, Renderer, Sunucu:** `takeoff` `gearHeightM=0.35` başlangıç puanı `0`; `level` kapılarında `active` bayrağı ve son kapı sonrası güvenli `gate`; `dead_stick` crash -> `0` puan; `FlightRecorder` AGL `0 m` vs `1000 m` CAS farkı; `sim_audio` 3-pal/18000 RPM ölçeklemesi; `VTailRenderer` `belly_handlaunch`/`taildragger` tekerlek ayrımı + dinamik FPV stall bandı; `imu_web.py` `POST /reset_rc_minmax` LAN `403`, bozuk `Content-Length` / dev gövde `400`/`413`, `POST /ukb_config/export_hpp` canlı önizleme `200`/`400`, `POST /lan_ukb_policy` `"false"` -> `False`.
+
+### Değişmez Koruma Kuralları & Teslim Kapıları (Zorunlu)
+1. `plainFlightController/` (`88` izlenen dosya) **KESİNLİKLE DOKUNULMAZ**.
+2. **Sıfır CDN / Harici URL:** `imu_web.py`, `sim/*`, `tests/*` içinde `cdn_violations=0`.
+3. **Sürüm:** Yeni sürüm açılmaz, her şey **`v1.2`** altında kalır.
+4. **Doğrulama Komutları:**
+   - `python -m py_compile imu_web.py ukb_config.py sim_rtx.py`
+   - `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` (tüm mevcut + yeni testler 0 hata)
+   - `node O:\SuperNova\tests\test_physics_e2e.mjs` ve `node O:\SuperNova\tests\test_scenarios_e2e.mjs`
+   - `python -m unittest discover -s O:\SuperNova\tests -p "test_v11*.py" -v`, `test_rc*.py`, `test_field*.py`
+   - `python -u O:\SuperNova\tests\run_e2e.py --mode full --tier all --json O:\SuperNova\tests\full_report.json` (Windows Playwright erişim engeli olursa açıkça raporla, Antigravity doğrulayacak).
+5. **Teslim Raporu:** Bitirdiğinde bu bölümün altına ölçülen gerçek test çıktılarını ve değişen dosya listesini ekle; commit yapabiliyorsan yalnızca `Emir-Gemici <yunusgemici2007@gmail.com>` yazarıyla (`Co-authored-by` olmadan) commit et, yoksa çalışma ağacında temiz bırak.
+
+---
+
 ## SuperNova v1.2 Durum ve Doğrulama Özeti · 2 Aralık 2026
 
 1. **Gerçek `SuperNova` Varsayılan Profili & Kalıcılık (`sim_airframe_calc.js`, `sim_ui.js`, `sim_renderer.js`):**
