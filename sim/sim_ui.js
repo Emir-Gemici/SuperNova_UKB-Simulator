@@ -219,11 +219,7 @@ root.innerHTML = `
 </div>
 <section class="sim-panel"><h2>Uçak profilleri &amp; Donanım Mühendisliği</h2>
   <div class="sim-row">
-    <label>Etkin profil<select id="simProfile"></select></label>
-    <label>Teknofest Hazır Şablon<select id="simTemplate">${options(Object.values(AIRFRAME_TEMPLATES).map(t => [t.id, t.label]))}</select></label>
-    <button type="button" id="simApplyTemplate">Şablonu Forma Yükle</button>
-  </div>
-  <div class="sim-row">
+    <label>Profiller<select id="simProfile"></select></label>
     <label id="nameLabel" hidden>Yeni profil adı<input type="text" id="simProfileName" maxlength="64"></label>
     <button id="simSave">Kaydet / Uygula</button><button id="simNew">Yeni Profil Ekle</button><button id="simDelete">Sil</button>
     <button id="simFactory">Fabrika Varsayılanına Sıfırla</button>
@@ -373,6 +369,30 @@ const VALID_ENUMS = {
   gearType: GEAR_TYPES,
 };
 
+const TPL_PREFIX = '__tpl__:';
+const builtInTemplates = Object.values(AIRFRAME_TEMPLATES).filter(t => t.id !== 'supernova');
+function builtInId(sel) {
+  return typeof sel === 'string' && sel.startsWith(TPL_PREFIX) ? sel.slice(TPL_PREFIX.length) : '';
+}
+function isBuiltInSelection(sel) {
+  const id = builtInId(sel);
+  return Boolean(id && id !== 'supernova' && AIRFRAME_TEMPLATES[id]);
+}
+function builtInDisplayName(tplId) {
+  const tpl = AIRFRAME_TEMPLATES[tplId];
+  return tpl ? tpl.label.split(' (')[0].trim().slice(0, 64) : defaultName;
+}
+function builtInParams(tplId) {
+  const tpl = AIRFRAME_TEMPLATES[tplId];
+  if (!tpl) return factoryParams();
+  return {
+    ...DEFAULT_AIRCRAFT_PARAMS,
+    ...tpl.params,
+    propulsionMode: 'hardware',
+    aeroMode: 'auto',
+  };
+}
+
 function readProfiles(data) {
   if (data?.version !== 1 || !Array.isArray(data.profiles) || !data.profiles.length) throw Error();
   const hasSuperNova = data.profiles.some(item => item?.name === defaultName);
@@ -414,7 +434,7 @@ function readProfiles(data) {
       : DEFAULT_AIRCRAFT_PARAMS.aeroMode;
     const isUntouchedPreviousSuperNova = (
       name === defaultName &&
-      values.surfaceFinish === 'epo_foam' &&
+      (values.surfaceFinish === 'epo_foam' || values.surfaceFinish === 'eps_foam') &&
       Math.abs(values.massKg - 5.5) < 1e-6 &&
       values.airfoilType === 'naca_4412' &&
       values.wingPlanform === 'rectangular' &&
@@ -429,30 +449,58 @@ function readProfiles(data) {
       values.batteryCapacityMah === 8000 &&
       values.propDiameterIn === 12 &&
       values.propPitchInHw === 6 &&
+      values.propBlades === 2 &&
       values.propulsionMode === 'hardware' &&
       values.aeroMode === 'auto'
     );
-    if (isUntouchedPreviousSuperNova) values.surfaceFinish = 'eps_foam';
+    if (isUntouchedPreviousSuperNova) {
+      values.surfaceFinish = 'eps_foam';
+      values.propDiameterIn = 11;
+      values.propPitchInHw = 8.5;
+      values.propBlades = 2;
+    }
     return { name, params: values };
   });
   const selected = !hasSuperNova && data.selected === legacyDefaultName ? defaultName : data.selected;
-  if (!names.has(defaultName) || !names.has(selected)) throw Error();
-  return { version: 1, selected, profiles };
+  if (!names.has(defaultName) || (!names.has(selected) && !isBuiltInSelection(selected))) throw Error();
+  const rawLast = !hasSuperNova && data.lastSaved === legacyDefaultName ? defaultName : data.lastSaved;
+  const lastSaved = typeof rawLast === 'string' && names.has(rawLast)
+    ? rawLast
+    : (names.has(selected) ? selected : defaultName);
+  return { version: 1, selected, lastSaved, profiles };
 }
 
-let library = { version: 1, selected: defaultName, profiles: [{ name: defaultName, params: factoryParams() }] };
+let library = {
+  version: 1,
+  selected: defaultName,
+  lastSaved: defaultName,
+  profiles: [{ name: defaultName, params: factoryParams() }],
+};
 let newProfile = false;
 let needsMigrationPersist = false;
+let factoryConfirmPending = false;
+let factoryConfirmTimer = 0;
+function clearFactoryConfirm() {
+  factoryConfirmPending = false;
+  if (factoryConfirmTimer) {
+    clearTimeout(factoryConfirmTimer);
+    factoryConfirmTimer = 0;
+  }
+  show('simFactory', 'Fabrika Varsayılanına Sıfırla');
+}
 try {
   const raw = localStorage.getItem(storageKey);
   if (raw) {
     const parsed = JSON.parse(raw);
     library = readProfiles(parsed);
-    const oldSn = parsed?.profiles?.find(item => item?.name === defaultName)?.params?.surfaceFinish;
-    const newSn = library.profiles.find(item => item?.name === defaultName)?.params?.surfaceFinish;
+    const oldSn = parsed?.profiles?.find(item => item?.name === defaultName)?.params;
+    const newSn = library.profiles.find(item => item?.name === defaultName)?.params;
     needsMigrationPersist = parsed?.selected !== library.selected ||
       parsed?.profiles?.[0]?.name !== library.profiles?.[0]?.name ||
-      oldSn !== newSn;
+      oldSn?.surfaceFinish !== newSn?.surfaceFinish ||
+      oldSn?.propDiameterIn !== newSn?.propDiameterIn ||
+      oldSn?.propPitchInHw !== newSn?.propPitchInHw ||
+      oldSn?.propBlades !== newSn?.propBlades;
   }
 } catch { show('profileNotice', 'Kayıt okunamadı. SuperNova varsayılan değerleri yüklendi.'); }
 
@@ -460,7 +508,13 @@ function persist(message) {
   try { localStorage.setItem(storageKey, JSON.stringify(library)); show('profileNotice', message); }
   catch { show('profileNotice', 'Profil bu oturumda etkin. Tarayıcı kaydına yazılamadı.'); }
 }
-function activeProfile() { return library.profiles.find(p => p.name === library.selected); }
+function activeProfile() {
+  if (isBuiltInSelection(library.selected)) {
+    const id = builtInId(library.selected);
+    return { name: builtInDisplayName(id), params: builtInParams(id), builtIn: true };
+  }
+  return library.profiles.find(p => p.name === library.selected);
+}
 
 function syncMotorFaultOptions(motorCount) {
   const sel = elements.simMotorFault;
@@ -544,9 +598,12 @@ function apply(params) {
 function compare(params) {
   const body = elements.simComparison;
   body.replaceChildren();
-  const rows = newProfile ? [...library.profiles, { name: elements.simProfileName.value || 'Yeni profil', params }] : library.profiles;
+  const active = activeProfile();
+  const rows = newProfile
+    ? [...library.profiles, { name: elements.simProfileName.value || 'Yeni profil', params }]
+    : (active?.builtIn ? [...library.profiles, active] : library.profiles);
   for (const item of rows) {
-    const edited = !newProfile && item === activeProfile();
+    const edited = !newProfile && item === active;
     const profile = edited ? params : item.params;
     const metrics = computePerformanceMetrics(profile);
     const row = body.insertRow();
@@ -565,9 +622,28 @@ function compare(params) {
 function loadProfile() {
   newProfile = false;
   elements.nameLabel.hidden = true;
-  elements.simProfile.replaceChildren(...library.profiles.map(p => new Option(p.name, p.name)));
+  const customGroup = document.createElement('optgroup');
+  customGroup.label = 'Özel Profiller';
+  const customProfiles = library.profiles.filter(p => p.name !== defaultName);
+  if (customProfiles.length) {
+    customGroup.append(...customProfiles.map(p => new Option(p.name, p.name)));
+  } else {
+    const emptyOpt = new Option('(Henüz özel profil yok)', '');
+    emptyOpt.disabled = true;
+    customGroup.append(emptyOpt);
+  }
+
+  const defaultGroup = document.createElement('optgroup');
+  defaultGroup.label = 'Varsayılan Profiller';
+  const superNovaLabel = AIRFRAME_TEMPLATES.supernova?.label || defaultName;
+  defaultGroup.append(
+    new Option(superNovaLabel, defaultName),
+    ...builtInTemplates.map(t => new Option(t.label, TPL_PREFIX + t.id)),
+  );
+
+  elements.simProfile.replaceChildren(customGroup, defaultGroup);
   elements.simProfile.value = library.selected;
-  elements.simDelete.disabled = library.selected === defaultName;
+  elements.simDelete.disabled = library.selected === defaultName || isBuiltInSelection(library.selected);
   const p = activeProfile().params;
   const applied = apply(p);
   writeFormInputs(applied);
@@ -598,6 +674,7 @@ function formParams() {
 }
 
 function handleFieldChange(changedKey) {
+  clearFactoryConfirm();
   const params = formParams();
   if (!params) return;
 
@@ -644,42 +721,25 @@ elements['sim-hasFlaps'].onchange = () => handleFieldChange('hasFlaps');
 elements['sim-externalPodDrag'].onchange = () => handleFieldChange('externalPodDrag');
 for (const [key] of numericFields) elements['sim-' + key].oninput = () => handleFieldChange(key);
 
-elements.simApplyTemplate.onclick = () => {
-  const tpl = AIRFRAME_TEMPLATES[elements.simTemplate.value];
-  if (!tpl) return;
-  if (tpl.id === 'supernova') {
-    library.selected = defaultName;
-    activeProfile().params = factoryParams();
-    loadProfile();
-    persist(`${defaultName} donanım profili yüklendi ve kaydedildi.`);
-    return;
-  }
-  const profileName = tpl.label.split(' (')[0].trim().slice(0, 64);
-  const next = {
-    ...DEFAULT_AIRCRAFT_PARAMS,
-    ...tpl.params,
-    propulsionMode: 'hardware',
-    aeroMode: 'auto',
-  };
-  const applied = sim.setAircraftParams(next);
-  const savedParams = {
-    ...Object.fromEntries(enumFields.map(([k]) => [k, applied[k]])),
-    hasFlaps: applied.hasFlaps,
-    externalPodDrag: applied.externalPodDrag,
-    ...Object.fromEntries(numericFields.map(([k]) => [k, applied[k]])),
-    propulsionMode: 'hardware',
-    aeroMode: 'auto',
-  };
-  const existing = library.profiles.find(p => p.name === profileName);
-  if (existing) existing.params = savedParams;
-  else library.profiles.push({ name: profileName, params: savedParams });
-  library.selected = profileName;
-  loadProfile();
-  persist(`${profileName} profili yüklendi ve kaydedildi (${applied.maxThrustPerMotorN.toFixed(1)} N/motor).`);
-};
+function uniqueCustomName(base) {
+  const stem = (base || 'Özel Profil').trim().slice(0, 58) || 'Özel Profil';
+  if (!library.profiles.some(p => p.name === stem)) return stem;
+  let idx = 2;
+  while (library.profiles.some(p => p.name === `${stem} (${idx})`)) idx += 1;
+  return `${stem} (${idx})`.slice(0, 64);
+}
 
-elements.simProfile.onchange = () => { library.selected = elements.simProfile.value; loadProfile(); persist('Profil yüklendi.'); };
+elements.simProfile.onchange = () => {
+  clearFactoryConfirm();
+  library.selected = elements.simProfile.value;
+  loadProfile();
+  const msg = isBuiltInSelection(library.selected)
+    ? `Varsayılan profil yüklendi: ${activeProfile().name}`
+    : 'Profil yüklendi.';
+  persist(msg);
+};
 elements.simNew.onclick = () => {
+  clearFactoryConfirm();
   newProfile = true;
   elements.nameLabel.hidden = false;
   elements.simProfileName.value = '';
@@ -689,31 +749,58 @@ elements.simNew.onclick = () => {
   show('profileNotice', 'Yeni profil için bir ad girip Kaydet seçin.');
 };
 elements.simSave.onclick = () => {
+  clearFactoryConfirm();
   const params = formParams();
   if (!params) return;
+  let savedAsCustomFromBuiltIn = false;
   if (newProfile) {
     const name = elements.simProfileName.value.trim();
-    if (!name || library.profiles.some(p => p.name === name)) { show('profileNotice', 'Benzersiz bir profil adı girin.'); return; }
+    if (!name || name.startsWith(TPL_PREFIX) || library.profiles.some(p => p.name === name)) {
+      show('profileNotice', 'Benzersiz bir profil adı girin.');
+      return;
+    }
     library.profiles.push({ name, params });
     library.selected = name;
+  } else if (isBuiltInSelection(library.selected)) {
+    const name = uniqueCustomName(builtInDisplayName(builtInId(library.selected)));
+    library.profiles.push({ name, params });
+    library.selected = name;
+    savedAsCustomFromBuiltIn = true;
   } else {
     activeProfile().params = params;
   }
   const applied = loadProfile();
   activeProfile().params = { ...params, ...Object.fromEntries(numericFields.map(([key]) => [key, applied[key]])),
     propulsionMode: applied.propulsionMode, aeroMode: applied.aeroMode };
-  persist('Profil kaydedildi.');
+  library.lastSaved = library.selected;
+  persist(savedAsCustomFromBuiltIn ? `Özel profil olarak kaydedildi: ${library.selected}` : 'Profil kaydedildi.');
 };
 elements.simDelete.onclick = () => {
-  if (library.selected === defaultName) return;
-  library.profiles = library.profiles.filter(p => p.name !== library.selected);
+  clearFactoryConfirm();
+  if (library.selected === defaultName || isBuiltInSelection(library.selected)) return;
+  const removed = library.selected;
+  library.profiles = library.profiles.filter(p => p.name !== removed);
   library.selected = defaultName;
+  if (library.lastSaved === removed) library.lastSaved = defaultName;
   loadProfile(); persist('Profil silindi.');
 };
 elements.simFactory.onclick = () => {
+  if (!factoryConfirmPending) {
+    const target = library.profiles.some(p => p.name === library.lastSaved) ? library.lastSaved : defaultName;
+    library.selected = target;
+    loadProfile();
+    persist(`En son kaydedilen "${target}" profili yüklendi. Fabrika SuperNova değerlerine sıfırlamak için tekrar basın.`);
+    factoryConfirmPending = true;
+    show('simFactory', 'Fabrika Sıfırlamayı Onayla');
+    factoryConfirmTimer = setTimeout(clearFactoryConfirm, 8000);
+    return;
+  }
+  clearFactoryConfirm();
   library.selected = defaultName;
+  library.lastSaved = defaultName;
   activeProfile().params = factoryParams();
-  loadProfile(); persist('Fabrika değerleri yüklendi.');
+  loadProfile();
+  persist('Fabrika değerleri yüklendi.');
 };
 elements.simExport.onclick = () => {
   const url = URL.createObjectURL(new Blob([JSON.stringify(library, null, 2)], { type: 'application/json' }));
@@ -721,7 +808,7 @@ elements.simExport.onclick = () => {
   link.href = url; link.download = 'supernova-profiller.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
-elements.simImport.onclick = () => elements.simFile.click();
+elements.simImport.onclick = () => { clearFactoryConfirm(); elements.simFile.click(); };
 elements.simFile.onchange = async () => {
   const file = elements.simFile.files[0];
   if (!file) return;

@@ -243,7 +243,7 @@ export const GEAR_TYPES = Object.freeze({
 export const AIRFRAME_TEMPLATES = Object.freeze({
   supernova: Object.freeze({
     id: 'supernova',
-    label: 'SuperNova (5.5 kg · NACA 4412 · 4S 8000 · 3115 900KV 12×6)',
+    label: 'SuperNova (5.5 kg · NACA 4412 · 4S 8000 · 3115 900KV 11×8.5)',
     params: Object.freeze({
       massKg: 5.5,
       payloadMassKg: 0,
@@ -276,8 +276,8 @@ export const AIRFRAME_TEMPLATES = Object.freeze({
       motorKv: 900,
       motorRmOhm: 0.060,
       escMaxCurrentA: 60,
-      propDiameterIn: 12,
-      propPitchInHw: 6,
+      propDiameterIn: 11,
+      propPitchInHw: 8.5,
       propBlades: 2,
       gravity: 9.80665,
     }),
@@ -404,8 +404,8 @@ export const AIRFRAME_TEMPLATES = Object.freeze({
       motorKv: 760,
       motorRmOhm: 0.050,
       escMaxCurrentA: 60,
-      propDiameterIn: 12,
-      propPitchInHw: 6,
+      propDiameterIn: 11,
+      propPitchInHw: 8.5,
       propBlades: 2,
       gravity: 9.80665,
     }),

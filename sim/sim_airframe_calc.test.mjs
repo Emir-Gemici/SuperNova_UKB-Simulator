@@ -359,7 +359,7 @@ test('Planform, wingtip, fuselage, finish, pod drag, washout, tailArm, aileron d
   assert.ok(mLoaded.thrustToWeight < mEmpty.thrustToWeight);
 });
 
-test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 12x6 15deg-dihedral template yield accurate physics and 3D render', () => {
+test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 11x8.5 15deg-dihedral template yield accurate physics and 3D render', () => {
   const sn = AIRFRAME_TEMPLATES.supernova.params;
   const snAero = deriveAeroFromGeometry(sn);
   const a4412Only = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, airfoilType: 'naca_4412' });
@@ -382,9 +382,12 @@ test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 12x6 15deg-dihedral te
   assert.equal(pSn.surfaceFinish, 'eps_foam');
   assert.equal(pSn.gearType, 'tricycle');
   assert.equal(pSn.hasFlaps, false);
+  assert.equal(pSn.propDiameterIn, 11);
+  assert.equal(pSn.propPitchInHw, 8.5);
+  assert.equal(pSn.propBlades, 2);
   assert.equal(sumSn.escLimited, false);
   assert.ok(sumSn.stallSpeed1gMs < 13.5 && sumSn.stallSpeed1gMs > 12.5);
-  assert.ok(sumSn.thrustToWeight > 1.1 && sumSn.maxLevelSpeedMs > 30);
+  assert.ok(sumSn.thrustToWeight > 0.90 && sumSn.thrustToWeight < 1.05 && sumSn.maxLevelSpeedMs > 40);
 
   const glCanvas = makeCompactMockGlCanvas();
   const hudCanvas = makeHudCanvasSpy();

@@ -164,18 +164,18 @@ test('F1: SuperNova ESC safety factors (60A rated -> 72A burst, 81A hard OCP) an
     `Expected propPitchSpeedMs (${baseSummary.propPitchSpeedMs}) > maxLevelSpeedMs (${baseSummary.maxLevelSpeedMs})`
   );
   assert.equal(baseSummary.escBurstCurrentA, 72);
-  assert.ok(baseSummary.staticDemandPerMotorA < 60, `Expected 12x6 static < 60A, got ${baseSummary.staticDemandPerMotorA}`);
+  assert.ok(baseSummary.staticDemandPerMotorA < 60, `Expected 11x8.5 static < 60A, got ${baseSummary.staticDemandPerMotorA}`);
 
-  // 12x8 pushes static current into the 60..72A burst zone -> Burst warning (not undersized)
-  const burstSummary = computeAirframeSummary({ ...base, propPitchInHw: 8 });
+  // 11x10 pushes static current into the 60..72A burst zone -> Burst warning (not undersized)
+  const burstSummary = computeAirframeSummary({ ...base, propPitchInHw: 10 });
   assert.ok(
     burstSummary.staticDemandPerMotorA > 60 && burstSummary.staticDemandPerMotorA <= 72,
-    `Expected 12x8 static current in (60, 72] burst range, got ${burstSummary.staticDemandPerMotorA}`
+    `Expected 11x10 static current in (60, 72] burst range, got ${burstSummary.staticDemandPerMotorA}`
   );
   assert.ok(burstSummary.warnings.some((w) => w.includes('Burst Bölgesinde')));
   assert.equal(burstSummary.warnings.some((w) => w.includes('ESC Kapasitesi Yetersiz')), false);
 
-  // Small 35A ESC on 12x6 exceeds 42A burst limit -> ESC Kapasitesi Yetersiz
+  // Small 35A ESC on 11x8.5 exceeds 42A burst limit -> ESC Kapasitesi Yetersiz
   const undersizedSummary = computeAirframeSummary({ ...base, escMaxCurrentA: 35 });
   assert.ok(undersizedSummary.warnings.some((w) => w.includes('ESC Kapasitesi Yetersiz')));
 
@@ -195,7 +195,7 @@ function stepState(sim, dt = 0.01) {
 test('F2: Cool fast burst is tolerated while hot overload triggers thermal_cut and recovery', () => {
   const base = AIRFRAME_TEMPLATES.supernova.params;
 
-  // Cool fast flight with 12x6 on 46A ESC at 18 m/s cruise -> load in (1.0, 1.2] burst region, airflow cools ESC
+  // Cool fast flight with 11x8.5 on 46A ESC at 18 m/s cruise -> load in (1.0, 1.2] burst region, airflow cools ESC
   const simBurst = new VTailFlightSim(
     { up: 120, airspeedMs: 18, pitchDeg: 2, armed: true, modePos: 2 },
     { ...base, escMaxCurrentA: 46, airTempC: 10 }
@@ -588,8 +588,8 @@ test('F8: LiPo voltage curve, soft LVC derating, and 0% battery motor cutoff int
 test('F9: Current draw accuracy during high-speed unloading, zero-throttle coasting, and manual/hardware parity', () => {
   const base = AIRFRAME_TEMPLATES.supernova.params;
 
-  // True overspeed windmilling past zero-thrust advance speed (55 m/s @ th=1.0, or 30 m/s @ th=0.5) unloads to pure no-load draw (< 100 W)
-  const windmillPt = solveBrushlessPropPoint(base, 1.0, 55, 1.225, 2, { allowBurst: true });
+  // True overspeed windmilling past zero-thrust advance speed (~70 m/s @ th=1.0 for 11x8.5) unloads to pure no-load draw (< 100 W)
+  const windmillPt = solveBrushlessPropPoint(base, 1.0, 72, 1.225, 2, { allowBurst: true });
   assert.equal(windmillPt.thrustPerMotorN, 0);
   assert.ok(windmillPt.elecPowerW < 100, `Zero-thrust windmilling draw should unload cleanly, got ${windmillPt.elecPowerW.toFixed(1)} W`);
 

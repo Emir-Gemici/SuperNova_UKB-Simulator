@@ -1859,19 +1859,45 @@ export class VTailFlightSim {
     this._stepEscThermal(dtSub, finalProp, airspeed);
 
     const effNow = this._effectiveMotorFactors();
+    const cutL = effNow[0] <= 0 && (this._damage.escStateL === 'thermal_cut' || this._damage.escStateL === 'burned');
+    const cutR = effNow[1] <= 0 && (this._damage.escStateR === 'thermal_cut' || this._damage.escStateR === 'burned');
+    let reportedProp = finalProp;
+    if (cutL || cutR) {
+      const nextL = cutL ? 0 : finalProp.left;
+      const nextR = cutR ? 0 : finalProp.right;
+      const curL = cutL ? 0 : (finalProp.motorCurrentL || 0);
+      const curR = cutR ? 0 : (finalProp.motorCurrentR || 0);
+      const prevMotSum = (finalProp.motorCurrentL || 0) + (finalProp.motorCurrentR || 0);
+      const packCur = (cutL && (P.motorCount === 1 || cutR)) || prevMotSum <= 1e-6
+        ? 0
+        : (finalProp.currentA || 0) * ((curL + curR) / prevMotSum);
+      reportedProp = {
+        ...finalProp,
+        left: nextL,
+        right: nextR,
+        totalThrustN: nextL + nextR,
+        motorCurrentL: curL,
+        motorCurrentR: curR,
+        escCurrentMaxA: Math.max(curL, curR),
+        currentA: packCur,
+        powerW: (finalProp.packVoltageV || 0) * packCur,
+        rpmL: cutL ? 0 : (finalProp.rpmL || 0),
+        rpmR: cutR ? 0 : (finalProp.rpmR || 0),
+      };
+    }
     const rL = P.propulsionMode === 'hardware'
-      ? Math.round(finalProp.rpmL || 0)
+      ? Math.round(reportedProp.rpmL || 0)
       : Math.round(P.propMaxRpm * (effNow[0] > 0 ? activeL : 0));
     const rR = P.motorCount === 2
       ? (P.propulsionMode === 'hardware'
-          ? Math.round(finalProp.rpmR || 0)
+          ? Math.round(reportedProp.rpmR || 0)
           : Math.round(P.propMaxRpm * (effNow[1] > 0 ? activeR : 0)))
       : 0;
     const activeRpm = P.motorCount === 1
       ? rL
       : (rL > 0 && rR > 0 ? Math.round(0.5 * (rL + rR)) : Math.max(rL, rR));
     this._batteryUsedMah += (finalProp.currentA * dtSub * 1000) / 3600;
-    this._lastProp = finalProp;
+    this._lastProp = reportedProp;
     this._lastAero = finalAero;
     this._lastSurfaces = {
       leftAileron: ctrl.leftAileron,
@@ -1883,8 +1909,8 @@ export class VTailFlightSim {
       uRud: ctrl.uRud,
       flapPos: ctrl.flapPos,
       throttle: ctrl.throttleOut,
-      motor1ThrustN: finalProp.left,
-      motor2ThrustN: finalProp.right,
+      motor1ThrustN: reportedProp.left,
+      motor2ThrustN: reportedProp.right,
       propRpm: activeRpm,
     };
 
