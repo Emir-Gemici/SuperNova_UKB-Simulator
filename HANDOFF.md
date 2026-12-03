@@ -3,7 +3,29 @@
 ## Sürüm Yönetimi Kuralı (Zorunlu)
 - Yeni sürüm numarası (`vX.Y`) **yalnızca kullanıcı açıkça istediğinde veya mimari/platform düzeyinde büyük ve köklü bir değişiklik yapıldığında** oluşturulur. Normal özellik eklemeleri, profil ayarları ve düzeltmeler mevcut kararlı sürüm olan **`v1.2`** altında sürdürülür.
 
-## Antigravity (Mimar) → Codex (Uygulayıcı) Emir · v1.2 Fizik, Mantık & Bug Düzeltme Paketi · 2 Aralık 2026
+## Güncel Durum & Devir Özeti · SuperNova v1.2 (3 Aralık 2026)
+
+- **Aktif Dal & Referans Commit:** `main` · **`567c4cd`** (`origin/main` ile senkron; açık P0–P2 kalemi veya yarım kalan Codex işi yoktur).
+- **Codex Kotası & Tamamlanma Durumu:** Codex, `cf3b7ab` sonrası P0–P2 (`14` kalem) uygulama ve Node/Python regresyon testlerini tamamladıktan sonra Windows Playwright tarayıcı doğrulaması aşamasında kotaya takıldı. Kalan tam WebGL2 tarayıcı doğrulaması ile kullanıcı tarafından istenen tüm ek düzeltme ve özellikler Antigravity tarafından tamamlanıp `bfe44fc`, `8d36018` ve `567c4cd` commit'leriyle `origin/main` dalına işlendi.
+- **Güncel `SuperNova` Varsayılan Profili (`AIRFRAME_TEMPLATES.supernova`):**
+  - `5.5 kg`, `1.4 m` kanat açıklığı, `0.35 m²` kanat alanı, `NACA 4412`, dikdörtgen planform, `15°` 3B dihedral, üstten montaj, flapsız, **EPS köpük (`eps_foam`, `6.0g` kanat limiti, `frictionScale: 1.24`)**, `45°` V-kuyruk, `tricycle` iniş takımı, çift kanat üstü **3115 900 KV** (`Rm=0.060 Ω`), `2×60 A` ESC (`72 A` burst / `81 A` OCP), `4S 8000 mAh` LiPo, **`11×8.5` 2-pal pervane**.
+  - Simülasyon performans özeti (`11×8.5` 2-pal): `25.47 N/motor` statik itki (toplam `50.93 N`, `T/W 0.94`), `57.77 A/motor` statik akım (`115.53 A` paket, `60 A` ESC altında güvenli), düz uçuş maks `152.2 km/sa`, hatve hızı `174.4 km/sa`, seyir (`88 km/sa`) `14.64 A` / `26.2 dk` uçuş süresi / `39.3 km` menzil, maks tırmanma `+13.39 m/s`, kalkış koşusu `14 m`.
+  - Eski tarayıcı `localStorage` kayıtlarındaki dokunulmamış `SuperNova` / `Varsayılan` (`epo_foam`, `12×6`) profilleri açılışta otomatik olarak `eps_foam` + `11×8.5` 2-pal değerlerine taşınır; kullanıcının düzenlediği veya özel profiller korunur.
+- **Son Commit Geçmişi (`v1.2`, kronolojik):**
+  - `bfe44fc`: P0–P2 (`14` kalem) kapanışı + gerçekçi bileşen arızaları (`prop_strike`, kanat `scraped`/`broken`, havada G kırılması, `gear = 'collapsed'`), ESC burst/termal ODE (`throttling` / `thermal_cut` / `burned`), KVL/windmilling/süzülüş akım düzeltmeleri, LiPo SoC eğrisi (`4.18 V → 3.20 V`) + `%0` batarya motor kesimi (`batteryDepleted`), `> 200 m` yoğunluk düşümü, dinamik `stallSpeed1gMs` önayarları, kaçınan Teknofest `combat` kilidi (`±10° / ±8°`, `20–130 m`), tek bakışta sıfır kaydırmalı kokpit (`sim_failures.test.mjs` F1–F10).
+  - `8d36018`: `eps_foam` (**EPS Köpük Gövde (Strafor)**) yüzey kaplaması ve `SuperNova` varsayılan göçü.
+  - `567c4cd`: `SuperNova` varsayılan pervanesi **`11×8.5` 2-pal** + otomatik geçişi; ayrı `Teknofest Hazır Şablon` menüsünün kaldırılıp `#simProfile` altında **`Özel Profiller`** ve **`Varsayılan Profiller`** `<optgroup>` gruplarının birleştirilmesi; `Fabrika Varsayılanına Sıfırla` düğmesi için 2 aşamalı güvenli davranış (1. tık `lastSaved` profilini yükler, 2. onay tıkı fabrika `SuperNova`'ya döner); `sim_physics.js` `thermal_cut`/`burned` geçiş karesi telemetri sıfırlama düzeltmesi.
+- **Son Ölçülen Doğrulama Kapıları (`567c4cd` sonrası):**
+  - `python -m py_compile imu_web.py ukb_config.py sim_rtx.py tests/test_browser_e2e.py` → çıkış kodu **0**
+  - `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` → **140/140 PASS** (`fail=0`, `skipped=0`)
+  - Python birim testleri (`test_v11*.py` `7/7`, `test_rc*.py` `4/4`, `test_field*.py` `3/3`) → **14/14 OK**
+  - Tam Playwright WebGL2 E2E (`run_e2e.py --mode full --tier all`) → **146/146 PASS** (`test_server_api.py` `19/19`, `test_physics_e2e.mjs` `62/62`, `test_scenarios_e2e.mjs` `11/11`, `test_browser_e2e.py` `54/54`, `WebGL 2.0 / WebKit WebGL`, `cdn_violations=0`, `py=8`, `js=30`)
+  - Firmware koruması: `plainFlightController/` (`88` izlenen dosya) **0 değişiklik**.
+- **Sonraki Oturum / Codex Kuralları:** Sürüm `v1.2` korunur (yeni sürüm numarası açılmaz), `plainFlightController/` kesinlikle dokunulmaz, `cdn_violations=0`, git yazarı `Emir-Gemici <yunusgemici2007@gmail.com>` (`Co-authored-by` yok), geçici `tests/full_report.json` commit edilmez.
+
+---
+
+## Arşivlenmiş Emir (Tamamlandı · bfe44fc–567c4cd) · v1.2 Fizik, Mantık & Bug Düzeltme Paketi · 2 Aralık 2026
 
 - **Rol & Kapsam:** Mimari kararlar ve kök neden analizi **Antigravity** tarafından doğrulandı; uygulama, birim/regresyon test yazımı ve doğrulama koşusu **Codex** sorumluluğundadır.
 - **Başlangıç Referansı:** `main` (`de58907` + bu `HANDOFF.md` güncellemesi).
