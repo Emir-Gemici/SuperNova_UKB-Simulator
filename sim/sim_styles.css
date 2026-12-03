@@ -1,44 +1,71 @@
 #secSim { --sim-line: #304256; --sim-panel: #111e2b; --sim-ink: #e6f0f5; --sim-accent: #79dfc1; color: var(--sim-ink); min-width: 0; }
 #secSim [hidden], #secSim.hidden { display: none; }
 #secSim * { box-sizing: border-box; }
-#secSim .sim-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(235px, 285px); gap: 12px; align-items: start; }
-#secSim .sim-panel { border: 1px solid var(--sim-line); background: var(--sim-panel); border-radius: 8px; padding: 14px; min-width: 0; }
-#secSim h2, #secSim h3 { margin: 0 0 12px; color: var(--sim-ink); font-weight: 650; }
-#secSim h2 { font-size: 19px; }
-#secSim h3, #secSim summary { font-size: 15px; }
+#secSim .sim-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 305px); gap: 8px; align-items: start; }
+#secSim .sim-panel { border: 1px solid var(--sim-line); background: var(--sim-panel); border-radius: 7px; padding: 8px 10px; min-width: 0; }
+#secSim h2, #secSim h3 { margin: 0 0 6px; color: var(--sim-ink); font-weight: 650; }
+#secSim h2 { font-size: 16px; }
+#secSim h3, #secSim summary { font-size: 13px; }
 #secSim summary { font-weight: 650; cursor: pointer; }
-#secSim .sim-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; min-height: 210px; overflow: hidden; background: #0a1420; border-radius: 5px; }
+#secSim .sim-cockpit-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+#secSim .sim-cockpit-bar, #secSim .sim-cam-bar { margin: 0; gap: 5px; align-items: center; }
+#secSim .sim-inline-field { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
+#secSim .sim-inline-field select { width: auto; max-width: 240px; padding: 3px 6px; font-size: 12px; }
+#secSim .sim-cam-bar button { padding: 3px 7px; font-size: 11.5px; }
+#secSim .sim-vol-wrap { font-size: 11.5px; gap: 4px; }
+#secSim .sim-gpu-tag { margin: 0; font-size: 11px; white-space: nowrap; }
+#secSim .sim-stage { position: relative; width: 100%; height: clamp(220px, 43vh, 430px); min-height: 210px; overflow: hidden; background: #0a1420; border-radius: 5px; border: 1px solid #1e3144; }
 #secSim canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; background: transparent; align-self: auto; }
-#secSim #simDebrief canvas { position: static; width: 100%; height: 246px; background: #101923; }
-#secSim #simDebrief { margin: 12px 0; }
-#secSim .sim-row, #secSim .sim-fields { display: flex; flex-wrap: wrap; gap: 9px; align-items: end; margin: 10px 0; }
+#secSim #simDebrief canvas { position: static; width: 100%; height: 220px; background: #101923; }
+#secSim #simDebrief { margin: 8px 0; }
+#secSim .sim-hangar-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0; }
+#secSim .sim-hangar-bar .sim-note { margin: 0; }
+#secSim .sim-row, #secSim .sim-fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; margin: 6px 0; }
+#secSim .sim-compact-row { margin: 4px 0; align-items: center; }
+#secSim .sim-grow { flex: 1 1 130px; }
 #secSim .sim-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-#secSim label { display: grid; gap: 4px; color: #c4d3e1; font-size: 13px; }
-#secSim .sim-check { display: inline-flex; align-items: center; gap: 6px; }
+#secSim label { display: grid; gap: 2px; color: #c4d3e1; font-size: 12px; }
+#secSim .sim-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
 #secSim input, #secSim select, #secSim textarea, #secSim button { font: inherit; accent-color: var(--sim-accent); }
-#secSim select, #secSim input:not([type=range]):not([type=checkbox]), #secSim textarea { color: var(--sim-ink); background: #0b1723; border: 1px solid var(--sim-line); border-radius: 4px; padding: 6px 8px; min-width: 0; max-width: 100%; }
+#secSim select, #secSim input:not([type=range]):not([type=checkbox]), #secSim textarea { color: var(--sim-ink); background: #0b1723; border: 1px solid var(--sim-line); border-radius: 4px; padding: 4px 7px; min-width: 0; max-width: 100%; }
 #secSim select, #secSim input[type=range], #secSim textarea { width: 100%; }
-#secSim button { background: #1e3243; border: 1px solid #456076; color: var(--sim-ink); padding: 6px 10px; border-radius: 4px; cursor: pointer; }
+#secSim button { background: #1e3243; border: 1px solid #456076; color: var(--sim-ink); padding: 4px 9px; border-radius: 4px; cursor: pointer; font-size: 12.5px; }
 #secSim button[aria-pressed=true] { border-color: var(--sim-accent); color: var(--sim-accent); }
 #secSim button:disabled { opacity: .5; cursor: default; }
-#secSim fieldset { border: 0; padding: 0; margin: 8px 0; min-width: 0; }
-#secSim .sim-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 10px; margin: 12px 0; }
-#secSim .sim-metrics dt { color: #a9bed0; font-size: 12px; }
-#secSim .sim-metrics dd { margin: 3px 0 0; font-variant-numeric: tabular-nums; font-weight: 650; }
+#secSim fieldset { border: 0; padding: 0; margin: 4px 0; min-width: 0; }
+#secSim .sim-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 5px; margin: 6px 0; }
+#secSim .sim-metrics dt { color: #a9bed0; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#secSim .sim-metrics dd { margin: 1px 0 0; font-variant-numeric: tabular-nums; font-weight: 650; font-size: 12.5px; }
 #secSim .sim-instruments {
-  grid-template-columns: minmax(0, 1.65fr) repeat(3, minmax(0, 1fr));
-  gap: 1px; margin: 10px 0 4px; padding: 1px;
+  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
+  gap: 1px; margin: 2px 0 4px; padding: 1px;
   background: var(--sim-line); border-radius: 5px; overflow: hidden;
 }
-#secSim .sim-instruments > div { padding: 6px 10px; background: #0b1723; }
-#secSim .sim-instruments dd { font-size: 13px; }
-#secSim .sim-instruments output { font-size: 17px; }
+#secSim .sim-instruments > div { padding: 4px 8px; background: #0b1723; }
+#secSim .sim-instruments dd { font-size: 12px; }
+#secSim .sim-instruments output { font-size: 15.5px; }
+#secSim .sim-telemetry-grid { grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 4px; margin: 5px 0; }
+#secSim .sim-telemetry-grid > div { padding: 3px 6px; background: #0b1723; border: 1px solid #203244; border-radius: 4px; }
+#secSim .sim-telemetry-grid > div.sim-tile-warn { border-color: #d97706; background: #261c0b; color: #fde68a; }
+#secSim .sim-telemetry-grid > div.sim-tile-crit { border-color: #dc2626; background: #2b1014; color: #fecaca; }
+#secSim .sim-coach-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 0; }
+#secSim .sim-coach { flex: 1 1 320px; padding: 5px 9px; margin: 0; border-left: 3px solid var(--sim-accent); background: #132e32; color: #d3f3ea; font-size: 12px; }
+#secSim .sim-result-pill { margin: 0; font-size: 12px; font-weight: 650; padding: 4px 8px; background: #0b1723; border: 1px solid #233b4d; border-radius: 4px; }
+#secSim .sim-em-details { margin-top: 2px; }
+#secSim .sim-em-details summary { font-size: 12px; color: #9ec5da; }
+#secSim .sim-em-grid { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 4px; margin: 4px 0 0; }
+#secSim .sim-em-grid > div { padding: 3px 6px; background: #0b1723; border: 1px solid #1e3042; border-radius: 4px; }
 #secSim #speed { color: var(--sim-accent); }
-#secSim .sim-kmh { display: inline-block; color: #b7cbd9; font-size: 12px; white-space: nowrap; }
+#secSim .sim-kmh { display: inline-block; color: #b7cbd9; font-size: 11px; white-space: nowrap; }
 #secSim .sim-kmh output { font-size: inherit; }
-#secSim .sim-coach { padding: 9px 12px; margin: 10px 0 0; border-left: 3px solid var(--sim-accent); background: #132e32; color: #d3f3ea; }
-#secSim .sim-note { color: #acc0d0; margin: 8px 0; font-size: 13px; }
-#secSim .sim-status { color: var(--sim-accent); }
+#secSim .sim-note { color: #acc0d0; margin: 4px 0; font-size: 12px; }
+#secSim .sim-micro-note { font-size: 11px; line-height: 1.25; margin: 3px 0; }
+#secSim .sim-status { color: var(--sim-accent); margin: 3px 0; font-size: 12px; }
+#secSim .sim-status-strip p { margin: 2px 0; font-size: 11.5px; }
+#secSim .sim-stick-grid, #secSim .sim-wind-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; margin: 4px 0; }
+#secSim .sim-check-row { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 4px 0; }
+#secSim .sim-subpanel { margin-top: 6px; padding-top: 6px; border-top: 1px solid #223548; }
+#secSim .sim-subpanel h3 { margin: 0 0 4px; font-size: 12.5px; color: #9ec5da; text-transform: uppercase; letter-spacing: .03em; }
 #secSim .sim-scroll { overflow-x: auto; }
 #secSim table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 8px; }
 #secSim th, #secSim td { padding: 6px 8px; border-bottom: 1px solid var(--sim-line); text-align: right; font-variant-numeric: tabular-nums; }
@@ -60,7 +87,7 @@
 #secSim .sim-warn-item { padding: 7px 10px; border-left: 3px solid #f59e0b; background: #2c200e; color: #fde68a; font-size: 12.5px; border-radius: 4px; }
 @media (max-width: 800px) {
   #secSim .sim-workspace { grid-template-columns: minmax(0, 1fr); }
-  #secSim .sim-panel { padding: 10px; }
+  #secSim .sim-panel { padding: 8px; }
 }
 @media (max-width: 570px) {
   #secSim .sim-instruments { grid-template-columns: repeat(2, minmax(0, 1fr)); }

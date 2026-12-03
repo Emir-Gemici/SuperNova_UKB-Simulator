@@ -542,16 +542,42 @@ export function computeIsaAtmosphere(elevationM = 0, tempC = 15) {
   };
 }
 
+export function computeLipoCellVoc(socFrac = 0.5) {
+  const s = clamp(Number.isFinite(Number(socFrac)) ? Number(socFrac) : 0.5, 0, 1);
+  const pts = [
+    [0.00, 3.20],
+    [0.05, 3.48],
+    [0.20, 3.68],
+    [0.50, 3.82],
+    [0.85, 3.98],
+    [1.00, 4.18],
+  ];
+  for (let i = 1; i < pts.length; i++) {
+    const [s1, v1] = pts[i];
+    if (s <= s1) {
+      const [s0, v0] = pts[i - 1];
+      const u = (s - s0) / Math.max(1e-6, s1 - s0);
+      return v0 + u * (v1 - v0);
+    }
+  }
+  return 4.18;
+}
+
 /**
  * Solve steady torque-balance operating point (motor + LiPo + ESC + UIUC/APC prop)
  * for one active motor in a multi-motor pack at throttle [0..1] and forwardSpeedMs.
  */
-export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.225, activeMotorCount = null) {
+export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.225, activeMotorCount = null, opts = null) {
   const cells = clamp(Number(cfg?.batteryCellsS) || 6, 2, 14);
   const mAh = clamp(Number(cfg?.batteryCapacityMah) || 6000, 500, 40000);
   const kv = clamp(Number(cfg?.motorKv) || 525, 100, 5000);
   const rm = clamp(Number(cfg?.motorRmOhm) || 0.050, 0.005, 0.5);
   const escMaxA = clamp(Number(cfg?.escMaxCurrentA) || 80, 10, 300);
+  const escBurstA = escMaxA * 1.20;
+  const escHardA = escMaxA * 1.35;
+  const allowBurst = Boolean(opts?.allowBurst);
+  const escThermalScale = Number.isFinite(opts?.escThermalScale) ? clamp(opts.escThermalScale, 0, 1) : 1;
+  const capA = allowBurst ? escHardA * escThermalScale : escMaxA;
   const dIn = clamp(Number(cfg?.propDiameterIn) || 11, 3, 36);
   const pIn = clamp(Number(cfg?.propPitchInHw ?? cfg?.propPitchIn) || 9, 2, 30);
   const blades = clamp(Math.round(Number(cfg?.propBlades) || 2), 2, 4);
@@ -567,15 +593,18 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const tempC = Number.isFinite(cfg?.airTempC) ? cfg.airTempC : 15;
   const speedOfSound = Math.sqrt(1.4 * 287.058 * (clamp(tempC, -40, 55) + 273.15));
 
-  const voc = 3.85 * cells;
-  if (th <= 0.001 || motorCount <= 0) {
+  const cellVoc = Number.isFinite(opts?.cellVocV) ? clamp(opts.cellVocV, 2.8, 4.25) : 3.85;
+  const voc = cellVoc * cells;
+  if (th <= 0.001 || motorCount <= 0 || (allowBurst && escThermalScale <= 0.001)) {
     return {
       rpm: 0,
       nRevS: 0,
       thrustPerMotorN: 0,
       totalThrustN: 0,
       currentPerMotorA: 0,
+      rawCurrentPerMotorA: 0,
       totalCurrentA: 0,
+      packCurrentA: 0,
       packVoltageV: voc,
       elecPowerW: 0,
       shaftPowerW: 0,
@@ -583,7 +612,11 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
       propTorqueNm: 0,
       zeroThrustSpeedMs: 0,
       tipMach: 0,
-      escLimited: false,
+      escLimited: allowBurst && escThermalScale <= 0.001,
+      escOverloaded: false,
+      escBurstCurrentA: escBurstA,
+      escHardLimitA: escHardA,
+      escLoadRatio: 0,
       advanceRatio: 0,
     };
   }
@@ -595,7 +628,8 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const cp0 = Math.pow(blades / 2, 0.78) * (0.018 + 0.072 * Math.pow(pd, 1.35));
   const j0 = 1.14 * pd;
 
-  const rBatt = cells * 0.004 * (5000 / mAh);
+  const rBattScale = Number.isFinite(opts?.rBattScale) ? clamp(opts.rBattScale, 0.5, 4.0) : 1.0;
+  const rBatt = cells * 0.004 * (5000 / mAh) * rBattScale;
   const kt = 30 / (Math.PI * kv);
   const i0 = 1.2 * Math.pow(kv / 600, 0.5);
   const nMaxNoLoad = (voc * th * kv) / 60;
@@ -603,16 +637,19 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   function evalAtRev(n) {
     const J = n > 1e-4 ? v / (n * D) : 99;
     const x = clamp(J / j0, 0, 2.0);
-    const cp = cp0 * Math.max(0.18, 1 - 0.78 * Math.pow(x, 2.1));
+    const cp = x <= 1.0
+      ? cp0 * Math.max(0.10, 1 - 0.90 * Math.pow(x, 2.1))
+      : cp0 * Math.max(0, 0.10 * (1 - (x - 1.0) / 0.25));
     const qProp = (rhoSafe * n * n * Math.pow(D, 5) * cp) / (2 * Math.PI);
     const backEmf = (n * 60) / kv;
-    // PWM buck-effective motor terminal voltage with shared pack sag
-    const rEff = rm + th * motorCount * rBatt;
+    // PWM buck-effective motor terminal voltage: V_mot = th*(Voc - rBatt*th*motorCount*iMot)
+    const rEff = rm + th * th * motorCount * rBatt;
     const iRaw = Math.max(0, (th * voc - backEmf) / Math.max(1e-4, rEff));
-    const escLimited = iRaw > escMaxA;
-    const iMot = Math.min(escMaxA, iRaw);
+    const escOverloaded = iRaw > escMaxA;
+    const escLimited = allowBurst ? (iRaw > capA || escThermalScale < 0.995) : escOverloaded;
+    const iMot = Math.min(capA, iRaw);
     const qMot = kt * Math.max(0, iMot - i0);
-    return { diff: qMot - qProp, iMot, escLimited, J, x, cp, qProp };
+    return { diff: qMot - qProp, iMot, iRaw, escOverloaded, escLimited, J, x, cp, qProp };
   }
 
   let lo = 0;
@@ -628,8 +665,9 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const ct = pt.x >= 1 ? 0 : ct0 * (1 - Math.pow(pt.x, 1.75));
   const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * Math.pow(D, 4) * ct);
   const totalCurrentA = pt.iMot * motorCount;
-  const packVoltageV = Math.max(2.8 * cells, voc - totalCurrentA * rBatt);
-  const elecPowerW = packVoltageV * totalCurrentA * th;
+  const packCurrentA = totalCurrentA * th;
+  const packVoltageV = Math.max(2.8 * cells, voc - packCurrentA * rBatt);
+  const elecPowerW = packVoltageV * packCurrentA;
   const shaftPowerPerMotorW = 2 * Math.PI * nRevS * pt.qProp;
   const shaftPowerW = shaftPowerPerMotorW * motorCount;
   const usefulPowerW = thrustPerMotorN * motorCount * v;
@@ -641,7 +679,9 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
     thrustPerMotorN,
     totalThrustN: thrustPerMotorN * motorCount,
     currentPerMotorA: pt.iMot,
+    rawCurrentPerMotorA: pt.iRaw,
     totalCurrentA,
+    packCurrentA,
     packVoltageV,
     elecPowerW,
     shaftPowerW,
@@ -650,6 +690,10 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
     zeroThrustSpeedMs: nRevS * D * j0,
     tipMach: (nRevS * Math.PI * D) / speedOfSound,
     escLimited: pt.escLimited,
+    escOverloaded: pt.escOverloaded,
+    escBurstCurrentA: escBurstA,
+    escHardLimitA: escHardA,
+    escLoadRatio: escMaxA > 0 ? pt.iRaw / escMaxA : 0,
     advanceRatio: pt.J,
   };
 }
@@ -774,7 +818,7 @@ export function computeAirframeSummary(p) {
 
   const wingLoadingKgM2 = effectiveMassKg / S;
   const stallSpeed1gMs = Math.sqrt((2 * weightN) / (rho * S * clMax));
-  const clMaxFlap = p?.hasFlaps ? clMax + 0.42 : clMax;
+  const clMaxFlap = p?.hasFlaps ? clMax + 0.38 : clMax;
   const stallSpeedFlapMs = Math.sqrt((2 * weightN) / (rho * S * clMaxFlap));
   const stallSpeed55BankMs = stallSpeed1gMs * Math.sqrt(1 / Math.cos(55 * DEG2RAD));
   const cornerSpeedMs = stallSpeed1gMs * Math.sqrt(4.0);
@@ -797,6 +841,10 @@ export function computeAirframeSummary(p) {
   };
 
   const staticHw = solveBrushlessPropPoint(p, 1, 0, rho, motorCount);
+  const staticHwBurst = solveBrushlessPropPoint(p, 1, 0, rho, motorCount, { allowBurst: true });
+  const escMaxA = clamp(Number(p?.escMaxCurrentA) || 80, 10, 300);
+  const escBurstCurrentA = escMaxA * 1.20;
+  const staticDemandPerMotorA = staticHwBurst.rawCurrentPerMotorA;
   const pitchSpeedMs = hwMode
     ? solveBrushlessPropPoint(p, 1, optCruiseSpeedMs, rho, motorCount).zeroThrustSpeedMs
     : manualPitchSpeedMs();
@@ -837,6 +885,9 @@ export function computeAirframeSummary(p) {
       else hi = mid;
     }
   }
+  const propPitchSpeedMsOut = hwMode
+    ? solveBrushlessPropPoint(p, 1, maxLevelSpeedMs ?? optCruiseSpeedMs, rho, motorCount).zeroThrustSpeedMs
+    : pitchSpeedMs;
 
   // Cruise electrical & endurance estimate at optCruiseSpeedMs
   const targetCruise = clamp(Number(p?.cruiseSpeedMs) || optCruiseSpeedMs, stallSpeed1gMs * 1.05, Math.max(stallSpeed1gMs * 1.1, maxLevelSpeedMs ?? optCruiseSpeedMs));
@@ -857,14 +908,18 @@ export function computeAirframeSummary(p) {
   }
   const cruisePt = solveBrushlessPropPoint(p, Math.pow(cruiseHi, 0.75), targetCruise, rho, motorCount);
   const capAh = clamp(Number(p?.batteryCapacityMah) || 6000, 500, 40000) * 0.001 * 0.80;
-  const cruiseCurrentA = Math.max(1.0, hwMode ? cruisePt.totalCurrentA : (dragCruise * targetCruise) / (0.65 * 3.85 * (Number(p?.batteryCellsS) || 6)));
+  const cruiseCurrentA = Math.max(1.0, hwMode ? cruisePt.packCurrentA : (dragCruise * targetCruise) / (0.65 * 3.85 * (Number(p?.batteryCellsS) || 6)));
   const estFlightTimeMin = (capAh / cruiseCurrentA) * 60;
   const estRangeKm = (estFlightTimeMin * 60 * targetCruise) / 1000;
 
   // Ground roll distance to 1.15 * Vstall
   const vLo = 1.15 * stallSpeed1gMs;
   const vRef = 0.7 * vLo;
-  const aNetRoll = Math.max(0.4, (totalMaxThrustAt(vRef) - dragAt(vRef) - 0.035 * weightN) / effectiveMassKg);
+  const qSRef = 0.5 * rho * vRef * vRef * S;
+  const clGround = Number.isFinite(p?.cl0) ? p.cl0 : 0.22;
+  const rollingDrag = 0.035 * Math.max(0, weightN - qSRef * clGround);
+  const aeroDrag = qSRef * (cd0 + k * clGround * clGround);
+  const aNetRoll = Math.max(0.4, (totalMaxThrustAt(vRef) - aeroDrag - rollingDrag) / effectiveMassKg);
   const takeoffDistanceM = p?.gearType === 'belly_handlaunch' ? 0 : (vLo * vLo) / (2 * aNetRoll);
 
   const tailArmRatio = clamp(Number.isFinite(p?.tailArmRatio) ? p.tailArmRatio : 1.0, 0.70, 1.45);
@@ -881,8 +936,16 @@ export function computeAirframeSummary(p) {
   if (thrustToWeight < 0.35) {
     warnings.push(`Düşük İtki/Ağırlık (${thrustToWeight.toFixed(2)}): Yetersiz tırmanma ve uzun kalkış mesafesi.`);
   }
-  if (hwMode && staticHw.escLimited) {
-    warnings.push(`ESC Akım Limiti Devrede: İstek ${Number(p?.escMaxCurrentA || 80).toFixed(0)} A ile sınırlanıyor — pervaneyi küçültün veya ESC büyütün.`);
+  if (hwMode && staticDemandPerMotorA > escMaxA) {
+    if (staticDemandPerMotorA <= escBurstCurrentA) {
+      warnings.push(
+        `ESC Burst Bölgesinde (${staticDemandPerMotorA.toFixed(1)} A / ${escMaxA.toFixed(0)} A sürekli, ${Math.round(escBurstCurrentA)} A burst): Kısa kalkışta serin havada tolere edebilir, uzun tam gazda ısınma/kısma riski.`
+      );
+    } else {
+      warnings.push(
+        `ESC Kapasitesi Yetersiz (${staticDemandPerMotorA.toFixed(1)} A > ${Math.round(escBurstCurrentA)} A burst): Uzun süre veya sıcak havada termal kesme / ESC yanması riski.`
+      );
+    }
   }
   if (staticHw.tipMach > 0.78) {
     warnings.push(`Yüksek Pervane Uç Hızı (Mach ${staticHw.tipMach.toFixed(2)}): Ses üstü uç kaybı ve aşırı gürültü riski.`);
@@ -905,6 +968,8 @@ export function computeAirframeSummary(p) {
     staticPackVoltageV: staticHw.packVoltageV,
     tipMach: staticHw.tipMach,
     escLimited: staticHw.escLimited,
+    escBurstCurrentA,
+    staticDemandPerMotorA,
     cruiseCurrentA,
     estFlightTimeMin,
     estRangeKm,
@@ -919,7 +984,7 @@ export function computeAirframeSummary(p) {
     maxLiftToDrag,
     bestGlideSpeedMs,
     optCruiseSpeedMs,
-    propPitchSpeedMs: pitchSpeedMs,
+    propPitchSpeedMs: propPitchSpeedMsOut,
     maxLevelSpeedMs: maxLevelSpeedMs ?? 0,
     maxClimbRateMs,
     specificExcessPowerCruiseMs,

@@ -175,7 +175,7 @@ def validate_ukb_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
     for key, (lo, hi) in int_bounds.items():
         try:
             v = int(round(float(raw.get(key, DEFAULT_UKB_CONFIG[key]))))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             errors.append(f"{key} sayısal bir değer olmalıdır.")
             continue
         if v < lo or v > hi:
@@ -191,7 +191,7 @@ def validate_ukb_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
     except (TypeError, ValueError):
         errors.append("acro_trainer_level_rate sayısal bir değer olmalıdır.")
         acro_rate = float(DEFAULT_UKB_CONFIG["acro_trainer_level_rate"])
-    if acro_rate < 30.0 or acro_rate > 180.0:
+    if not 30.0 <= acro_rate <= 180.0:
         errors.append("acro_trainer_level_rate [30..180] deg/s aralığında olmalıdır.")
     else:
         cfg["acro_trainer_level_rate"] = round(acro_rate, 1)
@@ -276,7 +276,7 @@ def generate_config_hpp_snippet(cfg: dict[str, Any]) -> str:
     clean, _ = validate_ukb_config(cfg)
     cpp_bool = lambda v: "true" if v else "false"
     lines = [
-        "// SuperNova UKB v1.1 - PlainFlightController Config.hpp Onerilen Ayarlar",
+        "// SuperNova UKB v1.2 - PlainFlightController Config.hpp Onerilen Ayarlar",
         "// Asagidaki Section 5, 7 ve 9 sabitlerini plainFlightController/PlainFlightController/Config.hpp",
         "// dosyasindaki ilgili bolumlere aktarip ESP32-S3 kartina yukleyebilirsiniz.",
         "",

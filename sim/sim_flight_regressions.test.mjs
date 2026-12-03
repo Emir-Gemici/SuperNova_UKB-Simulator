@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computePerformanceMetrics, VTailFlightSim } from './sim_physics.js';
-import { fullPitchSpeed, motorThrust } from './sim_propulsion.js';
+import { evaluateLandingGear } from './sim_gear.js';
+import { buildingContact } from './sim_airfield.js';
+import { evaluatePropulsion, propellerDiskArea, fullPitchSpeed, motorThrust } from './sim_propulsion.js';
 import { computeHudTelemetryModel } from './sim_renderer.js';
 import { FlightLesson } from './sim_scenarios.js';
 import { measureFlight } from '../tests/flight_measurements.mjs';
@@ -641,18 +643,126 @@ test('Asymmetric single-engine failure halves electrical power, stops dead rotor
   assert.ok(ss.pose.yawDeg > 180 && ss.pose.yawDeg < 359);
 });
 
-test('Teknofest combat lock-on scenario tracks opponent UAV and awards 100/100 after 4 s lock', () => {
+test('Teknofest combat lock-on scenario tracks evasive opponent UAV and requires active pursuit', () => {
+  // 1) Hands-off straight flight must NOT achieve lock-on
+  const handsOff = new VTailFlightSim('combat_lock');
+  handsOff.setWind('calm');
+  const trim0 = handsOff.getTrimThrottle(handsOff.getState().velocity.airspeedMs);
+  const lessonOff = new FlightLesson('combat', handsOff.getState(), undefined, handsOff.getAircraftParams().cruiseSpeedMs);
+  assert.ok(lessonOff.objects().targetUav && lessonOff.objects().lockInfo?.active);
+  assert.equal(lessonOff.objects().lockInfo.inBox, false);
+  handsOff.setInput({ armedSwitch: true, modePos: 2, throttle: trim0 });
+  for (let i = 0; i < 420; i++) {
+    handsOff.step(1 / 60);
+    lessonOff.step(handsOff.getState(), 1 / 60);
+  }
+  assert.equal(lessonOff.objects().lockInfo.locked, false);
+
+  // 2) Active pursuit controller tracks evasive opponent within +-10/+-8 deg, 20-130 m for 4.0 s
   const sim = new VTailFlightSim('combat_lock');
   sim.setWind('calm');
-  const lesson = new FlightLesson('combat', sim.getState());
-  const obj0 = lesson.objects();
-  assert.ok(obj0.targetUav && obj0.lockInfo?.active);
-  const trim = sim.getTrimThrottle(sim.getState().velocity.airspeedMs);
-  sim.setInput({ armedSwitch: true, modePos: 2, throttle: trim });
-  for (let i = 0; i < 300 && !lesson.summary; i++) {
+  const lesson = new FlightLesson('combat', sim.getState(), undefined, sim.getAircraftParams().cruiseSpeedMs);
+  for (let i = 0; i < 1800 && !lesson.summary; i++) {
+    const s = sim.getState();
+    const tgt = lesson.objects().targetUav;
+    const dx = tgt.east - s.pose.webglPos[0];
+    const dy = tgt.up - s.pose.webglPos[1];
+    const dz = -tgt.north - s.pose.webglPos[2];
+    const dist = Math.hypot(dx, dy, dz);
+    const zFwd = Math.max(1e-3, dx * s.pose.forward[0] + dy * s.pose.forward[1] + dz * s.pose.forward[2]);
+    const xRgt = dx * s.pose.right[0] + dy * s.pose.right[1] + dz * s.pose.right[2];
+    const yUp = dx * s.pose.upVec[0] + dy * s.pose.upVec[1] + dz * s.pose.upVec[2];
+    const azRad = Math.atan2(xRgt, zFwd);
+    const elRad = Math.atan2(yUp, zFwd);
+    // Project relative bearing onto world horizontal & vertical pursuit demands for SELF_LEVELLED (mode 2)
+    const bearingYaw = Math.atan2(tgt.east - s.pose.east, tgt.north - s.pose.north);
+    const curYaw = (s.pose.yawDeg * Math.PI) / 180;
+    let yawErr = bearingYaw - curYaw;
+    while (yawErr > Math.PI) yawErr -= 2 * Math.PI;
+    while (yawErr < -Math.PI) yawErr += 2 * Math.PI;
+    const horizDist = Math.hypot(tgt.north - s.pose.north, tgt.east - s.pose.east);
+    const elWorld = Math.atan2(tgt.up - s.pose.up, Math.max(1, horizDist));
+    const pitchCmd = Math.max(-0.9, Math.min(0.9, -2.5 * (elWorld + 0.04 - (s.pose.pitchDeg * Math.PI) / 180)));
+    const rollCmd = Math.max(-0.95, Math.min(0.95, 2.2 * yawErr));
+    const yawCmd = Math.max(-0.6, Math.min(0.6, 1.4 * azRad));
+    const thrCmd = Math.max(0.25, Math.min(1.0, 0.58 + (dist - 65) * 0.012));
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: thrCmd, roll: rollCmd, pitch: pitchCmd, yaw: yawCmd + (Math.abs(elRad) > 1 ? 0 : 0) });
     sim.step(1 / 60);
     lesson.step(sim.getState(), 1 / 60);
   }
-  assert.equal(lesson.objects().lockInfo.locked, true);
+  assert.equal(lesson.objects().lockInfo.locked, true, `Active pursuit should lock on (progress=${lesson.objects().lockInfo.progressS.toFixed(2)}, dist=${lesson.objects().lockInfo.distanceM.toFixed(1)})`);
   assert.match(lesson.summary, /KİLİTLENDİ.*100\/100/);
+});
+
+test('Payload increases trim throttle; stopped prop drag and yaw follow physical motor layout', () => {
+  const baseline = airborne();
+  const loaded = airborne({}, {payloadMassKg: 3});
+  assert.ok(loaded.getTrimThrottle(25) > baseline.getTrimThrottle(25));
+  const p = baseline.getAircraftParams(), drag = 0.5 * p.rho * propellerDiskArea(p) * 0.016 * 20 ** 2;
+  close(evaluatePropulsion(p, 0, 0, 20).drag, 2 * drag, 1e-9);
+  const left = evaluatePropulsion(p, 1, 0, 20);
+  close(left.yawMomentNm, (left.left + drag) * 0.24 * p.wingspanM, 1e-8);
+  for (const [layout, sign] of [['single_tractor', -1], ['single_pusher', 1]]) {
+    const single = airborne({}, {motorLayout: layout, tailType: 'flying_wing'}).getAircraftParams();
+    close(evaluatePropulsion(single, 0, 0, 20).drag, 0.5 * single.rho * propellerDiskArea(single) * 0.016 * 20 ** 2, 1e-9);
+    assert.equal(Math.sign(evaluatePropulsion(single, 1, 0, 20, [1,1], [0,0,0], 0.2).yawMomentNm), sign);
+  }
+});
+
+test('Dihedral tip, belly skid and tailwheel allow a normal touchdown', () => {
+  for (const [gearType, gearHeightM, wingDihedralDeg, rollDeg, pitchDeg, up] of [
+    ['tricycle', 0.18, 15, 15, 0, 0.181], ['belly_handlaunch', 0.08, 0, 0, 8, 0.083],
+    ['taildragger', 0.19, 0, 0, 14, 0.21],
+  ]) {
+    const sim = airborne({up, rollDeg, pitchDeg, airspeedMs: 0, armed: false}, {gearType, gearHeightM, wingDihedralDeg});
+    for (let i = 0; i < 300; i++) sim.step(1 / 240);
+    assert.equal(sim.getState().status.crashed, false, gearType);
+    assert.equal(sim.getState().status.landingEvent.grade, 'soft', gearType);
+  }
+});
+
+test('Strut supports flared aircraft above gear datum; wind cannot drive tailwheel ground loop', () => {
+  const p = airborne({}, {gearType: 'taildragger'}).getAircraftParams();
+  const a = 15 * Math.PI / 180;
+  const axes = {forward: [Math.cos(a),0,-Math.sin(a)], right: [0,1,0], down: [Math.sin(a),0,Math.cos(a)]};
+  const ctx = {params: p, posNed: [0,0,-(p.gearHeightM + 0.01)], velNed: [0,0,0], omegaBody: [0,0,0],
+    axes, euler: {rollDeg: 0, pitchDeg: 15, yawDeg: 0}, fExtNed: [0,0,0], ctrl: {throttleOut: 0,uRud: 0},
+    armed: true, fcState: 0, waitingState: 7, brakeInput: 0, onRunway: true, flightTimeS: 1, dtSub: 0.001};
+  const gear = (airspeed, velNed) => evaluateLandingGear({...ctx, airspeed, velNed});
+  assert.ok(gear(8, [0,0,0]).totalNormalUp > 0);
+  for (const v of [[0,0,0], [1,0.6,0], [6,0.6,0]]) {
+    close(gear(8,v).tauGearBody[2], gear(0,v).tauGearBody[2], 1e-10);
+  }
+  assert.equal(evaluateLandingGear({...ctx, posNed: [0,0,-1], airspeed: 8}).anyContact, false);
+});
+
+test('Flying-wing pitch stays symmetric with differential roll; source disarm consumes no flight time', () => {
+  const sim = airborne({}, {tailType: 'flying_wing', aileronDiffPct: 50});
+  sim.setInput({pitch: 1, roll: 0, modePos: 0});
+  sim.step(0.01);
+  const s = sim.getState().surfaces;
+  close(s.leftAileron, -0.65, 1e-10);
+  assert.equal(s.leftAileron, s.rightAileron);
+  sim.setInput({roll: 1, pitch: 0});
+  sim.step(0.01);
+  close(sim.getState().surfaces.leftAileron, -0.325, 1e-10);
+  const time = sim.getState().status.flightTimeS, log = sim.getBlackbox();
+  sim.disarm();
+  assert.equal(sim.getState().fc.stateName, 'DISARMED');
+  assert.equal(sim.getState().status.flightTimeS, time);
+  assert.deepEqual(sim.getBlackbox(), log);
+});
+
+test('Building contact uses only the installed motors and empennage', () => {
+  const p = {wingspanM: 1.4, meanChordM: 0.25, gearHeightM: 0.08, gearType: 'belly_handlaunch', vTailDihedralDeg: 45};
+  function hit(east, up, bankSign, motorLayout, tailType, extra = {}) {
+    const pos = [40,east,-up], axes = {forward: [1,0,0], right: [0,bankSign,0], down: [0,0,bankSign]};
+    return Boolean(buildingContact(pos, pos, axes, axes, {...p, motorLayout, tailType, ...extra}));
+  }
+  assert.ok(hit(69.45, 32.07, 1, 'twin_wing', 'v_tail'));
+  assert.equal(hit(69.45, 32.07, 1, 'single_tractor', 'v_tail'), false);
+  assert.ok(hit(69.54, 32.12, -1, 'single_tractor', 'v_tail'));
+  assert.equal(hit(69.54, 32.12, -1, 'single_tractor', 'flying_wing'), false);
+  assert.ok(hit(69.54, 32.12, 1, 'single_tractor', 'inverted_v_tail'));
+  assert.equal(hit(69.45, 32.07, 1, 'twin_wing', 'v_tail', {wingDihedralDeg: 15}), false);
 });

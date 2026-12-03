@@ -84,6 +84,12 @@ test('Touchdown snapshot survives rollout, plots all three traces and downloads 
   assert.match(links[1], /\.csv$/);
   assert.deepEqual(JSON.parse(await blobs[0].text()), report);
   assert.equal(await blobs[1].text(), blackboxCsv(report.samples));
+  display({...report, kind: 'crash', reason: 'Kanat ucu zemine çarptı', samples: Array(160000).fill(report.samples[0])});
+  assert.match(output.textContent, /Kırım · Kanat ucu zemine çarptı/);
+  display({...report, samples: []});
+  assert.equal(panel.hidden, true);
+  buttons[0].onclick();
+  assert.equal(links.length, 2);
   display(null);
   assert.equal(panel.hidden, true);
 });
@@ -190,4 +196,15 @@ test('T-tail recovery and hand launch can be completed in the running physics en
     assert.equal(sim.getState().status.crashed, false);
     assert.equal(lesson.score, 100, id);
   }
+});
+
+test('CAS drops at constant TAS as the aircraft climbs above the field', () => {
+  const sim = new VTailFlightSim('airborne', {fieldElevationM: 600, airTempC: 20});
+  const s = sim.getState(), box = new FlightRecorder();
+  for (const [i, up] of [0,1000].entries()) {
+    box.record({...s, pose: {...s.pose, up}, status: {...s.status, flightTimeS: i}}, sim.getAircraftParams());
+  }
+  const [low, high] = box.snapshot();
+  assert.equal(high.tasMs, low.tasMs);
+  assert.ok(high.casMs < low.casMs * 0.965 && high.casMs > low.casMs * 0.94);
 });

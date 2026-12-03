@@ -123,3 +123,33 @@ test('Serbest uçuşta düşük hız, ters geliş ve kırım için farklı geri 
   assert.equal(lesson.score, 0);
   assert.match(lesson.summary, /0\/100/);
 });
+
+test('Takeoff score uses initial gear height; level gates identify exactly one active successor', () => {
+  const parked = new VTailFlightSim('runway', {gearHeightM: 0.35}).getState();
+  const takeoff = new FlightLesson('takeoff', parked);
+  takeoff.step(parked, 0.1);
+  assert.equal(takeoff.score, 0);
+  takeoff.step({...parked, pose: {...parked.pose, up: 1.36}}, 0.1);
+  assert.equal(takeoff.score, 3);
+  const {lesson, state} = start('level');
+  const gates = lesson.objects().gates;
+  for (let next = 0; next <= gates.length; next++) {
+    assert.equal(lesson.gate, next);
+    assert.deepEqual(gates.map(g => g.active), gates.map((_, i) => i === next));
+    assert.deepEqual(gates.map(g => g.passed), gates.map((_, i) => i < next));
+    if (next < gates.length) lesson.step({...state, pose: {...state.pose, north: gates[next].north + 1}}, 0.1);
+  }
+});
+
+test('Field landing crash grade always scores zero, including out-of-sync crash flags', () => {
+  for (const id of ['dead_stick','single_engine_circuit']) {
+    for (const crashed of [false,true]) {
+      const {lesson, state} = start(id);
+      const status = {...state.status, crashed, landingEvent: {grade: 'crash', onRunway: true}};
+      lesson.step({...state, status}, 0.01);
+      assert.equal(lesson.score, 0);
+      assert.match(lesson.summary, /KIRIM/);
+      assert.ok(lesson.summary.includes(lesson.lesson.label));
+    }
+  }
+});

@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 import sys
 
@@ -34,7 +35,7 @@ def make_fake_handler(client_ip: str, path: str, body: dict | None = None):
     h.path = path
     raw = json.dumps(body).encode("utf-8") if body is not None else b"{}"
     h.headers = {"Content-Length": str(len(raw))}
-    h.rfile = type("R", (), {"read": lambda _self, n: raw[:n]})()
+    h.rfile = BytesIO(raw)
     h.wfile = DummyWfile()
     h.server = type("S", (), {"server_port": 8765})()
     h._status = 0
@@ -101,6 +102,58 @@ class TestUkbConfigAndLan(unittest.TestCase):
             self.assertEqual(remote_ukb_ok._status, 200)
         finally:
             imu_web.ALLOW_LAN_UKB = prev_allow
+
+    def test_preview_validates_unsaved_form_without_writing_the_saved_profile(self) -> None:
+        cfg = ukb_config.load_ukb_config()
+        before = self._config_file.read_bytes()
+        draft = dict(cfg, model_type="PLANE_V_TAIL", tx_deadband_norm=19)
+        preview = make_fake_handler("192.168.1.42", "/ukb_config/export_hpp", draft)
+        preview.do_POST()
+        self.assertEqual(preview._status, 200)
+        self.assertEqual(bytes(preview.wfile.buf).decode(), ukb_config.generate_config_hpp_snippet(draft))
+        self.assertIn(b"SuperNova UKB v1.2", preview.wfile.buf)
+        invalid = make_fake_handler("127.0.0.1", "/ukb_config/export_hpp", dict(draft, arm_channel=cfg["mode_channel"]))
+        invalid.do_POST()
+        self.assertEqual(invalid._status, 400)
+        self.assertTrue(json.loads(invalid.wfile.buf)["errors"])
+        self.assertEqual(self._config_file.read_bytes(), before)
+
+    def test_invalid_body_lengths_return_before_reading(self) -> None:
+        for value, status in [("abc", 400), ("-1", 400), ("65537", 413)]:
+            with self.subTest(value=value):
+                h = make_fake_handler("127.0.0.1", "/ukb_config/export_hpp")
+                h.rfile = None
+                h.headers["Content-Length"] = value
+                h.do_POST()
+                self.assertEqual(h._status, status)
+        h = make_fake_handler("127.0.0.1", "/ukb_config/export_hpp")
+        h.headers["Content-Length"] = "65536"
+        h.rfile = BytesIO(b" " * 65536)
+        self.assertEqual(len(h._read_body()), 65536)
+
+    def test_policy_false_and_invalid_json_shape_and_reset_minmax_access(self) -> None:
+        previous = imu_web.ALLOW_LAN_UKB
+        self.addCleanup(setattr, imu_web, "ALLOW_LAN_UKB", previous)
+        imu_web.ALLOW_LAN_UKB = True
+        h = make_fake_handler("127.0.0.1", "/lan_ukb_policy", [])
+        h.do_POST()
+        self.assertEqual(h._status, 400)
+        self.assertIs(imu_web.ALLOW_LAN_UKB, True)
+        h = make_fake_handler("127.0.0.1", "/lan_ukb_policy", {"allow_lan_ukb": "false"})
+        h.do_POST()
+        self.assertEqual(h._status, 200)
+        self.assertIs(json.loads(h.wfile.buf)["allow_lan_ukb"], False)
+        remote = make_fake_handler("192.168.1.42", "/reset_rc_minmax")
+        remote.do_POST()
+        self.assertEqual(remote._status, 403)
+        self.assertEqual(json.loads(remote.wfile.buf)["error"], "lan_ukb_locked")
+
+    def test_port_boundaries_and_missing_or_invalid_values(self) -> None:
+        for value in ("1", "8765", "65535"):
+            self.assertEqual(imu_web.parse_cli_args(["COM7", "--port", value])[2], int(value))
+        for args in (["--port"], ["--port", "0"], ["--port", "65536"], ["--port", "COM7"]):
+            with self.assertRaisesRegex(ValueError, "--port"):
+                imu_web.parse_cli_args(args)
 
     def test_http_network_info_and_ukb_config_endpoints(self) -> None:
         with e2e_lib.IsolatedImuServer() as srv:

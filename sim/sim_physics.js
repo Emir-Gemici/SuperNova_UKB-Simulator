@@ -146,10 +146,10 @@ const PRESET_CONFIGS = Object.freeze({
   runway: { north: -100, east: 0, up: null, airspeedMs: 0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: false, modePos: 1 },
   airborne: { north: 0, east: 0, up: 60, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 1 },
   hand_launch: { north: -100, east: 0, up: 1.8, airspeedMs: 12.5, yawDeg: 0, pitchDeg: 14, rollDeg: 0, armed: true, modePos: 2 },
-  los_fig8: { north: -40, east: 35, up: 45, airspeedMs: 24.0, yawDeg: 0, pitchDeg: 2.85, rollDeg: 0, armed: true, modePos: 1 },
-  deep_stall: { north: -80, east: 0, up: 150, airspeedMs: 18, yawDeg: 0, rollDeg: 0, armed: true, modePos: 0 },
-  stall_drill: { north: -50, east: 0, up: 120, airspeedMs: 22.0, yawDeg: 0, pitchDeg: 3.0, rollDeg: 0, armed: true, modePos: 1 },
-  approach: { north: -420, east: 0, up: 45, airspeedMs: 20.0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: true, modePos: 2 },
+  los_fig8: { north: -40, east: 35, up: 45, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 1 },
+  deep_stall: { north: -80, east: 0, up: 150, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 0 },
+  stall_drill: { north: -50, east: 0, up: 120, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 1 },
+  approach: { north: -420, east: 0, up: 45, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 2 },
   combat_lock: { north: -120, east: 0, up: 85, airspeedMs: null, yawDeg: 0, pitchDeg: null, rollDeg: 0, armed: true, modePos: 1 },
 });
 
@@ -598,11 +598,50 @@ function contactFraction(before, after) {
   return after <= 0 ? before / (before - after) : Infinity;
 }
 
-function fuselageClearance(up, axes) {
+function fuselageClearance(up, axes, params, gearCollapsed = false) {
+  const pitch = Math.asin(clamp(-axes.forward[2], -1, 1)) * RAD2DEG;
+  const roll = Math.atan2(axes.right[2], axes.down[2]) * RAD2DEG;
+  const supported = ((params.gearType === 'belly_handlaunch' || gearCollapsed) && pitch >= -10 && pitch <= 18) ||
+    (params.gearType === 'taildragger' && !gearCollapsed && pitch >= 0 && pitch <= 14);
+  // The skid or tailwheel supports the fuselage throughout a normal flare.
+  if (supported && Math.abs(roll) < 25) return up;
+  const scale = clamp(params.wingspanM / 1.4, 0.4, 3);
   const f = axes.forward[2], d = axes.down[2], r = axes.right[2];
   const nose = 0.52 * f + 0.015 * Math.hypot(r, d);
   const tail = -0.58 * f - 0.02 * d + 0.026 * Math.hypot(r, d);
-  return up - Math.max(nose, tail);
+  return up - scale * Math.max(nose, tail);
+}
+
+function getPropHubOffsets(params) {
+  const layout = params.motorLayout || 'twin_wing';
+  const scale = clamp(params.wingspanM / 1.4, 0.4, 3.0);
+  const chordScale = clamp((params.meanChordM || 0.25) / 0.25, 0.3, 4.0);
+  const mountY = params.wingMount === 'high' ? 0.040 : params.wingMount === 'low' ? -0.032 : 0.0;
+  const dihRad = clamp(params.wingDihedralDeg || 0, -5, 20) * DEG2RAD;
+  const radius = clamp(Number(params.propDiameterIn) || 11, 3, 36) * 0.0254 * 0.5;
+  if (layout === 'single_tractor') {
+    return [{ key: 'L', posBody: [0.555 * scale, 0, 0], radius, sideSign: 0 }];
+  }
+  if (layout === 'single_pusher') {
+    const pushBack = (params.tailType === 'twin_boom' ? 0.31 : 0.64) * scale;
+    const pushUp = params.tailType === 'twin_boom' ? 0.035 : 0.025;
+    return [{ key: 'L', posBody: [-pushBack, 0, -pushUp], radius, sideSign: 0 }];
+  }
+  const latY = 0.28 * scale;
+  const upOffset = mountY + 0.022 * Math.cos(dihRad) + latY * Math.sin(dihRad);
+  const xFwd = layout === 'twin_pusher'
+    ? -(0.25 + 0.08 * (chordScale - 1)) * scale
+    : (0.215 + 0.11 * (chordScale - 1)) * scale;
+  return [
+    { key: 'L', posBody: [xFwd, -latY, -upOffset], radius, sideSign: -1 },
+    { key: 'R', posBody: [xFwd, latY, -upOffset], radius, sideSign: 1 },
+  ];
+}
+
+function wingStructGLimit(surfaceFinish) {
+  if (surfaceFinish === 'composite_smooth') return 12.0;
+  if (surfaceFinish === 'monokote_film') return 9.0;
+  return 7.5;
 }
 
 export class VTailFlightSim {
@@ -684,19 +723,34 @@ export class VTailFlightSim {
 
     const upInit = Math.max(P.gearHeightM, rawCfg.up ?? P.gearHeightM);
     const isHandLaunch = preset === 'hand_launch' || preset === 'hand_launch_drill';
-    const airspeedInit = isHandLaunch
-      ? Math.max(12.5, P.stallSpeed1gMs * (preset === 'hand_launch_drill' ? 1.25 : 0.92))
-      : (Number.isFinite(rawCfg.airspeedMs) ? rawCfg.airspeedMs : P.cruiseSpeedMs);
+    const vs1 = Math.max(4, P.stallSpeed1gMs);
+    let airspeedInit;
+    if (isHandLaunch) {
+      airspeedInit = Math.max(12.5, vs1 * (preset === 'hand_launch_drill' ? 1.25 : 0.92));
+    } else if (preset === 'stall_drill') {
+      airspeedInit = vs1 * 1.06;
+    } else if (preset === 'deep_stall') {
+      airspeedInit = vs1 * 1.12;
+    } else if (preset === 'approach') {
+      airspeedInit = Math.max(12, 20 * (vs1 / 14.64));
+    } else if (preset === 'los_fig8') {
+      airspeedInit = Math.max(12, 24 * (vs1 / 14.64));
+    } else {
+      airspeedInit = Number.isFinite(rawCfg.airspeedMs) ? rawCfg.airspeedMs : P.cruiseSpeedMs;
+    }
     const namedAirStart = typeof preset === 'string' && !isHandLaunch && upInit > P.gearHeightM;
     const gamma = preset === 'approach' ? -3 * DEG2RAD : 0;
     const trimCL = ((P.totalMassKg ?? P.massKg) * P.gravity * Math.cos(gamma)) /
       (0.5 * P.rho * Math.max(1, airspeedInit) ** 2 * P.wingAreaM2);
-    const trimDeg = clamp(((trimCL - P.cl0) / P.clAlpha) * RAD2DEG, -5, P.stallAlphaDeg - 2);
+    const trimDeg = clamp(((trimCL - P.cl0) / P.clAlpha) * RAD2DEG, -5, P.stallAlphaDeg - 1.5);
     const groundTailSit = upInit <= P.gearHeightM && P.gearType === 'taildragger' && rawCfg.pitchDeg === 0 ? 7.5 : null;
-    const pitchInit = namedAirStart
-      ? (preset === 'deep_stall' ? P.stallAlphaDeg + 18 : trimDeg + gamma * RAD2DEG)
-      : (groundTailSit ?? rawCfg.pitchDeg ?? 0);
-    const trimmed = namedAirStart || (!isHandLaunch && upInit > P.gearHeightM && Math.abs(pitchInit - trimDeg) < 0.01);
+    const pitchInit = preset === 'deep_stall'
+      ? P.stallAlphaDeg + 18
+      : namedAirStart
+        ? trimDeg + gamma * RAD2DEG
+        : (groundTailSit ?? rawCfg.pitchDeg ?? 0);
+    const trimmed = namedAirStart ||
+      (!isHandLaunch && upInit > P.gearHeightM && Math.abs(pitchInit - trimDeg) < 0.01);
     const cfg = {
       ...rawCfg,
       up: upInit,
@@ -745,6 +799,29 @@ export class VTailFlightSim {
     this._fcState = initFcState;
     this._lastFcState = initFcState;
 
+    const tAmb = clamp(P.airTempC ?? 15, -20, 55);
+    this._damage = {
+      motorL: 'ok',
+      motorR: 'ok',
+      wingL: 'ok',
+      wingR: 'ok',
+      wingLHealth: 1.0,
+      wingRHealth: 1.0,
+      gear: 'ok',
+      battery: 'ok',
+      escTempL: tAmb,
+      escTempR: tAmb,
+      escStateL: 'ok',
+      escStateR: 'ok',
+      escScaleL: 1.0,
+      escScaleR: 1.0,
+      escOverloadTimeL: 0,
+      escOverloadTimeR: 0,
+      gOverloadTimeS: 0,
+      events: [],
+      lastEvent: null,
+    };
+
     this._flightTimeS = 0;
     this._batteryUsedMah = 0;
     this._crashed = false;
@@ -759,6 +836,8 @@ export class VTailFlightSim {
     this._gForce = 1.0;
     this._wingNormalN = 0;
     this._landingArmed = !onGroundInit;
+    this._strutDeltaV = 0;
+    this._entrySinkMs = null;
     this._rotorRatioL = 0;
     this._rotorRatioR = 0;
 
@@ -821,6 +900,157 @@ export class VTailFlightSim {
     this._recorder.record(this._cachedState, P);
   }
 
+  _batteryStatus() {
+    const cap = Math.max(500, Number(this._params.batteryCapacityMah) || 6000);
+    const soc = clamp(1 - this._batteryUsedMah / cap, 0, 1);
+    const depleted = soc <= 0;
+    const lvcScale = depleted
+      ? 0
+      : soc < 0.05
+        ? clamp(0.25 + 0.75 * (soc / 0.05), 0.25, 1.0)
+        : 1.0;
+    return { soc, depleted, lvcScale };
+  }
+
+  _effectiveMotorFactors() {
+    const u = this._input.motorFactors;
+    const d = this._damage;
+    const battOk = !this._batteryStatus().depleted;
+    return [
+      battOk ? (u[0] ?? 1) * (d.motorL === 'ok' ? 1 : 0) * (d.escScaleL > 0.001 ? 1 : 0) : 0,
+      battOk && this._params.motorCount === 2
+        ? (u[1] ?? 1) * (d.motorR === 'ok' ? 1 : 0) * (d.escScaleR > 0.001 ? 1 : 0)
+        : 0,
+    ];
+  }
+
+  _propOpts(throttleCut = false) {
+    const d = this._damage;
+    const batt = this._batteryStatus();
+    return {
+      allowBurst: true,
+      escThermalScale: [d.escScaleL, d.escScaleR],
+      brokenProps: [d.motorL === 'prop_strike', d.motorR === 'prop_strike'],
+      batterySoc: batt.soc,
+      batteryDepleted: batt.depleted,
+      lvcScale: batt.lvcScale,
+      throttleCut: Boolean(throttleCut),
+    };
+  }
+
+  _wingHealth() {
+    return { left: this._damage.wingLHealth, right: this._damage.wingRHealth };
+  }
+
+  _recordDamageEvent(part, reason) {
+    this._damage.events.push({ timeS: Number(this._flightTimeS.toFixed(2)), part, reason });
+    if (this._damage.events.length > 20) this._damage.events.shift();
+    this._damage.lastEvent = reason;
+  }
+
+  _stepEscThermal(dtSub, prop, airspeed) {
+    const P = this._params;
+    if (P.propulsionMode !== 'hardware') return;
+    const tAmb = clamp(P.airTempC ?? 15, -20, 55);
+    const escMaxA = clamp(P.escMaxCurrentA || 80, 10, 300);
+    const count = P.motorCount === 2 ? 2 : 1;
+    const isPusher = P.motorLayout === 'single_pusher' || P.motorLayout === 'twin_pusher';
+
+    for (let idx = 0; idx < count; idx++) {
+      const sideTag = idx === 0 ? 'L' : 'R';
+      const label = count === 1 ? 'ESC' : (idx === 0 ? 'Sol ESC' : 'Sağ ESC');
+      const mKey = 'motor' + sideTag;
+      const tKey = 'escTemp' + sideTag;
+      const sKey = 'escState' + sideTag;
+      const scKey = 'escScale' + sideTag;
+      const ovKey = 'escOverloadTime' + sideTag;
+
+      const d = this._damage;
+      const wash = isPusher ? 0 : count === 1 ? (prop.slipstreamCenter || 0) : (idx === 0 ? prop.slipstreamL : prop.slipstreamR);
+      const coolFlow = 0.55 + 0.45 * clamp((airspeed + 0.35 * wash) / 18, 0, 1.6);
+
+      if (d[sKey] === 'burned' || d[mKey] !== 'ok') {
+        const dT = (-coolFlow * (d[tKey] - tAmb)) / 16.0;
+        d[tKey] = clamp(d[tKey] + dT * dtSub, tAmb, 220);
+        if (d[sKey] === 'burned') d[scKey] = 0;
+        continue;
+      }
+
+      const iMot = idx === 0 ? (prop.motorCurrentL || 0) : (prop.motorCurrentR || 0);
+      const iRaw = idx === 0 ? (prop.rawCurrentL || 0) : (prop.rawCurrentR || 0);
+      const load = iMot / escMaxA;
+      const rawLoad = iRaw / escMaxA;
+      const extraLoss = load > 1.20 ? 140 * Math.pow(load - 1.20, 1.6) : 0;
+      const dT = (62 * load * load + extraLoss - coolFlow * (d[tKey] - tAmb)) / 16.0;
+      d[tKey] = clamp(d[tKey] + dT * dtSub, tAmb, 220);
+
+      const overLoad = d[scKey] < 0.995 ? load : rawLoad;
+      if (overLoad > 1.40 && iMot > 1.0) d[ovKey] += dtSub;
+      else d[ovKey] = Math.max(0, d[ovKey] - 2.0 * dtSub);
+
+      const prev = d[sKey];
+      const temp = d[tKey];
+      if (temp >= 135 || d[ovKey] >= 1.2) {
+        d[sKey] = 'burned';
+        d[scKey] = 0;
+        d[mKey] = 'esc_burned';
+        this._recordDamageEvent('esc_' + sideTag, `${label} aşırı akımdan yandı!`);
+      } else if (temp >= 120 || (prev === 'thermal_cut' && temp > 92)) {
+        d[sKey] = 'thermal_cut';
+        d[scKey] = 0;
+        if (prev !== 'thermal_cut') this._recordDamageEvent('esc_' + sideTag, `${label} termal koruma kesmesi!`);
+      } else if (temp >= 105) {
+        d[sKey] = 'throttling';
+        d[scKey] = clamp(1 - (0.28 * (temp - 105)) / 15, 0.72, 1.0);
+        if (prev !== 'throttling' && prev !== 'thermal_cut') {
+          this._recordDamageEvent('esc_' + sideTag, `${label} aşırı ısınma — güç kısılıyor`);
+        }
+      } else if (load > 1.0) {
+        d[sKey] = 'burst';
+        d[scKey] = 1.0;
+      } else {
+        d[sKey] = 'ok';
+        d[scKey] = 1.0;
+      }
+    }
+  }
+
+  _checkPropStrikes(nextUp, endAxes, airspeed, vNed, rpmL, rpmR) {
+    const P = this._params;
+    const hubs = getPropHubOffsets(P);
+    const speed = Math.hypot(airspeed, vNed[0], vNed[1], vNed[2]);
+    for (let idx = 0; idx < hubs.length; idx++) {
+      const hub = hubs[idx];
+      const mKey = 'motor' + hub.key;
+      if (this._damage[mKey] !== 'ok') continue;
+      const rpm = hub.key === 'L' ? rpmL : rpmR;
+      const rNedZ =
+        endAxes.forward[2] * hub.posBody[0] +
+        endAxes.right[2] * hub.posBody[1] +
+        endAxes.down[2] * hub.posBody[2];
+      const radialDrop = hub.radius * Math.hypot(endAxes.right[2], endAxes.down[2]);
+      const clearance = nextUp - (rNedZ + radialDrop);
+      if (clearance > -0.005) continue;
+
+      const isBelly = P.gearType === 'belly_handlaunch' || this._damage.gear === 'collapsed';
+      const spinning = rpm > (isBelly ? 600 : 400);
+      const hardContact = !isBelly && (speed > 3.5 || vNed[2] > 1.5);
+      if (!spinning && !hardContact) continue;
+
+      this._damage[mKey] = 'prop_strike';
+      if (hub.key === 'L') this._rotorRatioL = 0;
+      else this._rotorRatioR = 0;
+      if (hub.sideSign !== 0) {
+        this._omegaBody[2] = clamp(this._omegaBody[2] + hub.sideSign * 0.45, -12, 12);
+        this._omegaBody[0] = clamp(this._omegaBody[0] - hub.sideSign * 0.35, -12, 12);
+      }
+      const msg = hubs.length === 1
+        ? 'Motor/pervane yere çarptı — motor devre dışı'
+        : `${hub.key === 'L' ? 'Sol' : 'Sağ'} motor/pervane yere çarptı — motor devre dışı`;
+      this._recordDamageEvent('motor_' + hub.key, msg);
+    }
+  }
+
   _refreshAirborneLoads(axes) {
     const p = this._params;
     const up = -this._posNed[2];
@@ -841,14 +1071,16 @@ export class VTailFlightSim {
     }
 
     const armedOk = this._fcState < FLIGHT_STATES.WAITING_TO_DISARM;
+    const pEff = up > 200 ? { ...p, rho: p.rho * Math.exp(-(up - 200) / 8500) } : p;
     const prop = evaluatePropulsion(
-      p,
+      pEff,
       armedOk ? this._rotorRatioL : 0,
       armedOk ? this._rotorRatioR : 0,
       u,
-      this._input.motorFactors,
+      this._effectiveMotorFactors(),
       this._omegaBody,
-      alpha
+      alpha,
+      this._propOpts((this._lastSurfaces.throttle || 0) <= 0.001)
     );
     const ctrlStub = {
       uRoll: this._lastSurfaces.uRoll,
@@ -859,7 +1091,7 @@ export class VTailFlightSim {
       rightTaileron: this._lastSurfaces.rightTaileron,
     };
     const aeroOut = evaluateAirframeAero(
-      p,
+      pEff,
       this._aero,
       axes,
       up,
@@ -878,7 +1110,8 @@ export class VTailFlightSim {
         stallTimeS: this._stallTimeS,
       },
       false,
-      this._aeroState.downwashRad
+      this._aeroState.downwashRad,
+      this._wingHealth()
     );
     const mEff = p.totalMassKg ?? p.massKg;
     this._wingNormalN = aeroOut.wingNormalN;
@@ -956,6 +1189,15 @@ export class VTailFlightSim {
       ),
     };
     const axes = quatToAxesNed(this._quat);
+    this._refreshAirborneLoads(axes);
+    this._recomputeDerivedTelemetry(axes);
+  }
+
+  disarm() {
+    this.setInput({armedSwitch: false, throttle: 0, failsafe: false, lostComms: false});
+    const axes = quatToAxesNed(this._quat);
+    this._stepFlightController(this._extractEulerDeg(axes), 0);
+    this._lastSurfaces.throttle = 0;
     this._refreshAirborneLoads(axes);
     this._recomputeDerivedTelemetry(axes);
   }
@@ -1117,9 +1359,11 @@ export class VTailFlightSim {
     let rightAileron;
     let leftTaileron;
     let rightTaileron;
+    const downTravel = 1 - this._params.aileronDiffPct / 100;
     if (tailType === 'flying_wing') {
-      leftAileron = clamp(0.65 * uElev - 0.65 * uRoll, -1, 1) || 0;
-      rightAileron = clamp(0.65 * uElev + 0.65 * uRoll, -1, 1) || 0;
+      const differential = roll => roll < 0 ? roll * downTravel : roll;
+      leftAileron = clamp(0.65 * (uElev + differential(-uRoll)), -1, 1) || 0;
+      rightAileron = clamp(0.65 * (uElev + differential(uRoll)), -1, 1) || 0;
       leftTaileron = 0;
       rightTaileron = 0;
     } else if (tailType === 'v_tail') {
@@ -1139,9 +1383,10 @@ export class VTailFlightSim {
       rightTaileron = clamp(uRud, -1, 1) || 0;
     }
 
-    const downTravel = 1 - this._params.aileronDiffPct / 100;
-    if (leftAileron < 0) leftAileron *= downTravel;
-    if (rightAileron < 0) rightAileron *= downTravel;
+    if (tailType !== 'flying_wing') {
+      if (leftAileron < 0) leftAileron *= downTravel;
+      if (rightAileron < 0) rightAileron *= downTravel;
+    }
     return { uRoll, uElev, uRud, throttleOut, flapPos, leftAileron, rightAileron, leftTaileron, rightTaileron };
   }
 
@@ -1150,6 +1395,7 @@ export class VTailFlightSim {
     const A = this._aero;
     const axes = quatToAxesNed(quat);
     const up = -pos[2];
+    const pEff = up > 200 ? { ...P, rho: P.rho * Math.exp(-(up - 200) / 8500) } : P;
     const [u, v, w] = nedToBody(axes, [
       vel[0] - windNed[0],
       vel[1] - windNed[1],
@@ -1160,14 +1406,23 @@ export class VTailFlightSim {
     const alphaRad = airflowAlpha(u, v, w, inGearContact);
     const betaRad = airspeed > 0.5 ? Math.asin(clamp(v / vEff, -1, 1)) : 0;
 
-    const prop = evaluatePropulsion(P, ratioL, ratioR, u, this._input.motorFactors, omega, alphaRad);
+    const prop = evaluatePropulsion(
+      pEff,
+      ratioL,
+      ratioR,
+      u,
+      this._effectiveMotorFactors(),
+      omega,
+      alphaRad,
+      this._propOpts((ctrl.throttleOut || 0) <= 0.001)
+    );
     const omegaEff = [
       omega[0] + omegaGustBody[0],
       omega[1] + omegaGustBody[1],
       omega[2] + omegaGustBody[2],
     ];
     const aeroOut = evaluateAirframeAero(
-      P,
+      pEff,
       A,
       axes,
       up,
@@ -1186,7 +1441,8 @@ export class VTailFlightSim {
         stallTimeS: this._stallTimeS,
       },
       inGearContact,
-      this._aeroState.downwashRad
+      this._aeroState.downwashRad,
+      this._wingHealth()
     );
 
     const mEff = P.totalMassKg ?? P.massKg;
@@ -1252,8 +1508,9 @@ export class VTailFlightSim {
     const euler = this._extractEulerDeg(axes);
     const ctrl = this._stepFlightController(euler, dtSub);
 
+    const effGearH = this._damage.gear === 'collapsed' ? Math.min(P.gearHeightM, 0.08) : P.gearHeightM;
     const up = -startPos[2];
-    const inGearContact = up <= P.gearHeightM;
+    const inGearContact = up <= effGearH;
     if (up > P.gearHeightM + 0.25) this._landingArmed = true;
 
     const vRelApprox = [
@@ -1305,9 +1562,24 @@ export class VTailFlightSim {
     }
     this._stallTimeS = this._stalled ? this._stallTimeS + dtSub : 0;
 
+    const batt = this._batteryStatus();
+    if (batt.depleted) {
+      if (this._damage.battery !== 'depleted') {
+        this._damage.battery = 'depleted';
+        this._recordDamageEvent('battery', 'Batarya tükendi (%0) — motorlar kesildi, acil süzülüşe geçin!');
+      }
+    } else if (batt.soc <= 0.05) {
+      if (this._damage.battery !== 'low' && this._damage.battery !== 'depleted') {
+        this._damage.battery = 'low';
+        this._recordDamageEvent('battery', 'Kritik batarya (LVC) — motor gücü kısılıyor, hemen inin!');
+      }
+    } else if (batt.soc <= 0.15) {
+      if (this._damage.battery === 'ok') this._damage.battery = 'warn';
+    }
+
     // Independent left/right spool dynamics (12 ms spin-up, 120 ms coast-down)
-    const demandedBase = ctrl.throttleOut ** 0.75;
-    const factors = this._input.motorFactors;
+    const demandedBase = batt.depleted ? 0 : ctrl.throttleOut ** 0.75;
+    const factors = this._effectiveMotorFactors();
     const dL = factors[0] > 0 ? demandedBase : 0;
     const dR = P.motorCount === 2 && factors[1] > 0 ? demandedBase : 0;
     const advanceRatio = (cur, target) => {
@@ -1325,7 +1597,8 @@ export class VTailFlightSim {
     const mEff = P.totalMassKg ?? P.massKg;
     // Determine active strut contact up-front so unloaded climb-out uses the same RK4 integrator.
     let probeGear = { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
-    if (up <= P.gearHeightM) {
+    const gearScale = clamp(P.wingspanM / 1.4, 0.4, 3);
+    if (up <= P.gearHeightM + 0.60 * gearScale) {
       const kProbe = this._evalAirborneDerivative(
         startPos, startVel, startQuat, startOmega,
         windNed, atmo.omegaGustBody, ctrl, activeL, activeR, inGearContact
@@ -1347,10 +1620,17 @@ export class VTailFlightSim {
         landingEvent: this._landingEvent,
         flightTimeS: this._flightTimeS,
         airspeed,
+        gearCollapsed: this._damage.gear === 'collapsed',
         dtSub,
       });
     }
     const purelyAirborne = !probeGear.anyContact;
+    if (purelyAirborne || !this._landingArmed) {
+      this._strutDeltaV = 0;
+      this._entrySinkMs = null;
+    } else {
+      this._entrySinkMs ??= Math.max(0, startVel[2]);
+    }
 
     let finalProp;
     let finalAero;
@@ -1428,7 +1708,16 @@ export class VTailFlightSim {
       fTotalNed = [this._accelNed[0] * mEff, this._accelNed[1] * mEff, this._accelNed[2] * mEff];
     } else {
       // Near-ground / runway regime: sub-stepped semi-implicit Euler + 3-wheel tricycle gear
-      const prop = evaluatePropulsion(P, activeL, activeR, u, factors, startOmega, alphaRad);
+      const prop = evaluatePropulsion(
+        P,
+        activeL,
+        activeR,
+        u,
+        factors,
+        startOmega,
+        alphaRad,
+        this._propOpts(batt.depleted || (ctrl.throttleOut || 0) <= 0.001)
+      );
       const omegaEff = [
         startOmega[0] + atmo.omegaGustBody[0],
         startOmega[1] + atmo.omegaGustBody[1],
@@ -1454,7 +1743,8 @@ export class VTailFlightSim {
           stallTimeS: this._stallTimeS,
         },
         inGearContact,
-        this._aeroState.downwashRad
+        this._aeroState.downwashRad,
+        this._wingHealth()
       );
       this._wingNormalN = aeroOut.wingNormalN;
       finalProp = prop;
@@ -1480,6 +1770,7 @@ export class VTailFlightSim {
         landingEvent: this._landingEvent,
         flightTimeS: this._flightTimeS,
         airspeed,
+        gearCollapsed: this._damage.gear === 'collapsed',
         dtSub,
       });
       gearNormalUp = gear.totalNormalUp;
@@ -1535,13 +1826,45 @@ export class VTailFlightSim {
     const fSpecificBody = nedToBody(axes, fSpecificNed);
     this._gForce = -fSpecificBody[2] / (mEff * P.gravity);
 
+    // Mid-air structural G-overload wing failure
+    if (!inGearContact && up > effGearH + 0.5) {
+      const gLim = wingStructGLimit(P.surfaceFinish);
+      if (Math.abs(this._gForce) > gLim) {
+        this._damage.gOverloadTimeS += dtSub;
+        if (this._damage.gOverloadTimeS >= 0.18 && (this._damage.wingL !== 'broken' || this._damage.wingR !== 'broken')) {
+          const breakSide = this._damage.wingL !== 'broken' && (this._omegaBody[0] >= 0 || this._damage.wingR === 'broken')
+            ? 'left'
+            : 'right';
+          if (breakSide === 'left') {
+            this._damage.wingL = 'broken';
+            this._damage.wingLHealth = 0.20;
+          } else {
+            this._damage.wingR = 'broken';
+            this._damage.wingRHealth = 0.20;
+          }
+          this._damage.gOverloadTimeS = 0;
+          this._recordDamageEvent(
+            breakSide === 'left' ? 'wing_L' : 'wing_R',
+            `Aşırı G yükü (${Math.abs(this._gForce).toFixed(1)}g): ${breakSide === 'left' ? 'Sol' : 'Sağ'} kanat havada kırıldı!`
+          );
+        }
+      } else {
+        this._damage.gOverloadTimeS = Math.max(0, this._damage.gOverloadTimeS - 3.0 * dtSub);
+      }
+    } else {
+      this._damage.gOverloadTimeS = 0;
+    }
+
+    this._stepEscThermal(dtSub, finalProp, airspeed);
+
+    const effNow = this._effectiveMotorFactors();
     const rL = P.propulsionMode === 'hardware'
       ? Math.round(finalProp.rpmL || 0)
-      : Math.round(P.propMaxRpm * (factors[0] > 0 ? activeL : 0));
+      : Math.round(P.propMaxRpm * (effNow[0] > 0 ? activeL : 0));
     const rR = P.motorCount === 2
       ? (P.propulsionMode === 'hardware'
           ? Math.round(finalProp.rpmR || 0)
-          : Math.round(P.propMaxRpm * (factors[1] > 0 ? activeR : 0)))
+          : Math.round(P.propMaxRpm * (effNow[1] > 0 ? activeR : 0)))
       : 0;
     const activeRpm = P.motorCount === 1
       ? rL
@@ -1565,29 +1888,67 @@ export class VTailFlightSim {
     };
 
     const nextUp = -this._posNed[2];
-    const gearHit = contactFraction(up - P.gearHeightM, nextUp - P.gearHeightM);
+    const gearHit = contactFraction(up - effGearH, nextUp - effGearH);
     const halfSpan = P.wingspanM / 2;
     const endAxes = quatToAxesNed(this._quat);
-    const wingHit = contactFraction(
-      up - halfSpan * Math.abs(axes.right[2]),
-      nextUp - halfSpan * Math.abs(endAxes.right[2])
-    );
-    const bodyClearance = fuselageClearance(nextUp, endAxes);
-    const bodyHit = this._landingArmed ? contactFraction(fuselageClearance(up, axes), bodyClearance) : Infinity;
+    this._checkPropStrikes(nextUp, endAxes, airspeed, this._velNed, rL, rR);
+    const dih = (P.wingDihedralDeg || 0) * DEG2RAD;
+    const tipDrop = ax => Math.max(0, halfSpan * (Math.cos(dih) * Math.abs(ax.right[2]) - Math.sin(dih) * ax.down[2]));
+    const wingBefore = up - tipDrop(axes);
+    const wingAfter = nextUp - tipDrop(endAxes);
+    const wingHit = contactFraction(wingBefore, wingAfter);
+    const bodyClearance = fuselageClearance(nextUp, endAxes, P, this._damage.gear === 'collapsed');
+    const bodyHit = this._landingArmed
+      ? contactFraction(fuselageClearance(up, axes, P, this._damage.gear === 'collapsed'), bodyClearance)
+      : Infinity;
     const newContact = !this._wasOnGround;
     const badAttitude = euler.pitchDeg < -18 || euler.pitchDeg > 55 || Math.abs(euler.rollDeg) > 45;
     const verticalSpeedAt = t => Math.max(0, -vUpBefore + t * (this._velNed[2] + vUpBefore));
+    // Grade the incident descent at the gear reference plane before suspension braking.
+    const strutStep = this._landingArmed ? gearNormalUp * dtSub / mEff : 0;
+    const gearSinkAt = t => {
+      const sink = verticalSpeedAt(t);
+      return Math.max(sink, Math.min(this._entrySinkMs ?? sink, sink + this._strutDeltaV + t * strutStep));
+    };
     const gearCrash = Number.isFinite(gearHit) && (
       (badAttitude && (newContact || airspeed > 5)) ||
-      verticalSpeedAt(gearHit) > (newContact ? 4.2 : 4.5)
+      gearSinkAt(gearHit) > (newContact ? 4.2 : 4.5)
     );
-    const fatalHit = Math.min(bodyHit, wingHit, gearCrash ? gearHit : Infinity);
+    const wingFatal = Number.isFinite(wingHit) && (
+      Math.abs(euler.rollDeg) >= 45 ||
+      airspeed >= 18 ||
+      verticalSpeedAt(wingHit) >= 3.0
+    );
     const building = buildingContact(startPos, this._posNed, axes, endAxes, P);
+
+    if (Number.isFinite(wingHit) && !wingFatal && wingBefore > 0 && wingAfter <= 0 && (!building || wingHit <= building.fraction)) {
+      const hitRight = endAxes.right[2] >= 0;
+      const hitSign = hitRight ? 1 : -1;
+      const wKey = hitRight ? 'wingR' : 'wingL';
+      const hKey = hitRight ? 'wingRHealth' : 'wingLHealth';
+      const sideLabel = hitRight ? 'Sağ' : 'Sol';
+      if (airspeed < 9 && verticalSpeedAt(wingHit) < 1.5 && this._damage[wKey] === 'ok') {
+        this._damage[wKey] = 'scraped';
+        this._damage[hKey] = 0.78;
+        this._recordDamageEvent(hitRight ? 'wing_R' : 'wing_L', `${sideLabel} kanat ucu yere sürttü`);
+      } else {
+        this._damage[wKey] = 'broken';
+        this._damage[hKey] = 0.22;
+        this._recordDamageEvent(hitRight ? 'wing_R' : 'wing_L', `${sideLabel} kanat çarpma ile kırıldı!`);
+      }
+      const tipPen = -wingAfter;
+      this._posNed[2] -= tipPen + 0.006;
+      if (this._velNed[2] > 0) this._velNed[2] = -0.25 * this._velNed[2];
+      this._omegaBody[0] = clamp(this._omegaBody[0] - hitSign * Math.max(1.0, 0.22 * airspeed), -12, 12);
+      this._omegaBody[2] = clamp(this._omegaBody[2] + hitSign * Math.min(2.5, 0.14 * airspeed), -12, 12);
+    }
+
+    const fatalHit = Math.min(bodyHit, wingFatal ? wingHit : Infinity, gearCrash ? gearHit : Infinity);
 
     if (Number.isFinite(fatalHit) || Number.isFinite(gearHit)) {
       const crash = Number.isFinite(fatalHit);
       const fraction = crash ? fatalHit : gearHit;
-      const impactVz = verticalSpeedAt(fraction);
+      const impactVz = fraction === gearHit ? gearSinkAt(fraction) : verticalSpeedAt(fraction);
       if ((!building || fraction <= building.fraction) && (crash || (newContact && this._landingArmed))) {
         const point = startPos.map((x, i) => x + fraction * (this._posNed[i] - x));
         this._landingEvent = {
@@ -1599,7 +1960,16 @@ export class VTailFlightSim {
           timestampS: this._flightTimeS + fraction * dtSub,
         };
         this._landingArmed = false;
+        if (!crash && impactVz > 2.9 && P.gearType !== 'belly_handlaunch' && this._damage.gear === 'ok') {
+          this._damage.gear = 'collapsed';
+          this._recordDamageEvent('gear', 'Sert inişte iniş takımı kırıldı — gövde üzerinde sürükleniyor');
+        }
         if (crash) {
+          if (fatalHit === wingHit) {
+            const hitRight = endAxes.right[2] >= 0;
+            this._damage[hitRight ? 'wingR' : 'wingL'] = 'broken';
+            this._damage[hitRight ? 'wingRHealth' : 'wingLHealth'] = 0.15;
+          }
           this._crashReason = fatalHit === bodyHit
             ? 'Gövde zemine çarptı'
             : fatalHit === wingHit
@@ -1624,7 +1994,7 @@ export class VTailFlightSim {
     }
 
     if (bodyClearance < 0) {
-      const arm = endAxes.forward[2] > 0 ? 0.52 : -0.58;
+      const arm = gearScale * (endAxes.forward[2] > 0 ? 0.52 : -0.58);
       const pitchArm = -arm * endAxes.down[2];
       const yawArm = arm * endAxes.right[2];
       const closing = this._velNed[2] + pitchArm * this._omegaBody[1] + yawArm * this._omegaBody[2];
@@ -1635,14 +2005,17 @@ export class VTailFlightSim {
       this._omegaBody[2] -= (impulse * yawArm) / P.izz;
     }
 
-    this._wasOnGround = nextUp <= P.gearHeightM;
+    const posUpAfter = -this._posNed[2];
+    const effGearAfter = this._damage.gear === 'collapsed' ? Math.min(P.gearHeightM, 0.08) : P.gearHeightM;
+    this._strutDeltaV = Math.min(this._entrySinkMs ?? 0, this._strutDeltaV + strutStep);
+    this._wasOnGround = posUpAfter <= effGearAfter;
     this._flightTimeS += dtSub;
     if (inGearContact && this._landingEvent && this._flightTimeS - this._landingEvent.timestampS <= 0.15) {
       this._landingEvent.gForce = Math.max(this._landingEvent.gForce ?? 0, this._gForce);
     }
-    const compressionLimit = Math.min(0.08, P.gearHeightM);
-    if (nextUp < P.gearHeightM - compressionLimit) {
-      this._posNed[2] = -(P.gearHeightM - compressionLimit);
+    const compressionLimit = Math.min(0.08, effGearAfter);
+    if (posUpAfter < effGearAfter - compressionLimit) {
+      this._posNed[2] = -(effGearAfter - compressionLimit);
       if (this._velNed[2] > 0) this._velNed[2] = 0;
     }
   }
@@ -1679,11 +2052,12 @@ export class VTailFlightSim {
       this._velNed[2] - windNed[2],
     ];
     const [u, v, w] = nedToBody(axes, vRelNed);
-    const onGround = this._impact?.kind === 'ground' || up <= P.gearHeightM + 1e-8;
+    const effGroundH = this._damage.gear === 'collapsed' ? Math.min(P.gearHeightM, 0.08) : P.gearHeightM;
+    const onGround = this._impact?.kind === 'ground' || up <= effGroundH + 1e-8;
     const airspeedMs = Math.hypot(u, v, w);
     const groundspeedMs = Math.hypot(this._velNed[0], this._velNed[1]);
     const verticalSpeedMs = -this._velNed[2];
-    const aoaDeg = airflowAlpha(u, v, w, up <= P.gearHeightM) * RAD2DEG;
+    const aoaDeg = airflowAlpha(u, v, w, up <= effGroundH) * RAD2DEG;
     const sideslipDeg = airspeedMs > 0.5 ? Math.asin(clamp(v / Math.max(airspeedMs, 0.25), -1, 1)) * RAD2DEG : 0;
     const onRunway = onPavedRunway(north, east);
     const inGroundEffect = up < P.wingspanM;
@@ -1760,13 +2134,26 @@ export class VTailFlightSim {
         propPitchSpeedMs: fullPitchSpeed(P),
         powerW: this._lastProp.powerW,
         currentA: this._lastProp.currentA,
+        motorCurrentL: this._lastProp.motorCurrentL ?? 0,
+        motorCurrentR: this._lastProp.motorCurrentR ?? 0,
+        escCurrentMaxA: P.motorCount === 2
+          ? Math.max(this._lastProp.motorCurrentL ?? 0, this._lastProp.motorCurrentR ?? 0)
+          : (this._lastProp.motorCurrentL ?? 0),
         packVoltageV: this._lastProp.packVoltageV ?? P.batteryCellsS * 3.85,
+        cellVoltageV: (this._lastProp.packVoltageV ?? P.batteryCellsS * 3.85) / Math.max(1, P.batteryCellsS || 6),
         batteryRemainingPct: clamp(100 * (1 - this._batteryUsedMah / Math.max(500, P.batteryCapacityMah)), 0, 100),
+        batteryDepleted: this._damage.battery === 'depleted',
         escLimited: Boolean(this._lastProp.escLimited),
+        escOverloaded: Boolean(this._lastProp.escOverloaded),
+        escTempMaxC: Number((P.motorCount === 2
+          ? Math.max(this._damage.escTempL, this._damage.escTempR)
+          : this._damage.escTempL).toFixed(1)),
         tipMach: this._lastProp.tipMach || 0,
         motorCount: P.motorCount,
         motorLayout: P.motorLayout,
         motorFactors: [...this._input.motorFactors],
+        propMaxRpm: P.propMaxRpm,
+        propBlades: P.propBlades,
         rotorRpmL: P.propulsionMode === 'hardware'
           ? Math.round(this._lastProp.rpmL || 0)
           : Math.round(P.propMaxRpm * (this._lastFc.state < FLIGHT_STATES.WAITING_TO_DISARM ? this._rotorRatioL : 0)),
@@ -1787,16 +2174,23 @@ export class VTailFlightSim {
         staticMarginPct: P.staticMarginPct ?? 14.0,
         flapPos: this._lastSurfaces.flapPos || 0,
         tailType: P.tailType,
+        wingDihedralDeg: P.wingDihedralDeg,
+        wingSweepDeg: P.wingSweepDeg,
         wingMount: P.wingMount,
       },
       surfaces: { ...this._lastSurfaces },
       fc: { ...this._lastFc },
+      damage: {
+        ...this._damage,
+        events: this._damage.events.map(e => ({ ...e })),
+      },
       status: {
         onGround,
         onRunway,
         inGroundEffect,
         stalled: this._stalled,
         stallAlphaDeg: P.stallAlphaDeg,
+        stallSpeed1gMs: P.stallSpeed1gMs,
         stallSeverity: this._stallSeverity,
         wingDropDir: this._wingDropDir,
         crashed: this._crashed,
@@ -1829,6 +2223,12 @@ export class VTailFlightSim {
       aero: { ...s.aero },
       surfaces: { ...s.surfaces },
       fc: { ...s.fc },
+      damage: s.damage
+        ? {
+            ...s.damage,
+            events: Array.isArray(s.damage.events) ? s.damage.events.map(e => ({ ...e })) : [],
+          }
+        : null,
       status: {
         ...s.status,
         impact: s.status.impact ? { ...s.status.impact } : null,

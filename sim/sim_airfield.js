@@ -69,29 +69,58 @@ export function buildingContact(start, end, startAxes, endAxes, params) {
     const parts = [
       { offset: [-0.03, 0, 0], half: [0.55, 0.065, 0.065] },
       { offset: [0.21, 0, -0.058], half: [0.125, 0.044, 0.028] },
-      { offset: [-0.015 * chord, 0, -0.024], half: [0.125 * chord, span, 0.028] },
-      { offset: [0.14, 0, gear / 2], half: [0.032, 0.018, gear / 2] },
     ];
-    const angle = params.vTailDihedralDeg * Math.PI / 180;
-    for (const side of [-1, 1]) {
-      const motorY = side * span * 0.4;
-      const motorX = 0.10 + 0.11 * (chord - 1);
-      parts.push({ offset: [motorX, motorY, -0.022], half: [0.11, 0.041, 0.041] });
-      parts.push({ offset: [motorX + 0.115, motorY, -0.022], half: [0.022, 0.122, 0.122] });
-      const tip = [0, side * Math.cos(angle), -Math.sin(angle)];
-      parts.push({ offset: [-0.50, side * 0.03 + 0.13 * tip[1], -0.02 + 0.13 * tip[2]],
-        half: [0.065, 0.13, 0.009], tail: tip });
+    const add = (offset, half, tangent) => parts.push({offset, half, tangent});
+    if (params.gearType !== 'belly_handlaunch') {
+      add([params.gearType === 'taildragger' ? -0.50 : 0.14, 0, gear / 2], [0.032, 0.018, gear / 2]);
     }
-    for (const { offset, half, tail } of parts) {
+    const layout = params.motorLayout ?? 'twin_wing', tailType = params.tailType ?? 'v_tail';
+    const tailShift = ((params.tailArmRatio ?? 1) - 1) * 0.24;
+    const tailX = -0.50 - tailShift;
+    const motor = (x, y, down, propDx) => {
+      add([x, y, down], [0.11, 0.041, 0.041]);
+      add([x + propDx, y, down], [0.022, 0.122, 0.122]);
+    };
+    const dih = (params.wingDihedralDeg ?? 0) * Math.PI / 180;
+    const c = Math.cos(dih), s = Math.sin(dih);
+    if (!dih) add([-0.015 * chord, 0, -0.024], [0.125 * chord, span, 0.028]);
+    if (layout === 'single_tractor') motor(0.45, 0, 0, 0.105);
+    if (layout === 'single_pusher') motor(tailType === 'twin_boom' ? -0.20 : -0.53, 0, -0.025, -0.11);
+    for (const side of [-1, 1]) {
+      if (dih) add([-0.015 * chord, side * span * c / 2, -0.024 - span * s / 2],
+        [0.125 * chord, span / 2, 0.028], [0, side * c, -s]);
+      if (layout === 'twin_wing' || layout === 'twin_pusher') {
+        const pusher = layout === 'twin_pusher';
+        motor(pusher ? -0.14 - 0.08 * (chord - 1) : 0.10 + 0.11 * (chord - 1),
+          side * span * 0.4 * c, -0.022 - span * 0.4 * s, pusher ? -0.11 : 0.115);
+      }
+      if (tailType === 'v_tail' || tailType === 'inverted_v_tail') {
+        const inverted = tailType === 'inverted_v_tail';
+        const angle = (params.vTailDihedralDeg ?? 45) * Math.PI / 180;
+        const tip = [0, side * Math.cos(angle), (inverted ? 1 : -1) * Math.sin(angle)];
+        add([tailX, side * 0.03 + 0.13 * tip[1], (inverted ? -0.065 : -0.02) + 0.13 * tip[2]],
+          [0.065, 0.13, 0.009], tip);
+      }
+    }
+    if (['conventional','t_tail','cruciform','twin_boom'].includes(tailType)) {
+      const twin = tailType === 'twin_boom';
+      const height = {t_tail: 0.265, cruciform: 0.145, conventional: 0.03, twin_boom: 0.22}[tailType];
+      for (const y of twin ? [-0.24 * span / 0.7, 0.24 * span / 0.7] : [0]) {
+        add([tailX, y, -0.13], [0.075, 0.012, 0.13]);
+        if (twin) add([tailX / 2, y, -0.02], [Math.abs(tailX) / 2, 0.015, 0.015]);
+      }
+      add([tailX, 0, -height], [0.075, twin ? 0.24 * span / 0.7 : 0.245, 0.012]);
+    }
+    for (const { offset, half, tangent: panelAxis } of parts) {
       const center = (pos, frame) => pos.map((v, i) => v + offset.reduce((sum, o, j) => sum + o * frame[j][i], 0));
       const p = center(start, axes), q = center(end, next), delta = q.map((v, i) => v - p[i]);
       const frame = a => {
-        if (!tail) return a;
-        const tangent = a[1].map((v, i) => tail[1] * v + tail[2] * a[2][i]);
+        if (!panelAxis) return a;
+        const tangent = a[1].map((v, i) => panelAxis[1] * v + panelAxis[2] * a[2][i]);
         return [a[0], tangent, cross(a[0], tangent)];
       };
       const a = frame(axes), z = frame(next);
-      const tests = tail ? [...worldAxes, ...a, ...a.flatMap(v => worldAxes.map(w => cross(v, w)))] : directions;
+      const tests = panelAxis ? [...worldAxes, ...a, ...a.flatMap(v => worldAxes.map(w => cross(v, w)))] : directions;
       const planes = tests.filter(v => dot(v,v) > 1e-12).map(axis => ({
         axis, radius: half.reduce((r,h,j) => r + h * Math.max(Math.abs(dot(axis,a[j])), Math.abs(dot(axis,z[j]))), 0),
       }));

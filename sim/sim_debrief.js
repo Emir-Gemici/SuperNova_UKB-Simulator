@@ -18,8 +18,9 @@ function draw(canvas, samples) {
   const start = samples[0].timeS, end = samples.at(-1).timeS;
   const x = t => 60 + (width - 68) * (t - start) / Math.max(0.01, end - start);
   for (const [i, [key, name, color]] of traces.entries()) {
-    const values = samples.map(row => row[key]);
-    const low = Math.floor(Math.min(...values)), high = Math.max(low + 1, Math.ceil(Math.max(...values)));
+    let min = Infinity, max = -Infinity;
+    for (const row of samples) { min = Math.min(min, row[key]); max = Math.max(max, row[key]); }
+    const low = Math.floor(min), high = Math.max(low + 1, Math.ceil(max));
     const top = i * 74 + 20;
     ctx.fillStyle = color;
     ctx.fillText(name, 4, top - 5);
@@ -30,7 +31,7 @@ function draw(canvas, samples) {
     ctx.strokeStyle = color;
     ctx.beginPath();
     samples.forEach((row, j) => {
-      const y = top + 50 * (1 - (values[j] - low) / (high - low));
+      const y = top + 50 * (1 - (row[key] - low) / (high - low));
       if (j) ctx.lineTo(x(row.timeS), y);
       else ctx.moveTo(x(row.timeS), y);
     });
@@ -63,11 +64,11 @@ export function mountDebrief(panel) {
     };
   }
   return event => {
-    flight = event;
-    panel.hidden = !event;
-    if (!event) return;
+    flight = event?.samples?.length ? event : null;
+    panel.hidden = !flight;
+    if (!flight) return;
     const last = event.samples.at(-1);
-    const kind = event.kind === 'crash' ? 'Kırım' : event.reason === 'soft' ? 'Yumuşak iniş' : 'Sert iniş';
+    const kind = event.kind === 'crash' ? ['Kırım', event.reason].filter(Boolean).join(' · ') : event.reason === 'soft' ? 'Yumuşak iniş' : 'Sert iniş';
     panel.querySelector('output').textContent = kind + ' · ' + event.contactTime.toFixed(1) +
       ' sn · Dikey temas hızı ' + (last.contactSinkMs ?? 0).toFixed(2) + ' m/s · ' + event.samples.length + ' örnek';
     repaint();

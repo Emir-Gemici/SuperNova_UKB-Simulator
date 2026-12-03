@@ -55,6 +55,10 @@ const SUN_DIR_VEC = new Float32Array([0.45, 0.62, -0.64]);
 
 const FOG_COLOR = new Float32Array([0.62, 0.79, 0.91]);
 const WHITE_TINT = new Float32Array([1, 1, 1, 1]);
+const BROKEN_WING_TINT = new Float32Array([0.42, 0.44, 0.48, 1]);
+const SCRAPED_WING_TINT = new Float32Array([0.88, 0.72, 0.62, 1]);
+const BURNED_NAC_TINT = new Float32Array([0.25, 0.18, 0.16, 1]);
+const BURNED_EMBER_EMISSIVE = new Float32Array([0.35, 0.10, 0.02]);
 const ZERO_EMISSIVE = new Float32Array([0, 0, 0]);
 const DEFAULT_UNIT_AXIS_X = [1, 0, 0];
 const DEFAULT_UNIT_AXIS_Y = [0, 1, 0];
@@ -1246,6 +1250,7 @@ export function computeHudTelemetryModel(simState, scenarioObjects = null, camer
   m.throttlePct = throttlePct;
   m.stalled = stalled;
   m.stallAlphaDeg = stallAlphaDeg;
+  m.stallSpeed1gMs = finiteOr(status.stallSpeed1gMs, 14.64);
   m.lowSpeed = lowSpeed;
   m.stallWarningText = stallWarningText;
   m.targetBearingDeg = targetBearingDeg;
@@ -1265,6 +1270,65 @@ export function computeHudTelemetryModel(simState, scenarioObjects = null, camer
   m.fovDeg = fovDeg;
   m.distanceM = distanceM;
   m.bannerText = uiOptions?.bannerText || '';
+
+  const dmg = simState?.damage;
+  let damageWarningText = '';
+  let damageSeverity = '';
+  if (dmg && !m.crashed) {
+    const tL = finiteOr(dmg.escTempL, 15);
+    const tR = finiteOr(dmg.escTempR, 15);
+    const maxEscT = Math.round(Math.max(tL, simState?.propulsion?.motorCount === 2 ? tR : tL));
+    const stL = dmg.escStateL || 'ok';
+    const stR = dmg.escStateR || 'ok';
+    const hasBatteryDepleted = dmg.battery === 'depleted';
+    const hasBatteryLow = dmg.battery === 'low';
+    const hasBatteryWarn = dmg.battery === 'warn';
+    const hasWingBroken = dmg.wingL === 'broken' || dmg.wingR === 'broken';
+    const hasEscBurned = stL === 'burned' || stR === 'burned';
+    const hasEscCut = stL === 'thermal_cut' || stR === 'thermal_cut';
+    const hasPropStrike = dmg.motorL === 'prop_strike' || dmg.motorR === 'prop_strike';
+    const hasGearCollapsed = dmg.gear === 'collapsed';
+    const hasEscThrottle = stL === 'throttling' || stR === 'throttling';
+    const hasWingScraped = dmg.wingL === 'scraped' || dmg.wingR === 'scraped';
+    const hasEscBurst = stL === 'burst' || stR === 'burst';
+
+    if (hasWingBroken) {
+      damageWarningText = 'KANAT HASARI — KONTROL KISITLI';
+      damageSeverity = 'crit';
+    } else if (hasBatteryDepleted) {
+      damageWarningText = 'BATARYA BİTTİ (%0) — MOTOR KESİLDİ (SÜZÜLÜŞ)';
+      damageSeverity = 'crit';
+    } else if (hasBatteryLow) {
+      damageWarningText = 'KRİTİK BATARYA (LVC) — GÜÇ KISILIYOR';
+      damageSeverity = 'crit';
+    } else if (hasEscBurned) {
+      damageWarningText = 'ESC YANDI — MOTOR KESİNTİSİ!';
+      damageSeverity = 'crit';
+    } else if (hasEscCut) {
+      damageWarningText = `ESC TERMAL KESME (${maxEscT}°C) — SOĞUMA BEKLENİYOR`;
+      damageSeverity = 'crit';
+    } else if (hasPropStrike) {
+      damageWarningText = 'MOTOR / PERVANE HASARI — İTKİ KAYBI';
+      damageSeverity = 'crit';
+    } else if (hasGearCollapsed) {
+      damageWarningText = 'İNİŞ TAKIMI KIRIK — GÖVDE İNİŞİ';
+      damageSeverity = 'crit';
+    } else if (hasEscThrottle) {
+      damageWarningText = `ESC AŞIRI ISINMA (${maxEscT}°C) — GÜÇ KISILIYOR`;
+      damageSeverity = 'crit';
+    } else if (hasWingScraped) {
+      damageWarningText = 'KANAT UCU SÜRTMESİ — HAFİF HASAR';
+      damageSeverity = 'warn';
+    } else if (hasBatteryWarn) {
+      damageWarningText = 'DÜŞÜK BATARYA — İNİŞE GEÇİN';
+      damageSeverity = 'warn';
+    } else if (hasEscBurst) {
+      damageWarningText = `ESC BURST (${maxEscT}°C) — TOLERE EDİLİYOR`;
+      damageSeverity = 'warn';
+    }
+  }
+  m.damageWarningText = damageWarningText;
+  m.damageSeverity = damageSeverity;
   return m;
 }
 
@@ -1273,8 +1337,8 @@ export function computeLockHudModel(lockInfo, targetUav = null, viewProj = null,
   const h = Math.max(1, finiteOr(height, 720));
   const cx = w * 0.5;
   const cy = h * 0.5;
-  const boxW = clamp(w * 0.46, Math.min(160, w - 24), 440);
-  const boxH = clamp(h * 0.46, Math.min(120, h - 24), 320);
+  const boxW = clamp(w * 0.30, Math.min(120, w - 24), 320);
+  const boxH = clamp(h * 0.30, Math.min(96, h - 24), 240);
   const lockBox = {
     x: cx - boxW * 0.5,
     y: cy - boxH * 0.5,
@@ -1754,8 +1818,6 @@ function buildAircraftFuselageData() {
   const darkBelly = [0.28, 0.34, 0.42];
   const orangeNose = [0.98, 0.45, 0.09];
   const canopyCol = [0.06, 0.09, 0.16];
-  const nacelleCol = [0.20, 0.25, 0.33];
-
   // Streamlined Fuselage sections along Z (-0.52 nose .. +0.58 tail)
   const sections = [
     { z: -0.52, rx: 0.015, ry: 0.015, cy: 0.00, colTop: orangeNose, colBot: orangeNose },
@@ -1801,8 +1863,12 @@ function buildAircraftFuselageData() {
   // Dorsal glossy canopy
   pushBox(b, 0, 0.058, -0.21, 0.044, 0.028, 0.125, canopyCol, canopyCol, canopyCol);
 
-  // Landing gear skids/wheel strut cue underneath
-  pushBox(b, 0, -0.095, -0.14, 0.012, 0.045, 0.015, nacelleCol);
+  return b;
+}
+
+function buildNoseGearData() {
+  const b = createMeshBuilder();
+  pushBox(b, 0, -0.095, -0.14, 0.012, 0.045, 0.015, [0.20, 0.25, 0.33]);
   pushBox(b, 0, -0.145, -0.14, 0.018, 0.032, 0.032, [0.1, 0.12, 0.15]);
 
   return b;
@@ -2160,6 +2226,8 @@ export class VTailRenderer {
     this._mModel = mat4Identity();
     this._mWingL = mat4Identity();
     this._mWingR = mat4Identity();
+    this._mPanelL = mat4Identity();
+    this._mPanelR = mat4Identity();
     this._mPart = mat4Identity();
     this._mTmpA = mat4Identity();
     this._mNormal = new Float32Array(9);
@@ -2304,6 +2372,7 @@ export class VTailRenderer {
       this._meshTailBoom = this._uploadMesh(gl, buildTailBoomData());
       this._meshWinglet = this._uploadMesh(gl, buildWingletData());
       this._meshFlap = this._uploadMesh(gl, buildFlapData());
+      this._meshNoseGear = this._uploadMesh(gl, buildNoseGearData());
       this._meshGearWheel = this._uploadMesh(gl, buildGearWheelData());
       this._meshTargetUavBody = this._uploadMesh(gl, buildTargetUavBodyData());
       this._meshNavLeft = this._uploadMesh(gl, buildUnitSphereData(0.022, [0.98, 0.25, 0.25]));
@@ -2851,64 +2920,94 @@ export class VTailRenderer {
       this._drawMainMesh(gl, this._meshAircraftFuselage, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
 
       // Main Wing at selected wingMount height and wingDihedralDeg (scaled by spanScale in X and chordScale in Z)
+      const dmg = simState?.damage;
+      const wingLBroken = dmg?.wingL === 'broken';
+      const wingRBroken = dmg?.wingR === 'broken';
+      const wingLTint = wingLBroken ? BROKEN_WING_TINT : dmg?.wingL === 'scraped' ? SCRAPED_WING_TINT : WHITE_TINT;
+      const wingRTint = wingRBroken ? BROKEN_WING_TINT : dmg?.wingR === 'scraped' ? SCRAPED_WING_TINT : WHITE_TINT;
+      const sweepRad = clamp(simState?.aero?.wingSweepDeg ?? g.wingSweepDeg ?? 0, 0, 35) * DEG2RAD;
       const wingDihRad = clamp(simState?.aero?.wingDihedralDeg ?? g.wingDihedralDeg ?? 0, -5, 20) * DEG2RAD;
+      const sweep = Math.tan(sweepRad) * Math.cos(wingDihRad);
       mat4Translate(this._mModel, [0, mountY, 0], this._mTmpA);
       mat4Scale(this._mTmpA, [1, 1, chordScale], this._mPart);
       this._drawMainMesh(gl, this._meshAircraftWingCenter, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
 
       mat4Translate(this._mModel, [0, mountY, 0], this._mWingL);
       mat4RotateZ(this._mWingL, -wingDihRad, this._mWingL);
-      mat4Scale(this._mWingL, [spanScale, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAircraftWingL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+      this._mPanelL.set(this._mWingL);
+      if (sweep) for (let i = 0; i < 3; i++) this._mPanelL[i] += -sweep * this._mWingL[8 + i];
+      mat4Scale(this._mPanelL, [wingLBroken ? spanScale * 0.42 : spanScale, 1, chordScale], this._mPart);
+      this._drawMainMesh(gl, this._meshAircraftWingL, this._mPart, wingLTint, ZERO_EMISSIVE, 48, 0.42, false);
 
       mat4Translate(this._mModel, [0, mountY, 0], this._mWingR);
       mat4RotateZ(this._mWingR, wingDihRad, this._mWingR);
-      mat4Scale(this._mWingR, [spanScale, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAircraftWingR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+      this._mPanelR.set(this._mWingR);
+      if (sweep) for (let i = 0; i < 3; i++) this._mPanelR[i] += sweep * this._mWingR[8 + i];
+      mat4Scale(this._mPanelR, [wingRBroken ? spanScale * 0.42 : spanScale, 1, chordScale], this._mPart);
+      this._drawMainMesh(gl, this._meshAircraftWingR, this._mPart, wingRTint, ZERO_EMISSIVE, 48, 0.42, false);
 
-      // Landing gear main wheels & tailwheel (tricycle or taildragger; none for belly_handlaunch)
-      if (g.gearType !== 'belly_handlaunch') {
-        const gearX = 0.22 * spanScale;
-        const gearZ = g.gearType === 'taildragger' ? -0.14 : 0.12;
-        mat4Translate(this._mModel, [-gearX, -0.14, gearZ], this._mPart);
-        this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
-        mat4Translate(this._mModel, [gearX, -0.14, gearZ], this._mPart);
-        this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+      const tailShiftZ = ((g.tailArmRatio || 1.0) - 1.0) * 0.24;
+      const gearCollapsed = dmg?.gear === 'collapsed';
+      if (!gearCollapsed) {
+        if (g.gearType === 'tricycle') {
+          this._drawMainMesh(gl, this._meshNoseGear, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+        } else if (g.gearType === 'taildragger') {
+          mat4Translate(this._mModel, [0, -0.06, 0.50 + tailShiftZ], this._mTmpA);
+          mat4Scale(this._mTmpA, [0.65, 0.65, 0.65], this._mPart);
+          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+        }
+
+        // Landing gear main wheels & tailwheel (tricycle or taildragger; none for belly_handlaunch)
+        if (g.gearType !== 'belly_handlaunch') {
+          const gearX = 0.22 * spanScale;
+          const gearZ = g.gearType === 'taildragger' ? -0.14 : 0.12;
+          mat4Translate(this._mModel, [-gearX, -0.14, gearZ], this._mPart);
+          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+          mat4Translate(this._mModel, [gearX, -0.14, gearZ], this._mPart);
+          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+        }
       }
 
       // Port (RED) & Starboard (GREEN) Glowing Nav Beacons
       const tipX = 0.70 * spanScale;
-      const tipZ = 0.015 * (chordScale - 1);
-      mat4Translate(this._mWingL, [-tipX, 0.028, tipZ], this._mPart);
-      this._emissiveScratch[0] = 0.85; this._emissiveScratch[1] = 0.08; this._emissiveScratch[2] = 0.08;
-      this._drawMainMesh(gl, this._meshNavLeft, this._mPart, WHITE_TINT, this._emissiveScratch, 24, 0.5, false);
-
-      mat4Translate(this._mWingR, [tipX, 0.028, tipZ], this._mPart);
-      this._emissiveScratch[0] = 0.08; this._emissiveScratch[1] = 0.85; this._emissiveScratch[2] = 0.22;
-      this._drawMainMesh(gl, this._meshNavRight, this._mPart, WHITE_TINT, this._emissiveScratch, 24, 0.5, false);
+      const tipZ = 0.015 * (chordScale - 1) + sweep * tipX;
+      if (!wingLBroken) {
+        mat4Translate(this._mWingL, [-tipX, 0.028, tipZ], this._mPart);
+        this._emissiveScratch[0] = 0.85; this._emissiveScratch[1] = 0.08; this._emissiveScratch[2] = 0.08;
+        this._drawMainMesh(gl, this._meshNavLeft, this._mPart, WHITE_TINT, this._emissiveScratch, 24, 0.5, false);
+      }
+      if (!wingRBroken) {
+        mat4Translate(this._mWingR, [tipX, 0.028, tipZ], this._mPart);
+        this._emissiveScratch[0] = 0.08; this._emissiveScratch[1] = 0.85; this._emissiveScratch[2] = 0.22;
+        this._drawMainMesh(gl, this._meshNavRight, this._mPart, WHITE_TINT, this._emissiveScratch, 24, 0.5, false);
+      }
 
       // Animated Ailerons / Elevons
       const angles = computeVTailSurfaceAnglesRad(simState?.surfaces);
       const flapRad = clamp(Number(simState?.surfaces?.flapPos ?? simState?.aero?.flapPos) || 0, 0, 1) * 0.65;
 
-      mat4Translate(this._mWingL, [-0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
-      mat4RotateX(this._mPart, angles.leftAileronRad, this._mPart);
-      mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+      if (!wingLBroken) {
+        mat4Translate(this._mPanelL, [-0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
+        mat4RotateX(this._mPart, angles.leftAileronRad, this._mPart);
+        mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
+        this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+      }
 
-      mat4Translate(this._mWingR, [0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
-      mat4RotateX(this._mPart, angles.rightAileronRad, this._mPart);
-      mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+      if (!wingRBroken) {
+        mat4Translate(this._mPanelR, [0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
+        mat4RotateX(this._mPart, angles.rightAileronRad, this._mPart);
+        mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
+        this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+      }
 
       // Optional Inboard Flaps
       if (g.hasFlaps && tailType !== 'flying_wing') {
-        mat4Translate(this._mWingL, [-0.20 * spanScale, 0.015, 0.14 * chordScale], this._mPart);
+        mat4Translate(this._mPanelL, [-0.20 * spanScale, 0.015, 0.14 * chordScale], this._mPart);
         mat4RotateX(this._mPart, flapRad, this._mPart);
         mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
         this._drawMainMesh(gl, this._meshFlap, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
 
-        mat4Translate(this._mWingR, [0.20 * spanScale, 0.015, 0.14 * chordScale], this._mPart);
+        mat4Translate(this._mPanelR, [0.20 * spanScale, 0.015, 0.14 * chordScale], this._mPart);
         mat4RotateX(this._mPart, flapRad, this._mPart);
         mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
         this._drawMainMesh(gl, this._meshFlap, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
@@ -2917,14 +3016,17 @@ export class VTailRenderer {
       // Empennage Geometry by tailType + optional Winglets/Endplates
       const elevRad = angles.leftTaileronRad;
       const rudRad = -angles.rightTaileronRad;
-      const tailShiftZ = ((g.tailArmRatio || 1.0) - 1.0) * 0.24;
 
       if (g.wingtipType === 'winglet' || g.wingtipType === 'endplate') {
         const wY = g.wingtipType === 'endplate' ? -0.025 : 0.022;
-        mat4Translate(this._mWingL, [-tipX, wY, tipZ + 0.02], this._mPart);
-        this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
-        mat4Translate(this._mWingR, [tipX, wY, tipZ + 0.02], this._mPart);
-        this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+        if (!wingLBroken) {
+          mat4Translate(this._mWingL, [-tipX, wY, tipZ + 0.02], this._mPart);
+          this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+        }
+        if (!wingRBroken) {
+          mat4Translate(this._mWingR, [tipX, wY, tipZ + 0.02], this._mPart);
+          this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+        }
       }
 
       if (tailType === 'v_tail') {
@@ -3004,55 +3106,68 @@ export class VTailRenderer {
         mat4Scale(this._mTmpA, [Math.max(1.0, spanScale * 0.96), 1, 1], this._mPart);
         this._drawMainMesh(gl, this._meshElevator, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
       } else if (tailType === 'flying_wing' && g.wingtipType !== 'winglet' && g.wingtipType !== 'endplate') {
-        mat4Translate(this._mWingL, [-tipX, 0.022, tipZ + 0.03], this._mPart);
-        this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
-        mat4Translate(this._mWingR, [tipX, 0.022, tipZ + 0.03], this._mPart);
-        this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+        if (!wingLBroken) {
+          mat4Translate(this._mWingL, [-tipX, 0.022, tipZ + 0.03], this._mPart);
+          this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+        }
+        if (!wingRBroken) {
+          mat4Translate(this._mWingR, [tipX, 0.022, tipZ + 0.03], this._mPart);
+          this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+        }
       }
 
       // Motor Nacelles & Propellers by motorLayout
       const propPositions = [];
+      const mLBurned = dmg?.motorL === 'esc_burned' || dmg?.escStateL === 'burned';
+      const mRBurned = dmg?.motorR === 'esc_burned' || dmg?.escStateR === 'burned';
+      const mLBroken = dmg?.motorL === 'prop_strike';
+      const mRBroken = dmg?.motorR === 'prop_strike';
+      const nacTintL = mLBurned ? BURNED_NAC_TINT : WHITE_TINT;
+      const nacEmisL = mLBurned ? BURNED_EMBER_EMISSIVE : ZERO_EMISSIVE;
+      const nacTintR = mRBurned ? BURNED_NAC_TINT : WHITE_TINT;
+      const nacEmisR = mRBurned ? BURNED_EMBER_EMISSIVE : ZERO_EMISSIVE;
       if (motorLayout === 'single_tractor') {
         mat4Translate(this._mModel, [0, 0.0, -0.45], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
-        propPositions.push({ frame: this._mModel, pos: [0, 0.0, -0.555], angle: this._propAngleL, rpm: rpmL });
+        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintL, nacEmisL, 48, 0.42, false);
+        propPositions.push({ frame: this._mModel, pos: [0, 0.0, -0.555], angle: this._propAngleL, rpm: rpmL, broken: mLBroken });
       } else if (motorLayout === 'single_pusher') {
         const pushZ = tailType === 'twin_boom' ? 0.20 : 0.53;
         const pushY = tailType === 'twin_boom' ? 0.035 : 0.025;
         mat4Translate(this._mModel, [0, pushY, pushZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
-        propPositions.push({ frame: this._mModel, pos: [0, pushY, pushZ + 0.11], angle: -this._propAngleL, rpm: rpmL });
+        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintL, nacEmisL, 48, 0.42, false);
+        propPositions.push({ frame: this._mModel, pos: [0, pushY, pushZ + 0.11], angle: -this._propAngleL, rpm: rpmL, broken: mLBroken });
       } else if (motorLayout === 'twin_pusher') {
         const nacelleX = 0.28 * spanScale;
-        const nacelleZ = 0.14 + 0.08 * (chordScale - 1);
+        const nacelleZ = 0.14 + 0.08 * (chordScale - 1) + sweep * nacelleX;
         const propZ = nacelleZ + 0.11;
         mat4Translate(this._mWingL, [-nacelleX, 0.022, nacelleZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintL, nacEmisL, 48, 0.42, false);
         mat4Translate(this._mWingR, [nacelleX, 0.022, nacelleZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
-        propPositions.push({ frame: this._mWingL, pos: [-nacelleX, 0.022, propZ], angle: this._propAngleL, rpm: rpmL });
-        propPositions.push({ frame: this._mWingR, pos: [nacelleX, 0.022, propZ], angle: -this._propAngleR, rpm: rpmR });
+        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintR, nacEmisR, 48, 0.42, false);
+        propPositions.push({ frame: this._mWingL, pos: [-nacelleX, 0.022, propZ], angle: this._propAngleL, rpm: rpmL, broken: mLBroken });
+        propPositions.push({ frame: this._mWingR, pos: [nacelleX, 0.022, propZ], angle: -this._propAngleR, rpm: rpmR, broken: mRBroken });
       } else {
         const nacelleX = 0.28 * spanScale;
-        const nacelleZ = -0.10 - 0.11 * (chordScale - 1);
-        const propZ = -0.215 - 0.11 * (chordScale - 1);
+        const nacelleZ = -0.10 - 0.11 * (chordScale - 1) + sweep * nacelleX;
+        const propZ = nacelleZ - 0.115;
         mat4Translate(this._mWingL, [-nacelleX, 0.022, nacelleZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintL, nacEmisL, 48, 0.42, false);
         mat4Translate(this._mWingR, [nacelleX, 0.022, nacelleZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
-        propPositions.push({ frame: this._mWingL, pos: [-nacelleX, 0.022, propZ], angle: this._propAngleL, rpm: rpmL });
-        propPositions.push({ frame: this._mWingR, pos: [nacelleX, 0.022, propZ], angle: -this._propAngleR, rpm: rpmR });
+        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintR, nacEmisR, 48, 0.42, false);
+        propPositions.push({ frame: this._mWingL, pos: [-nacelleX, 0.022, propZ], angle: this._propAngleL, rpm: rpmL, broken: mLBroken });
+        propPositions.push({ frame: this._mWingR, pos: [nacelleX, 0.022, propZ], angle: -this._propAngleR, rpm: rpmR, broken: mRBroken });
       }
 
       for (const mp of propPositions) {
+        const pScale = mp.broken ? propScale * 0.32 : propScale;
         mat4Translate(mp.frame, mp.pos, this._mTmpA);
         mat4RotateZ(this._mTmpA, mp.angle, this._mTmpA);
-        mat4Scale(this._mTmpA, [propScale, propScale, 1], this._mPart);
-        this._drawMainMesh(gl, this._meshPropBlades, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
+        mat4Scale(this._mTmpA, [pScale, pScale, 1], this._mPart);
+        this._drawMainMesh(gl, this._meshPropBlades, this._mPart, mp.broken ? BROKEN_WING_TINT : WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
       }
 
       // Prop blur discs (transparent pass)
-      const activeBlurProps = propPositions.filter(mp => clamp(mp.rpm / 7500, 0, 0.40) > 0.02);
+      const activeBlurProps = propPositions.filter(mp => !mp.broken && clamp(mp.rpm / 7500, 0, 0.40) > 0.02);
       if (activeBlurProps.length > 0) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -3460,6 +3575,20 @@ export class VTailRenderer {
       ctx.fillText(m.stallWarningText, w * 0.5, stallY + 15);
     }
 
+    if (m.damageWarningText && !m.crashed) {
+      const dmgW = Math.min(390, Math.max(180, w - 24));
+      const dmgY = m.bannerText ? h - 76 : h - 44;
+      const isCrit = m.damageSeverity === 'crit';
+      ctx.fillStyle = isCrit ? 'rgba(127, 29, 29, 0.85)' : 'rgba(120, 53, 15, 0.85)';
+      ctx.fillRect(w * 0.5 - dmgW * 0.5, dmgY, dmgW, 28);
+      ctx.strokeStyle = isCrit ? '#ef4444' : '#f59e0b';
+      ctx.strokeRect(w * 0.5 - dmgW * 0.5, dmgY, dmgW, 28);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isCrit ? '#fecaca' : '#fde68a';
+      ctx.font = 'bold 12px Consolas, monospace';
+      ctx.fillText(m.damageWarningText, w * 0.5, dmgY + 14);
+    }
+
     if (m.bannerText) {
       const banW = Math.min(360, Math.max(120, w - 24));
       ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
@@ -3660,7 +3789,7 @@ export class VTailRenderer {
     this._drawScrollingTape(
       ctx, 12, 56, 82, tapeH, m.airspeedMs, 'HIZ m/s', 'left',
       '#38bdf8', 5, 3.6, m.airspeedMs.toFixed(1), `${Math.round(m.airspeedKmh)} km/h`,
-      14.64
+      m.stallSpeed1gMs
     );
 
     // 6. Right Altitude AGL Tape (m + VSI)
@@ -3689,7 +3818,22 @@ export class VTailRenderer {
     ctx.textAlign = 'center';
     ctx.fillText(`AoA ${m.aoaDeg.toFixed(1)}° / ${m.stallAlphaDeg}° • GAZ %${m.throttlePct}`, cx, barY + 9);
 
-    if (m.stallWarningText) {
+      const dmgW = Math.min(380, Math.max(160, w - 24));
+      const dmgY = compact ? h - 116 : h - 106;
+      if (m.damageWarningText && !m.crashed) {
+        const isCrit = m.damageSeverity === 'crit';
+        ctx.fillStyle = isCrit ? 'rgba(127, 29, 29, 0.85)' : 'rgba(120, 53, 15, 0.85)';
+        ctx.fillRect(cx - dmgW * 0.5, dmgY, dmgW, 24);
+        ctx.strokeStyle = isCrit ? '#ef4444' : '#f59e0b';
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(cx - dmgW * 0.5, dmgY, dmgW, 24);
+        ctx.fillStyle = isCrit ? '#fecaca' : '#fde68a';
+        ctx.font = compact ? 'bold 10.5px Consolas, monospace' : 'bold 11.5px Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(m.damageWarningText, cx, dmgY + 12);
+      }
+
+      if (m.stallWarningText) {
       const stallW = Math.min(410, Math.max(160, w - 24));
       ctx.fillStyle = 'rgba(127, 29, 29, 0.85)';
       ctx.fillRect(cx - stallW * 0.5, 78, stallW, 32);

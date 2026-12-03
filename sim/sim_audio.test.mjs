@@ -163,3 +163,17 @@ test('Audio plays one impact per crash, suspends cleanly, and guards burst.stop(
   await audio.setEnabled(false);
   assert.equal(ctx.state, 'suspended');
 });
+
+test('18,000 RPM three-blade profile changes blade passage frequency and power scaling', async () => {
+  const audio = new FlightAudio(() => testContext());
+  await audio.setActive(true);
+  await audio.setEnabled(true);
+  const state = {surfaces: {propRpm: 9000}, propulsion: {propMaxRpm: 18000, propBlades: 3}, status: {}, velocity: {}};
+  audio.update(state);
+  assert.deepEqual(audio.props.map(osc => osc.frequency.value), [450, 450]);
+  assert.equal(audio.propFilter.frequency.value, 550 + 3600 * 0.5);
+  state.surfaces.propRpm = 18000;
+  audio.update(state);
+  assert.equal(audio.props[0].frequency.value, 900);
+  assert.equal(audio.whineGain.gain.value, 0.24);
+});

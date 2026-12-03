@@ -68,12 +68,15 @@ export function evaluateLandingGear(ctx) {
 
   const up = -posNed[2];
   const scale = clamp(params.wingspanM / 1.4, 0.4, 3.0);
-  if (up > params.gearHeightM) {
+  if (up > params.gearHeightM + 0.60 * scale) {
     return { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
   }
 
   const effMassTotal = params.totalMassKg ?? params.massKg;
   const gearType = params.gearType || 'tricycle';
+  const gearCollapsed = Boolean(ctx.gearCollapsed);
+  const effGearType = gearCollapsed ? 'belly_handlaunch' : gearType;
+  const effGearH = gearCollapsed ? Math.min(params.gearHeightM, 0.08) : params.gearHeightM;
   const massRatio = effMassTotal / 6.0;
   const kTotal = 2800 * massRatio;
   const cTotal = 194.4 * massRatio;
@@ -82,22 +85,22 @@ export function evaluateLandingGear(ctx) {
   let wheels;
   let targetGroundPitchDeg = 0;
   let isBelly = false;
-  if (gearType === 'taildragger') {
+  if (effGearType === 'taildragger') {
     const xMain = 0.14 * scale;
     const xTail = -0.52 * scale;
     const wTail = xMain / (xMain - xTail);
     const wMain = 0.5 * (1 - wTail);
     targetGroundPitchDeg = 7.5;
     wheels = [
-      { posBody: [xMain, -yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
-      { posBody: [xMain, yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
-      { posBody: [xTail, 0, params.gearHeightM * 0.45], weight: wTail, steerable: true, braked: false },
+      { posBody: [xMain, -yMain, effGearH], weight: wMain, steerable: false, braked: true },
+      { posBody: [xMain, yMain, effGearH], weight: wMain, steerable: false, braked: true },
+      { posBody: [xTail, 0, effGearH * 0.45], weight: wTail, steerable: true, braked: false },
     ];
-  } else if (gearType === 'belly_handlaunch') {
+  } else if (effGearType === 'belly_handlaunch') {
     isBelly = true;
     wheels = [
-      { posBody: [0.22 * scale, 0, params.gearHeightM], weight: 0.5, steerable: false, braked: true },
-      { posBody: [-0.22 * scale, 0, params.gearHeightM], weight: 0.5, steerable: false, braked: true },
+      { posBody: [0.22 * scale, 0, effGearH], weight: 0.5, steerable: false, braked: true },
+      { posBody: [-0.22 * scale, 0, effGearH], weight: 0.5, steerable: false, braked: true },
     ];
   } else {
     const xNose = 0.32 * scale;
@@ -105,9 +108,9 @@ export function evaluateLandingGear(ctx) {
     const wNose = -xMain / (xNose - xMain);
     const wMain = 0.5 * (1 - wNose);
     wheels = [
-      { posBody: [xNose, 0, params.gearHeightM], weight: wNose, steerable: true, braked: false },
-      { posBody: [xMain, -yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
-      { posBody: [xMain, yMain, params.gearHeightM], weight: wMain, steerable: false, braked: true },
+      { posBody: [xNose, 0, effGearH], weight: wNose, steerable: true, braked: false },
+      { posBody: [xMain, -yMain, effGearH], weight: wMain, steerable: false, braked: true },
+      { posBody: [xMain, yMain, effGearH], weight: wMain, steerable: false, braked: true },
     ];
   }
 
@@ -145,7 +148,7 @@ export function evaluateLandingGear(ctx) {
     totalNormalUp += fUp;
 
     const vFwdCG = hn * velNed[0] + he * velNed[1];
-    const steerSign = gearType === 'taildragger' ? -1 : 1;
+    const steerSign = effGearType === 'taildragger' ? -1 : 1;
     const steerAngle = w.steerable
       ? steerSign * clamp(ctrl.uRud, -1, 1) * 22 * DEG2RAD * clamp(Math.abs(vFwdCG) / 0.5, 0, 1)
       : 0;
@@ -197,11 +200,12 @@ export function evaluateLandingGear(ctx) {
     const pitchStiffness = euler.pitchDeg < targetGroundPitchDeg ? 45 : 25 - 17 * smoothStep(6, 12, airspeed);
     const extraRoll = (-34 * (euler.rollDeg * DEG2RAD) - 6.0 * p) * massRatio * gearBlend;
     const extraPitch = (-pitchStiffness * pitchErrRad - 8.0 * q) * massRatio * gearBlend;
-    const yawDamp = Math.hypot(velNed[0], velNed[1]) < 1.0 ? 22.0 : 2.5;
+    const groundSpeed = Math.hypot(velNed[0], velNed[1]);
+    const yawDamp = groundSpeed < 1.0 ? 22.0 : 2.5;
     // Taildragger ground-loop tendency above 4 m/s when yawed/drifting
     const vLat = nedToBody(axes, velNed)[1];
-    const groundLoop = gearType === 'taildragger' && airspeed > 4.0
-      ? -Math.sign(vLat) * Math.min(2.2, Math.abs(vLat) * 0.6) * 0.08 * airspeed * massRatio
+    const groundLoop = effGearType === 'taildragger' && groundSpeed > 4.0
+      ? -Math.sign(vLat) * Math.min(2.2, Math.abs(vLat) * 0.6) * 0.08 * groundSpeed * massRatio
       : 0;
     const extraYaw = (-yawDamp * r + groundLoop) * massRatio * gearBlend;
     const maxCap = totalNormalUp * 0.25;

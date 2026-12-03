@@ -247,8 +247,10 @@ export function evaluateAirframeAero(
   prop,
   stallInfo,
   inGearContact,
-  downwashRad
+  downwashRad,
+  wingHealth = null
 ) {
+  const halfSpanM = Math.max(0.1, p.wingspanM * 0.5);
   const separation = stallInfo.stallSeverity * smoothStep(
     aero.stallAlphaRad,
     aero.stallAlphaRad + 34 * DEG2RAD,
@@ -303,8 +305,10 @@ export function evaluateAirframeAero(
     if (aileronDelta > 0 && diffFrac > 0) {
       aileronDelta *= 1 - diffFrac;
     }
-    const clAil = p.clAlpha * aileronDelta * (1 - 0.88 * separation);
-    const clFlap = flapPos * strip.flapWeight * 0.52 * (1 - 0.5 * separation);
+    const hSide = strip.y < 0 ? (wingHealth?.left ?? 1) : (wingHealth?.right ?? 1);
+    const outerDamaged = hSide < 0.999 && Math.abs(strip.y) >= 0.42 * halfSpanM;
+    const clAil = p.clAlpha * aileronDelta * (1 - 0.88 * separation) * (outerDamaged ? (hSide < 0.5 ? 0.15 : hSide) : 1);
+    const clFlap = flapPos * strip.flapWeight * 0.85 * (1 - 0.5 * separation);
     const cdFlap = flapPos > 0 ? strip.flapWeight * 0.055 * (flapPos ** 1.4) : 0;
 
     if (Math.abs(alphaSec) > aero.stallAlphaRad && airspeed > 1.0) {
@@ -314,13 +318,17 @@ export function evaluateAirframeAero(
 
     const minClStrip = -Math.min(1.05, p.clMax);
     const maxClStrip = p.clMax + clFlap;
-    const clStrip = clamp(
+    let clStrip = clamp(
       computeAirfoilCL(alphaSec, p, aero.stallAlphaRad) * (1 + 0.14 * ge) + clAil + clFlap,
       minClStrip * 1.15,
       maxClStrip * 1.15
     );
     const kStrip = aero.kInduced * (1 - 0.45 * ge);
-    const cdWingStrip = computeAirfoilCD(alphaFlow, clStrip, kStrip, aero.stallAlphaRad) + cdFlap;
+    let cdWingStrip = computeAirfoilCD(alphaFlow, clStrip, kStrip, aero.stallAlphaRad) + cdFlap;
+    if (outerDamaged) {
+      clStrip *= hSide;
+      cdWingStrip += (1 - hSide) * 0.14;
+    }
 
     const qStrip = 0.5 * p.rho * chordSpeed * chordSpeed * strip.area;
     const liftPerV = chordSpeed > 1e-6 ? (qStrip * clStrip) / chordSpeed : 0;
@@ -351,9 +359,10 @@ export function evaluateAirframeAero(
   const fzAero = fzWing - fuseDragPerV * w;
 
   const tail = evaluateTailForce(p, aero, ctrl, u, prop.totalThrust, prop, alphaRad);
-  const fxBody = prop.totalThrust + fxAero - prop.drag - tail.drag;
-  const fyBody = fyAero + tail.right;
-  const fzBody = fzAero + tail.down;
+  const propDragPerV = airspeed > 0 ? prop.drag / airspeed : 0;
+  const fxBody = prop.totalThrust + fxAero - u * propDragPerV - tail.drag;
+  const fyBody = fyAero + tail.right - v * propDragPerV;
+  const fzBody = fzAero + tail.down - w * propDragPerV;
 
   const qBar = 0.5 * p.rho * airspeed * airspeed;
   const qSb = qBar * p.wingAreaM2 * p.wingspanM;

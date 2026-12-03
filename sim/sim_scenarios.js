@@ -4,7 +4,7 @@ export const SCENARIOS = [
   { id: 'eight', label: 'Yer Gözlemcisi (LOS) · Sekiz Çizme', preset: 'los_fig8', brief: 'Renkli kapılardan sırayla geçin. Uçak size döndüğünde kanat uçlarını izleyin.' },
   { id: 'stall', label: 'Stall & CH5 Stabilize Kurtarma', preset: 'stall_drill', brief: 'Gazı azaltıp burnu çekin. Stall uyarısında burnu indirin, gaz verin ve CH5 ile SELF_LEVELLED seçin.' },
   { id: 'landing', label: 'Pist Yaklaşması & Yumuşak İniş', preset: 'approach', brief: 'Pist orta çizgisini izleyin. Teker koyarken alçalma hızını azaltın.' },
-  { id: 'combat', label: 'Teknofest Savaşan İHA · Hedef Takip & Kilitlenme', preset: 'combat_lock', brief: 'Rakip İHA\'yı HUD Kilit kutusunda kesintisiz 4,0 saniye tutun. Mesafe 15–180 m, görüş açısı ±18° yanal / ±14° düşey.' },
+  { id: 'combat', label: 'Teknofest Savaşan İHA · Hedef Takip & Kilitlenme', preset: 'combat_lock', brief: 'Kaçınan rakip İHA\'yı HUD Kilit kutusunda kesintisiz 4,0 saniye tutun. Mesafe 20–130 m, görüş açısı ±10° yanal / ±8° düşey.' },
   { id: 'level', label: 'İrtifa ve İstikamet Koruma', preset: 'airborne', brief: 'Sabit kapıların gösterdiği kuzey koridorunda 4 saniye uçun. Hedef irtifa 60 m, yanal ve düşey tolerans 5 m, istikamet toleransı 8°.' },
   { id: 'dead_stick', field: true, label: 'Motorsuz Acil İniş', preset: 'approach', fault: '0,0', brief: 'Motorlar kesildi. Süzülüş hızını tutup piste inin.' },
   { id: 'hand_launch_drill', field: true, label: 'Elden Fırlatma ve Tırmanış', preset: 'hand_launch_drill', brief: 'Stall olmadan kuzey doğrultusunda 20 metreye tırmanın.' },
@@ -13,57 +13,34 @@ export const SCENARIOS = [
 ];
 
 /**
- * Deterministic C^1 closed racetrack trajectory at 21 m/s for the Teknofest
- * opponent UAV, starting 75 m ahead of the combat_lock spawn point.
+ * Deterministic C^inf closed evasive figure-8 racetrack with speed modulation and
+ * vertical weaving for the Teknofest opponent UAV, starting offset & climbing
+ * (+21.8° az, +10.5° el, ~71 m ahead) so hands-off flight cannot lock on.
  */
-function evalTargetUav(tSec) {
-  const speed = 21;
-  const rTurn = 90;
-  const l1 = 190;
-  const l2 = Math.PI * rTurn;
-  const l3 = 290;
-  const l4 = Math.PI * rTurn;
-  const l5 = 100;
-  const perim = l1 + l2 + l3 + l4 + l5;
-  const s = ((tSec * speed) % perim + perim) % perim;
-  const frac = s / perim;
-  const up = 85 + 6 * Math.sin(2 * Math.PI * frac);
-  const dUpDs = (6 * 2 * Math.PI / perim) * Math.cos(2 * Math.PI * frac);
-  const pitchDeg = Math.atan2(dUpDs, 1) * 180 / Math.PI;
-  const bankDeg = Math.atan2(speed * speed, 9.81 * rTurn) * 180 / Math.PI;
+function targetPosAt(tSec, refCruiseMs = 24) {
+  const vBase = Math.max(16, Math.min(36, (Number(refCruiseMs) || 24) * 0.94));
+  const w = vBase / 145;
+  const ph = w * (tSec + (0.14 / 0.32) * (1 - Math.cos(0.32 * tSec)));
+  const north = -55 + 125 * Math.sin(ph);
+  const east = 26 + 68 * Math.sin(2 * ph);
+  const up = 97 + 14 * Math.sin(1.5 * ph);
+  return [north, east, up];
+}
 
-  let north, east, yawDeg, rollDeg;
-  if (s < l1) {
-    north = -45 + s;
-    east = 0;
-    yawDeg = 0;
-    rollDeg = 0;
-  } else if (s < l1 + l2) {
-    const th = (s - l1) / rTurn;
-    north = 145 + rTurn * Math.sin(th);
-    east = rTurn * (1 - Math.cos(th));
-    yawDeg = (th * 180) / Math.PI;
-    rollDeg = bankDeg;
-  } else if (s < l1 + l2 + l3) {
-    const d = s - (l1 + l2);
-    north = 145 - d;
-    east = 180;
-    yawDeg = 180;
-    rollDeg = 0;
-  } else if (s < l1 + l2 + l3 + l4) {
-    const th = (s - (l1 + l2 + l3)) / rTurn;
-    north = -145 - rTurn * Math.sin(th);
-    east = 90 + rTurn * Math.cos(th);
-    yawDeg = 180 + (th * 180) / Math.PI;
-    rollDeg = bankDeg;
-  } else {
-    const d = s - (l1 + l2 + l3 + l4);
-    north = -145 + d;
-    east = 0;
-    yawDeg = 0;
-    rollDeg = 0;
-  }
-  return { north, east, up, yawDeg, pitchDeg, rollDeg, propRpm: 6200 };
+function evalTargetUav(tSec, refCruiseMs = 24) {
+  const h = 0.02;
+  const p = targetPosAt(tSec, refCruiseMs);
+  const pm = targetPosAt(tSec - h, refCruiseMs);
+  const pp = targetPosAt(tSec + h, refCruiseMs);
+  const v = [(pp[0] - pm[0]) / (2 * h), (pp[1] - pm[1]) / (2 * h), (pp[2] - pm[2]) / (2 * h)];
+  const a = [(pp[0] - 2 * p[0] + pm[0]) / (h * h), (pp[1] - 2 * p[1] + pm[1]) / (h * h), (pp[2] - 2 * p[2] + pm[2]) / (h * h)];
+  const horiz = Math.hypot(v[0], v[1]);
+  const yawDeg = ((Math.atan2(v[1], v[0]) * 180) / Math.PI + 360) % 360;
+  const pitchDeg = (Math.atan2(v[2], Math.max(1e-3, horiz)) * 180) / Math.PI;
+  // Lateral centripetal acceleration in world horizontal plane (rightward positive)
+  const aLat = (v[0] * a[1] - v[1] * a[0]) / Math.max(1, horiz);
+  const rollDeg = Math.max(-55, Math.min(55, (Math.atan2(aLat, 9.80665) * 180) / Math.PI));
+  return { north: p[0], east: p[1], up: p[2], yawDeg, pitchDeg, rollDeg, propRpm: 6800 };
 }
 
 function figureEight() {
@@ -91,12 +68,14 @@ function crossedGate(a, b, gate) {
 }
 
 export class FlightLesson {
-  constructor(id, state, bestGlideMs = state.velocity.airspeedMs) {
+  constructor(id, state, bestGlideMs = state.velocity.airspeedMs, refCruiseMs = state.velocity.airspeedMs || 24) {
     this.lesson = SCENARIOS.find(s => s.id === id);
+    this.refCruiseMs = Number.isFinite(refCruiseMs) && refCruiseMs > 5 ? refCruiseMs : 24;
     this.gates = id === 'eight' ? figureEight() : [];
     if (id === 'level') {
-      this.gates = [50, 100, 150].map(north => ({north, east: 0, up: 60, yawDeg: 0, radiusM: 5}));
+      this.gates = [50, 100, 150].map((north, i) => ({north, east: 0, up: 60, yawDeg: 0, radiusM: 5, active: i === 0, passed: false}));
     }
+    this.startUp = state.pose.up;
     this.bestGlideMs = bestGlideMs;
     this.glideTime = this.glideInBand = 0;
     if (id === 'single_engine_circuit') {
@@ -113,7 +92,7 @@ export class FlightLesson {
     this.lockGraceS = 0;
     this.lockInBox = false;
     this.locked = false;
-    this.targetUav = id === 'combat' ? evalTargetUav(0) : null;
+    this.targetUav = id === 'combat' ? evalTargetUav(0, this.refCruiseMs) : null;
     this.targetDistM = this.targetUav
       ? Math.hypot(
         this.targetUav.north - state.pose.north,
@@ -228,6 +207,10 @@ export class FlightLesson {
     this.peak = Math.max(this.peak, pose.up);
     const id = this.lesson.id;
     const event = status.landingEvent;
+    if (this.lesson.field && (status.crashed || event?.grade === 'crash')) {
+      this.finish(this.lesson.label + ' · KIRIM' + (status.crashReason ? ' · ' + status.crashReason : ''), 0, s);
+      return;
+    }
     if (event && (id === 'landing' || id === 'free' || status.crashed)) {
       const label = { soft: 'YUMUŞAK İNİŞ ✓', hard: 'SERT İNİŞ ⚠', crash: 'KIRIM' }[event.grade];
       const missedRunway = id === 'landing' && !event.onRunway;
@@ -255,7 +238,7 @@ export class FlightLesson {
       }
       if (!this.summary) this.coach = 'Sıradaki kapı ' + (this.gate + 1) + ' / ' + this.gates.length;
     } else if (id === 'takeoff') {
-      this.score = Math.min(95, Math.floor(Math.max(0, pose.up - 0.18) * 3));
+      this.score = Math.min(95, Math.floor(Math.max(0, pose.up - this.startUp) * 3));
       if (pose.up >= 30 && velocity.verticalSpeedMs > 0 && Math.abs(pose.rollDeg) < 15 && performance.stallMarginMs > 2) {
         this.finish('Güvenli tırmanış tamamlandı', 100 - Math.min(25, Math.abs(pose.east)), s);
       }
@@ -273,7 +256,9 @@ export class FlightLesson {
       const inBand = !status.onGround && !status.stalled && velocity.airspeedMs > 1 &&
         Math.hypot(pose.up - 60, pose.east) <= 5 && headingError <= 8;
       for (const gate of this.gates) gate.passed = pose.north > gate.north;
-      this.gate = this.gates.findIndex(g => !g.passed);
+      const next = this.gates.findIndex(g => !g.passed);
+      this.gate = next < 0 ? this.gates.length : next;
+      this.gates.forEach((g, i) => { g.active = i === this.gate; });
       this.hold = inBand ? Math.min(4, this.hold + dt) : 0;
       this.score = Math.floor(this.hold * 25);
       const feedback = inBand ? 'Koridordasın' : headingError > 8 ? 'Kuzey istikametine dön' :
@@ -283,7 +268,7 @@ export class FlightLesson {
       if (this.hold >= 4 - 1e-9) this.finish('İrtifa ve istikamet korundu', 100, s);
     } else if (id === 'combat') {
       this.combatTimeS += dt;
-      this.targetUav = evalTargetUav(this.combatTimeS);
+      this.targetUav = evalTargetUav(this.combatTimeS, this.refCruiseMs);
       const pPos = pose.webglPos ?? [pose.east, pose.up, -pose.north];
       const tPos = [this.targetUav.east, this.targetUav.up, -this.targetUav.north];
       const dx = tPos[0] - pPos[0];
@@ -303,14 +288,14 @@ export class FlightLesson {
       const elDeg = (Math.atan2(yUp, Math.max(1e-6, zFwd)) * 180) / Math.PI;
 
       const inBox = !status.onGround && !status.stalled &&
-        zFwd > 0 && dist >= 15 && dist <= 180 && Math.abs(azDeg) <= 18 && Math.abs(elDeg) <= 14;
+        zFwd > 0 && dist >= 20 && dist <= 130 && Math.abs(azDeg) <= 10 && Math.abs(elDeg) <= 8;
       this.lockInBox = inBox;
       if (inBox) {
         this.lockGraceS = 0;
         this.lockProgressS = Math.min(4.0, this.lockProgressS + dt);
       } else {
         this.lockGraceS += dt;
-        if (this.lockGraceS > 0.35) this.lockProgressS = 0;
+        if (this.lockGraceS > 0.15) this.lockProgressS = 0;
       }
       this.score = Math.min(99, Math.floor((this.lockProgressS / 4.0) * 100));
       if (inBox) {
@@ -318,9 +303,9 @@ export class FlightLesson {
       } else {
         const hint = zFwd <= 0
           ? 'arkada — dön'
-          : dist > 180
+          : dist > 130
             ? 'çok uzak — yaklaş'
-            : dist < 15
+            : dist < 20
               ? 'çok yakın — mesafe aç'
               : Math.abs(azDeg) >= Math.abs(elDeg)
                 ? (azDeg > 0 ? 'sağda' : 'solda')

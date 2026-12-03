@@ -394,3 +394,50 @@ test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 12x6 15deg-dihedral te
   assert.equal(glCanvas._stats().errCount, 0);
   renderer.dispose();
 });
+
+test('PWM winding current, DC pack voltage, cruise endurance and integrated charge agree', () => {
+  const sim = new VTailFlightSim('airborne', {...AIRFRAME_TEMPLATES.supernova.params, propulsionMode: 'hardware', aeroMode: 'auto'});
+  const p = sim.getAircraftParams();
+  const resistance = p.batteryCellsS * 0.004 * 5000 / p.batteryCapacityMah;
+  for (const duty of [0, 0.3, 0.6, 1]) {
+    const pt = solveBrushlessPropPoint(p, duty, 15, p.rho, 2);
+    assert.equal(pt.packCurrentA, duty * pt.totalCurrentA);
+    assert.equal(pt.packVoltageV, Math.max(2.8 * p.batteryCellsS, 3.85 * p.batteryCellsS - resistance * pt.packCurrentA));
+    assert.equal(pt.elecPowerW, pt.packVoltageV * pt.packCurrentA);
+  }
+  const estimate = computeAirframeSummary(p);
+  const cruise = solveBrushlessPropPoint(p, sim.getTrimThrottle(p.cruiseSpeedMs) ** 0.75, p.cruiseSpeedMs, p.rho, 2);
+  assert.ok(Math.abs(estimate.cruiseCurrentA - cruise.packCurrentA) < 0.02);
+  assert.ok(Math.abs(estimate.estFlightTimeMin - 0.048 * p.batteryCapacityMah / estimate.cruiseCurrentA) < 1e-6);
+  sim.setInput({throttle: 0.55, modePos: 2});
+  let mah = 0;
+  for (let i = 0; i < 600; i++) {
+    sim.step(1/600);
+    const v = sim.getState().propulsion;
+    assert.ok(Math.abs(v.currentA - v.powerW / v.packVoltageV) < 1e-8);
+    mah += (v.powerW / v.packVoltageV) / 2160;
+  }
+  const used = (100 - sim.getState().propulsion.batteryRemainingPct) * p.batteryCapacityMah / 100;
+  assert.ok(mah > 0.5 && Math.abs(mah - used) / mah < 0.005);
+});
+
+test('Integrated flap lift agrees with the profile stall-speed increment; ground roll uses unloaded wheels', () => {
+  function atFlap(flapPos) {
+    const sim = new VTailFlightSim('airborne', {hasFlaps: true});
+    sim.setInput({flapPos, modePos: 0});
+    sim.step(0.00001);
+    return sim.getState().aero.cl;
+  }
+  const p = new VTailFlightSim('runway', {hasFlaps: true}).getAircraftParams();
+  const m = computeAirframeSummary(p);
+  const delta = p.clMax * ((m.stallSpeed1gMs / m.stallSpeedFlapMs) ** 2 - 1);
+  assert.ok(Math.abs(delta - 0.38) < 1e-8);
+  assert.ok(Math.abs(atFlap(1) - atFlap(0) - delta) < 0.02);
+  const vh = 1.15 * m.stallSpeed1gMs, v = 0.7 * vh;
+  const qS = 0.5 * p.rho * v ** 2 * p.wingAreaM2;
+  const weight = m.effectiveMassKg * p.gravity;
+  const drag = qS * (p.cd0 + p.cl0 ** 2 / (Math.PI * m.aspectRatio * p.oswaldE));
+  const thrust = m.motorCount * m.staticThrustPerMotorN * Math.max(0, 1 - (v / m.propPitchSpeedMs) ** 1.75);
+  const accel = (thrust - drag - 0.035 * Math.max(0, weight - qS * p.cl0)) / m.effectiveMassKg;
+  assert.ok(Math.abs(m.takeoffDistanceM - vh ** 2 / (2 * accel)) < 0.01);
+});

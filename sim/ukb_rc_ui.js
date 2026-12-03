@@ -9,6 +9,8 @@ const root = document.getElementById('ukbRealFlightCard');
 if (root) {
   let meta = {
     config: null,
+    allowed_models: ['PLANE_FULL_HOUSE_V_TAIL', 'PLANE_FULL_HOUSE', 'PLANE_V_TAIL', 'PLANE_FLYING_WING',
+      'PLANE_RUDDER_ELEVATOR', 'PLANE_ADVANCED_RUDDER_ELEVATOR'],
     allowed_modes: ['PASS_THROUGH', 'RATE', 'SELF_LEVELLED', 'ACRO_TRAINER', 'PROP_HANG'],
     allowed_channels: ['AUX1', 'AUX2', 'AUX3', 'AUX4'],
     allowed_optional_channels: ['NONE', 'AUX1', 'AUX2', 'AUX3', 'AUX4'],
@@ -41,6 +43,10 @@ if (root) {
     return list
       .map(ch => `<option value="${ch}"${ch === selected ? ' selected' : ''}>${meta.channel_labels[ch] || ch}</option>`)
       .join('');
+  }
+
+  function modelOptions(selected) {
+    return meta.allowed_models.map(m => `<option value="${m}"${m === selected ? ' selected' : ''}>${m}</option>`).join('');
   }
 
   function modeOptions(selected) {
@@ -171,19 +177,29 @@ if (root) {
     }
   }
 
-  const hppUrl = () => '/ukb_config/export_hpp?model_type=' + encodeURIComponent(q('#ukbModelType').value);
+  let previewRevision = 0;
+  async function formSnippet() {
+    const cfg = readFormConfig();
+    const errors = clientConflicts(cfg);
+    if (errors.length) throw new Error(errors.join(' | '));
+    const res = await fetch('/ukb_config/export_hpp', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(cfg), cache: 'no-store',
+    });
+    if (!res.ok) {
+      const data = await res.json();
+      throw new Error(data.errors?.join(' | ') || 'Config.hpp oluşturulamadı.');
+    }
+    return res.text();
+  }
 
   async function refreshHppPreview() {
     const pre = q('#ukbHppPreview');
     if (!pre) return;
-    try {
-      const url = hppUrl();
-      const res = await fetch(url, { cache: 'no-store' });
-      if (res.ok) {
-        const snippet = await res.text();
-        if (url === hppUrl() && pre.isConnected) pre.textContent = snippet;
-      }
-    } catch (_) {}
+    const revision = ++previewRevision;
+    let text;
+    try { text = await formSnippet(); }
+    catch (error) { text = error.message; }
+    if (revision === previewRevision && pre.isConnected) pre.textContent = text;
   }
 
   function render() {
@@ -214,7 +230,7 @@ if (root) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;font-size:12.5px;">
         <div class="card" style="background:#121923;margin:0;">
           <strong style="color:#7dd3fc;">1. Anahtar Kanalları &amp; 3-Mod Ataması</strong>
-          <label>Config.hpp model tipi<select id="ukbModelType">${channelOptions(meta.allowed_models, cfg.model_type)}</select></label>
+          <label>Config.hpp model tipi<select id="ukbModelType">${modelOptions(cfg.model_type)}</select></label>
           <label>MODE_CHANNEL (Uçuş Modu)<select id="ukbModeCh">${channelOptions(meta.allowed_channels, cfg.mode_channel)}</select></label>
           <label>ARM_CHANNEL (Motor Kilidi)<select id="ukbArmCh">${channelOptions(meta.allowed_channels, cfg.arm_channel)}</select></label>
           <label>LOW Pozisyon Modu (&lt;${cfg.mode_low_us} µs)<select id="ukbModeLow">${modeOptions(cfg.mode_low)}</select></label>
@@ -261,7 +277,11 @@ if (root) {
 
     root.querySelectorAll('select, input').forEach(el => {
       if (el.id === 'chkAllowLanUkb') return;
-      el.addEventListener('change', () => updateChecklist(latestTelemetry, readFormConfig()));
+      const update = () => {
+        updateChecklist(latestTelemetry, readFormConfig());
+        refreshHppPreview();
+      };
+      el.addEventListener(el.type === 'number' ? 'input' : 'change', update);
     });
 
     q('#btnUkbSave').onclick = async () => {
@@ -306,19 +326,16 @@ if (root) {
       }
     };
 
-    q('#ukbModelType').onchange = refreshHppPreview;
     q('#btnUkbExportHpp').onclick = async () => {
       try {
-        const res = await fetch(hppUrl(), { cache: 'no-store' });
-        if (!res.ok) return;
-        const text = await res.text();
+        const text = await formSnippet();
         const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
         const a = document.createElement('a');
         a.href = url;
         a.download = 'SuperNova_UKB_Config_Snippet.hpp';
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } catch (_) {}
+      } catch (error) { q('#ukbNotice').textContent = error.message; }
     };
 
     const lanChk = q('#chkAllowLanUkb');

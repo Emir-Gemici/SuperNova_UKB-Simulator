@@ -36,8 +36,11 @@ def parse_cli_args(argv: list[str]) -> tuple[str, str, int, bool]:
         elif arg == "--host" and i + 1 < len(argv):
             host = argv[i + 1]
             i += 1
-        elif arg == "--port" and i + 1 < len(argv):
-            http_port = int(argv[i + 1])
+        elif arg == "--port":
+            value = argv[i + 1] if i + 1 < len(argv) else ""
+            if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+                raise ValueError("--port 1 ile 65535 arasında bir tam sayı olmalıdır.")
+            http_port = int(value)
             i += 1
         elif not arg.startswith("-") and not positional_done:
             port_name = arg
@@ -2241,11 +2244,16 @@ class ImuHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length > 0:
-            return self.rfile.read(length)
-        return b""
+    def _read_body(self) -> bytes | None:
+        value = self.headers.get("Content-Length", "0").strip()
+        if not re.fullmatch(r"[0-9]+", value):
+            self._send_bytes(400, "application/json", b'{"error":"invalid_content_length"}')
+            return None
+        digits = value.lstrip("0") or "0"
+        if len(digits) > 5 or int(digits) > 65536:
+            self._send_bytes(413, "application/json", b'{"error":"body_too_large"}')
+            return None
+        return self.rfile.read(int(digits))
 
     def _send_serial_cmd(self, cmd: bytes) -> None:
         with state_lock:
@@ -2268,8 +2276,14 @@ class ImuHandler(BaseHTTPRequestHandler):
         ip = self.client_address[0] if self.client_address else ""
         return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
+    def _access_flags(self) -> dict[str, bool]:
+        local = self._is_local_client()
+        with state_lock:
+            allowed = ALLOW_LAN_UKB
+        return {"is_local_client": local, "lan_ukb_write_allowed": allowed or local, "allow_lan_ukb": allowed}
+
     def _require_ukb_write_access(self) -> bool:
-        if ALLOW_LAN_UKB or self._is_local_client():
+        if self._access_flags()["lan_ukb_write_allowed"]:
             return True
         err = {
             "error": "lan_ukb_locked",
@@ -2286,9 +2300,7 @@ class ImuHandler(BaseHTTPRequestHandler):
             "lan_enabled": HOST != "127.0.0.1",
             "lan_ips": discover_lan_ipv4s(),
             "client_ip": self.client_address[0] if self.client_address else "",
-            "is_local_client": self._is_local_client(),
-            "lan_ukb_write_allowed": bool(ALLOW_LAN_UKB or self._is_local_client()),
-            "allow_lan_ukb": bool(ALLOW_LAN_UKB),
+            **self._access_flags(),
         }
 
     def do_GET(self) -> None:
@@ -2317,9 +2329,7 @@ class ImuHandler(BaseHTTPRequestHandler):
                 "allowed_optional_channels": list(ukb_config.ALLOWED_OPTIONAL_CHANNELS),
                 "channel_labels": ukb_config.CHANNEL_LABELS,
                 "mode_meta": ukb_config.MODE_META,
-                "is_local_client": self._is_local_client(),
-                "lan_ukb_write_allowed": bool(ALLOW_LAN_UKB or self._is_local_client()),
-                "allow_lan_ukb": bool(ALLOW_LAN_UKB),
+                **self._access_flags(),
             }
             self._send_bytes(200, "application/json", json.dumps(body).encode("utf-8"))
             return
@@ -2360,21 +2370,28 @@ class ImuHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         global ALLOW_LAN_UKB
         raw_body = self._read_body()
+        if raw_body is None:
+            return
         if self.path == "/lan_ukb_policy":
             if not self._is_local_client():
                 self._send_bytes(403, "application/json", json.dumps({"error": "localhost_only"}).encode("utf-8"))
                 return
             try:
                 req_data = json.loads(raw_body.decode("utf-8") or "{}")
-            except Exception:
-                req_data = {}
-            ALLOW_LAN_UKB = bool(req_data.get("allow_lan_ukb", False))
+            except (ValueError, UnicodeError):
+                req_data = None
+            if not isinstance(req_data, dict):
+                self._send_bytes(400, "application/json", b'{"error":"expected_object"}')
+                return
+            with state_lock:
+                ALLOW_LAN_UKB = ukb_config._coerce_bool(req_data.get("allow_lan_ukb"), False)
             payload = json.dumps(self._network_info_payload()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path == "/ukb_config":
-            if not self._require_ukb_write_access():
+        if self.path in ("/ukb_config", "/ukb_config/export_hpp"):
+            preview = self.path == "/ukb_config/export_hpp"
+            if not preview and not self._require_ukb_write_access():
                 return
             try:
                 req_data = json.loads(raw_body.decode("utf-8") or "{}")
@@ -2384,6 +2401,10 @@ class ImuHandler(BaseHTTPRequestHandler):
             clean, errs = ukb_config.validate_ukb_config(req_data)
             if errs:
                 self._send_bytes(400, "application/json", json.dumps({"ok": False, "errors": errs}).encode("utf-8"))
+                return
+            if preview:
+                snippet = ukb_config.generate_config_hpp_snippet(clean)
+                self._send_bytes(200, "text/plain; charset=utf-8", snippet.encode("utf-8"))
                 return
             saved = ukb_config.save_ukb_config(clean)
             self._send_bytes(200, "application/json", json.dumps({"ok": True, "config": saved}).encode("utf-8"))
@@ -2479,6 +2500,8 @@ class ImuHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/reset_rc_minmax":
+            if not self._require_ukb_write_access():
+                return
             self._reset_visual_minmax()
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")

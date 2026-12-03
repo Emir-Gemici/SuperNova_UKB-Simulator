@@ -106,3 +106,17 @@ test('loadSimControls / saveSimControls guard corrupt storage gracefully', () =>
   saveSimControls(mockStorage, cfg);
   assert.equal(loadSimControls(mockStorage).keyboard.rollLeft, 'KeyJ');
 });
+
+test('RC throttle and arm midpoint survive remapping, missing and nonfinite inputs use the safe endpoints', () => {
+  const rc = {...DEFAULT_SIM_CONTROLS.rc, throttleCh: 5, armCh: 7};
+  for (const [raw, throttle, arm] of [[-1, 0.5 - 1/2048, -1], [0, 0.5, 0], [1, 0.5 + 1/2048, 1],
+    [undefined, 0, -1024], [Infinity, 0, -1024]]) {
+    const channels = Array(8).fill(0);
+    channels[5] = channels[7] = raw;
+    const s = mapRcChannelsForSim(channels, rc);
+    close(s.throttle, throttle);
+    assert.equal(s.ch[2], Math.round((2 * throttle - 1) * 1024));
+    assert.equal(s.ch[6], arm);
+    assert.equal(s.armRawNorm, arm);
+  }
+});

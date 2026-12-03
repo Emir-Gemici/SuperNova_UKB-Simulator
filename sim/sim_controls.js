@@ -247,8 +247,12 @@ export function mapRcChannelsForSim(rawCh, rcCfg = DEFAULT_SIM_CONTROLS.rc) {
   const cfg = normalizeSimControls({ rc: rcCfg }).rc;
   const dzNorm = cfg.deadbandNorm / 1024;
 
+  const rawOr = (value, fallback) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  };
   const mapSigned = (chIdx, invert) => applyAxisCalibration(
-    Number(src[chIdx]) || 0,
+    rawOr(src[chIdx], 0),
     cfg.cal[chIdx],
     { deadzone: dzNorm, expo: cfg.expo, invert }
   );
@@ -257,19 +261,19 @@ export function mapRcChannelsForSim(rawCh, rcCfg = DEFAULT_SIM_CONTROLS.rc) {
   const pitch = mapSigned(cfg.pitchCh, cfg.pitchInvert);
   const yaw = mapSigned(cfg.yawCh, cfg.yawInvert);
   const thrSigned = applyAxisCalibration(
-    Number(src[cfg.throttleCh]) || -1024,
+    rawOr(src[cfg.throttleCh], -1024),
     cfg.cal[cfg.throttleCh],
     { deadzone: 0, expo: 0, invert: cfg.throttleInvert }
   );
   const throttle = clamp((thrSigned + 1) * 0.5, 0, 1);
 
-  const chOut = src.slice(0, 8).map(v => clamp(Math.round(Number(v) || 0), -1024, 1024));
+  const chOut = src.slice(0, 8).map(v => clamp(Math.round(rawOr(v, 0)), -1024, 1024));
   chOut[0] = Math.round(roll * 1024);
   chOut[1] = Math.round(pitch * 1024);
   chOut[2] = Math.round((throttle * 2 - 1) * 1024);
   chOut[3] = Math.round(yaw * 1024);
-  chOut[4] = clamp(Math.round(Number(src[cfg.modeCh]) || 0), -1024, 1024);
-  chOut[6] = clamp(Math.round(Number(src[cfg.armCh]) || -1024), -1024, 1024);
+  chOut[4] = clamp(Math.round(rawOr(src[cfg.modeCh], 0)), -1024, 1024);
+  chOut[6] = clamp(Math.round(rawOr(src[cfg.armCh], -1024)), -1024, 1024);
 
   return { roll, pitch, throttle, yaw, ch: chOut, armRawNorm: chOut[6], modeRawNorm: chOut[4] };
 }

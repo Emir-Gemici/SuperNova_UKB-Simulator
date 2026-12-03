@@ -1009,3 +1009,44 @@ test('T13: Teknofest targetUav & lockInfo rendering, computeLockHudModel, and cl
   assert.equal(glCanvas._stats.buffersDeleted, glCanvas._stats.buffersCreated);
   assert.equal(glCanvas._stats.texturesDeleted, glCanvas._stats.texturesCreated);
 });
+
+test('Renderer draws only installed wheels, sweeps both wingtips aft and uses the aircraft FPV stall band', () => {
+  const canvas = makeMockWebGL2Canvas(), hud = makeHudCanvasSpy();
+  const renderer = new VTailRenderer(canvas, hud);
+  const gl = canvas.getContext('webgl2'), state = makeSampleSimState({pose: {webglPos: [0,5,0]}});
+  let model, vao, draws;
+  gl.uniformMatrix4fv = (loc, _, data) => { if (loc.name === 'uModel') model = Array.from(data); };
+  gl.bindVertexArray = v => { vao = v; };
+  gl.drawElements = () => { if (model && vao) draws.push({vao, x: model[12], y: model[13], z: model[14]}); };
+  function render(gearType, wingSweepDeg = 0) {
+    draws = [];
+    renderer.setAircraftGeometry({wingspanM: 1.4, wingAreaM2: 0.35, gearType, wingSweepDeg});
+    renderer.render(state, 1/60);
+    return draws;
+  }
+  const tri = render('tricycle'), belly = render('belly_handlaunch'), tail = render('taildragger');
+  const wheelDraws = tri.filter(d => !belly.some(b => b.vao === d.vao));
+  assert.equal(wheelDraws.length, 3);
+  const mains = wheelDraws.filter(d => Math.abs(Math.abs(d.x) - 0.22) < 1e-5);
+  assert.equal(mains.length, 2);
+  const aftGear = tail.filter(d => !belly.some(b => b.vao === d.vao));
+  assert.equal(aftGear.length, 3);
+  assert.ok(aftGear.every(d => d.vao === mains[0].vao));
+  assert.ok(aftGear.some(d => Math.abs(d.z - 0.50) < 1e-5));
+  const swept = render('tricycle', 25);
+  for (const x of [-0.7, 0.7]) {
+    const tip = tri.find(d => Math.abs(d.x - x) < 1e-6);
+    const after = swept.find(d => d.vao === tip.vao);
+    assert.ok(Math.abs(after.z - tip.z - Math.abs(x) * Math.tan(25 * Math.PI / 180)) < 1e-5);
+  }
+  renderer.setCameraMode('fpv');
+  function band(stallSpeed1gMs) {
+    state.status.stallSpeed1gMs = stallSpeed1gMs;
+    hud._calls.length = 0;
+    renderer.render(state, 1/60);
+    return hud._calls.find(c => c[0] === 'fillRect' && c[1] === 87 && c[3] === 7)[2];
+  }
+  assert.ok(Math.abs(band(12) - band(24) - 12 * 3.6) < 1e-5);
+  assert.ok(Math.abs(band(undefined) - band(14.64)) < 1e-8);
+  renderer.dispose();
+});

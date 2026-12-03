@@ -192,9 +192,11 @@ export class FlightAudio {
     const t = this.ctx.currentTime;
     const rpm = Math.max(0, Number(state.surfaces?.propRpm) || 0);
     const airspeed = Math.max(0, Number(state.velocity?.airspeedMs) || 0);
-    const power = Math.min(1, rpm / 9500);
+    const maxRpm = Math.max(500, Number(state.propulsion?.propMaxRpm) || 9500);
+    const blades = Math.max(2, Number(state.propulsion?.propBlades) || 2);
+    const power = Math.min(1, rpm / maxRpm);
     const speed = Math.min(1, airspeed / 50);
-    const bladeHz = Math.max(25, 2 * rpm / 60);
+    const bladeHz = Math.max(25, blades * rpm / 60);
     for (const osc of this.props) osc.frequency.setTargetAtTime(bladeHz, t, 0.03);
     this.propFilter.frequency.setTargetAtTime(550 + 3600 * power, t, 0.04);
     this.motor.gain.setTargetAtTime(rpm > 10 ? 0.18 + 0.72 * power ** 0.85 : 0, t, 0.03);

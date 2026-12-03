@@ -712,6 +712,29 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 7)
         self.assertEqual(float(thrust.input_value()), 290)
         self.assertEqual(self.page.locator("#simComparison tr").count(), 2)
+        self.page.locator("#sim-massKg").fill("8")
+        self.page.locator("#simProfile").select_option("SuperNova")
+        self.page.locator("#simProfile").select_option("Eğitim 7 kg")
+        self.assertEqual(float(self.page.locator("#sim-massKg").input_value()), 7)
+        if not manual_box.evaluate("el => el.open"):
+            manual_box.locator("summary").click()
+        cruise = self.page.locator("#sim-cruiseSpeedMs")
+        cruise.fill("26.1234")
+        self.assertEqual(cruise.input_value(), "26.1234")
+        self.page.locator("#simLesson").select_option("deep_stall_recovery")
+        resets = self.page.evaluate("""async () => {
+            const {VTailFlightSim} = await import('/sim/sim_physics.js');
+            const original = VTailFlightSim.prototype.reset;
+            let count = 0;
+            VTailFlightSim.prototype.reset = function(...args) {
+                count++;
+                return original.apply(this, args);
+            };
+            try { document.querySelector('#simSave').click(); }
+            finally { VTailFlightSim.prototype.reset = original; }
+            return count;
+        }""")
+        self.assertEqual(resets, 1)
         self.sim.assert_clean()
 
     def test_T1_F12_05_profile_json_export_import_and_teknofest_comparison(self) -> None:

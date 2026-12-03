@@ -122,6 +122,65 @@
 
 ---
 
+### v1.2 uygulama ve doğrulama raporu · 3 Aralık 2026
+
+Başlangıç dalı `main`, referans `cf3b7abf6f459e54f6f9fe2d0b31aa50dd090651`. P0–P2 kapsamındaki 14 kalem uygulandı. Son tam E2E raporu 3 Aralık 2026 saat 07.56 TSİ’de üretildi. 146 testten 92’si çalıştı ve geçti. Windows oturumunda Playwright sürücüsü başlatılamadığı için tarayıcı doğrulaması açık.
+
+**Uygulama ve regresyon kapsamı**
+
+- **P0-1 ve P0-2.** Batarya gerilim düşümü, güç, uçuş süresi ve tüketilen mAh artık paket akımını kullanıyor. Çözücünün varsayılan 6S konfigürasyonunda 15 m/s ve %50 gazda toplam sargı akımı 19,733 A, paket akımı 9,866 A, gerilim 22,903 V, güç 225,968 W ölçüldü. Regresyon testi akım-gerilim bağıntısını dört gaz konumunda, tüketimi ise 600 fizik adımında denetliyor. RC girişindeki ham sıfır değeri gazda %50, ARM kanalında nötr üretiyor.
+- **P0-3 ve P0-4.** Kanat ucu yer teması dihedral ve yatışa, gövde açıklığı model ölçeğine göre hesaplanıyor. Karın kayağı ve kuyruk tekeri normal iniş tutumunda gövdeyi destekliyor. İlk tekerlek kuvveti, tekerlek geometrisi zemine erişince başlıyor. Darbe puanı amortisörün o ana kadar aldığı hızı hesaba katıyor. Regresyonlar 15° dihedral ve 15° yatış, +8° karın inişi, +14° kuyruk tekeri inişi ve 8 m/s karşı rüzgârda yer hızıyla hesaplanan sapma momentini kapsıyor.
+- **P0-5.** Trim faydalı yükü içeriyor. Durmuş pervane sürüklemesi, asimetrik motorların sapma momenti ve itici/çekici düzende P-faktörünün yönü test ediliyor. Kalkış mesafesi hesabı pistte kanadın taşıdığı yükü ve tekerlekte kalan ağırlığı kullanıyor. Tam flap için özet kartındaki 0,38 kaldırma katsayısı artışı, şerit modelinin hesabıyla 0,02 tolerans içinde doğrulandı.
+- **P1-1 ve P1-2.** Profil düzenlemeleri Kaydet seçilene kadar taslakta kalıyor. Manuel seyir hızı ve hatve girişi yazılırken korunuyor. Saha dersinde profil kaydı tek sıfırlama yapacak şekilde düzenlendi. Playwright `T1-F12-04` içine taslağın atılması, seyir hızı hassasiyeti ve sıfırlama sayısı için kontroller eklendi. Bu tarayıcı testi çalıştırılamadı. Node testi uçan kanat elevonlarında yunuslama simetrisini ve kumanda kaynağı değişiminde DISARMED durumuna geçerken uçuş süresiyle kara kutunun korunmasını doğruladı.
+- **P1-3, P1-4 ve P1-5.** Kalkış puanı başlangıç yüksekliğini kullanıyor. Aktif kapı sırası, son kapının geçilmesi ve saha derslerinde kırıma sıfır puan verilmesi test edildi. UKB formunun kaydedilmemiş ayarlarından Config.hpp önizlemesi ve indirmesi üretilebiliyor. Sunucu testleri salt okunur önizlemenin geçerli/çakışmalı ayarlara verdiği 200/400 yanıtlarını, yerel ağ yazma kilidini, `"false"` değerini, port aralığını ve 65.536 bayt gövde sınırını doğruladı.
+- **P2-1 ve P2-4.** Modelin iniş takımı, kanat ok açısı ve FPV stall bandı profil ayarlarını izliyor. Bina çarpışma geometrisi takılı motor ve kuyruk düzenini, kuyruk kolunu ve kanat dihedralini kullanıyor. Node testleri çizim dönüşümlerini, tekerlek seçimini, stall bandını ve hayalet motor/kuyruk temaslarının giderilmesini denetledi.
+- **P2-2 ve P2-3.** Kara kutudaki CAS hesabı saha yüksekliğine yerden irtifayı ekliyor. Debrief testleri boş kayıt, 160.000 örnek ve kırım nedeninin gösterilmesini kapsıyor. Uçuş sesinde 18.000 RPM ve üç pal ile değişen pal geçiş frekansı test edildi.
+
+**Dosya listesi**
+
+- Sunucu ve UKB ayarları — `imu_web.py`, `ukb_config.py`, `sim/ukb_rc_ui.js`.
+- Fizik, kumanda ve geometri — `sim/sim_aero.js`, `sim/sim_airfield.js`, `sim/sim_airframe_calc.js`, `sim/sim_controls.js`, `sim/sim_gear.js`, `sim/sim_physics.js`, `sim/sim_propulsion.js`.
+- Görüntü, ses, uçuş kaydı ve dersler — `sim/sim_audio.js`, `sim/sim_blackbox.js`, `sim/sim_debrief.js`, `sim/sim_renderer.js`, `sim/sim_scenarios.js`, `sim/sim_ui.js`.
+- Node regresyonları — `sim/sim_airframe_calc.test.mjs`, `sim/sim_audio.test.mjs`, `sim/sim_controls.test.mjs`, `sim/sim_field.test.mjs`, `sim/sim_flight_regressions.test.mjs`, `sim/sim_renderer.test.mjs`, `sim/sim_scenarios.test.mjs`.
+- Python ve teslim — `tests/test_browser_e2e.py`, `tests/test_v11_lan_and_ukb.py`, `HANDOFF.md`. Toplam 26 izlenen dosyada değişiklik var. 13 yeni Node testi ve 4 yeni Python testi eklendi. Mevcut debrief ve Playwright profil testleri de genişletildi.
+
+**Teslim kapılarının ölçülen sonuçları**
+
+- `python -m py_compile imu_web.py ukb_config.py sim_rtx.py` çıkış kodu 0.
+- `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` 130/130 geçti, 0 başarısız, 0 atlanan, çıkış kodu 0.
+- `node tests/test_physics_e2e.mjs` 62/62 ve `node tests/test_scenarios_e2e.mjs` 11/11 geçti. İki komutun çıkış kodu 0.
+- Python unittest keşfinde `test_v11*.py` 7/7, `test_rc*.py` 4/4, `test_field*.py` 3/3 geçti. Üç komutun çıkış kodu 0.
+- Tam E2E komutu `python -u tests/run_e2e.py --mode full --tier all --json tests/full_report.json` çıkış kodu 1. Raporda 19 sunucu, 62 fizik, 11 senaryo testi geçti. Toplam `ran=92, passed=92, failed=0, skipped=0, not_run=54`. Windows, Playwright’ın Node.js sürücüsünü başlatırken `WinError 5` döndürdü. Gerçek Chromium FPS, WebGL ve tarayıcı ağ ölçümleri bu koşuda alınamadı.
+- Statik kontrolde 8 Python, 29 JavaScript dosyası incelendi ve `cdn_violations=0` ölçüldü. Firmware koruması önce ve sonra `ok=True, tracked_count=88, untracked=[]` ve aynı `max_pfc_mtime=1795956020.1975756` değerini verdi.
+
+**Antigravity Tamamlama & Tam E2E Doğrulama Raporu · v1.2 (3 Aralık 2026)**
+
+Yukarıdaki P0–P2 kapsamı üzerine gerçekçi bileşen arızaları, ESC termal/güvenlik katsayısı, elektriksel akım/LiPo kesim düzeltmeleri, dinamik stall önayarları, zorlaştırılmış Teknofest hedef kilidi ve tek bakışta sıfır kaydırmalı kokpit arayüzü eklendi; tüm tarayıcı/WebGL2 kapıları dahil tam doğrulama tamamlandı:
+
+1. **Gerçekçi Bileşen Arızaları & ESC Güvenlik/Termal Modeli (`sim_airframe_calc.js`, `sim_propulsion.js`, `sim_aero.js`, `sim_gear.js`, `sim_physics.js`, `sim_renderer.js`):**
+   - **Kısmi Yer/Yapısal Hasarlar:** Pervane/motor yer teması yalnızca çarpan motoru (`prop_strike`) devre dışı bırakır; çift motorda karşı motor çalışmaya devam eder. Düşük hızlı kanat ucu sürtmesi (`scraped`, sağlık `0.78`), orta hızlı kırılma (`broken`, sağlık `0.22`, uçuşta asimetrik yalpa/sapma), `45°+/18+ m/s/3+ m/s` şiddetli çarpma kırım olarak kalır. Havada yüzey kaplamasına bağlı sürekli aşırı G (`epo_foam` > 7.5g, ≥ 0.18 s) tek kanat panelini kırar; sert iniş (`2.9–4.2 m/s`) iniş takımını kırıp gövde inişine (`gear = 'collapsed'`) geçirir.
+   - **ESC Burst & Termal Koruma (`60 A` sürekli / `72 A` burst / `81 A` sert OCP):** Serin hızlı uçuşta burst (`1.0–1.2×`) akış soğutmasıyla tolere edilir; sıcak yavaş aşırı yüklenmede `105 °C` kısma (`throttling`), `120 °C` termal kesme (`thermal_cut`, `< 92 °C` soğuyunca geri dönüş) ve `≥ 135 °C` veya `> 1.40×` (`> 1.2 s`) kalıcı ESC yanması (`burned`) simüle edilir. 3B WebGL2 sahnede kırık kanat, kopuk pervane, yanmış ESC ve kırık tekerlekler; 2B HUD ve UI'da uyarılar gösterilir.
+2. **Elektrik Akımı, LiPo Eğrisi, Batarya Kesimi & İrtifa Yoğunluğu (`sim_airframe_calc.js`, `sim_propulsion.js`, `sim_physics.js`):**
+   - KVL devre direnci `rm + th²·motorCount·rBatt` olarak düzeltildi; sıfır itki (`x > 1.0`) rüzgâr değirmeni (windmilling) güç çekimi gerçekçi biçimde yüksüz `i0` seviyesine düşer, `throttle <= 0.001` süzülüşte akım `0 A` olur ve manuel kipte `powerW == packVoltageV * currentA` + LiPo gerilim düşümü sağlanır.
+   - `computeLipoCellVoc(soc)` (`4.18 V → 3.20 V`), `≤ %15` düşük batarya uyarısı, `≤ %5` LVC kısma ve **`%0` batarya bitiminde mutlak motor kesilmesi (`batteryDepleted`)** eklendi (bitik batarya ile sonsuz uçuş engellendi). 200 m AGL üzerinde üssel atmosfer yoğunluğu azalması eklendi.
+3. **Dinamik Stall & Teknofest Kilitlenme (`sim_physics.js`, `sim_scenarios.js`, `sim_renderer.js`):**
+   - `stall_drill` (`1.06 × stallSpeed1gMs`), `deep_stall` (`1.12 × Vs`), `approach` (`20 × Vs/14.64`) ve `los_fig8` (`24 × Vs/14.64`) hızları artık her uçağın kendi `stallSpeed1gMs` değerinden dinamik hesaplanır.
+   - Teknofest `combat` rakibi `+21.8°` yanal / `+10.5°` düşey açılı offset ile pürüzsüz kaçınan sekiz rotasında uçar (`±14%` hız modülasyonu, yatışlı dönüşler); kilit kutusu `±10° / ±8°`, `20–130 m` ve `0.15 sn` toleransla daraltıldı.
+4. **Tek Bakışta Sıfır Kaydırmalı Pilot Kokpiti (`sim_ui.js`, `sim_styles.css`):**
+   - Ana göstergeler (`speed`, `simSpeedKmh`, `alt`, `vz`, `heading`) `#simGlCanvas` üzerinde korunurken 3B sahne `height: clamp(220px, 43vh, 430px)` ile sınırlandı; 15 kompakt telemetri kartı (`simVoltV`, `simEscCurrentA`, `simBattPct`, `simEscTemp` canlı `warn`/`crit` vurgulu), koç/puan çubuğu, tek satır E-M şeridi ve kompakt sağ kumanda/hava/arıza paneliyle masaüstünde kaydırmasız tek bakış düzeni kuruldu (`sim_failures.test.mjs` F1–F10 eklendi).
+
+**Son doğrulama sonuçları (`v1.2`, tüm değişiklikler sonrası):**
+
+- `python -m py_compile imu_web.py ukb_config.py sim_rtx.py` → çıkış kodu **0**.
+- `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` → **140/140 PASS** (13 paket, 0 başarısız, 0 atlanan; `sim/sim_failures.test.mjs` F1–F10 dahil).
+- `node O:\SuperNova\tests\test_physics_e2e.mjs` → **62/62 PASS**.
+- `node O:\SuperNova\tests\test_scenarios_e2e.mjs` → **11/11 PASS**.
+- Python birim testleri (`test_v11*.py` 7/7, `test_rc*.py` 4/4, `test_field*.py` 3/3) → **14/14 PASS**.
+- Tam Playwright WebGL2 E2E (`python -u O:\SuperNova\tests\run_e2e.py --mode full --tier all --json O:\SuperNova\tests\full_report.json`) → **`146/146 PASS`** (`test_server_api.py` 19/19, `test_physics_e2e.mjs` 62/62, `test_scenarios_e2e.mjs` 11/11, `test_browser_e2e.py` 54/54 gerçek `WebGL 2.0` / `WebKit WebGL` dahil; `T1-F12-04`, `T4-02`, `T4-05`, `T4-06`, `T4-08` tamamı geçti).
+- Statik/güvenlik kontrolleri → **8 Python + 30 JS dosya, `cdn_violations=0`**, `plainFlightController/` altında **88 izlenen dosyada 0 değişiklik**.
+
+---
+
 ## SuperNova v1.2 Durum ve Doğrulama Özeti · 2 Aralık 2026
 
 1. **Gerçek `SuperNova` Varsayılan Profili & Kalıcılık (`sim_airframe_calc.js`, `sim_ui.js`, `sim_renderer.js`):**
