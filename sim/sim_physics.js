@@ -639,10 +639,11 @@ function getPropHubOffsets(params) {
 }
 
 function wingStructGLimit(surfaceFinish) {
-  if (surfaceFinish === 'composite_smooth') return 12.0;
-  if (surfaceFinish === 'monokote_film') return 9.0;
-  if (surfaceFinish === 'eps_foam') return 6.0;
-  return 7.5;
+  if (surfaceFinish === 'composite_smooth') return 15.0;
+  if (surfaceFinish === 'monokote_film') return 12.0;
+  if (surfaceFinish === 'epo_foam') return 11.0;
+  if (surfaceFinish === 'eps_foam') return 9.5;
+  return 11.0;
 }
 
 export class VTailFlightSim {
@@ -1019,7 +1020,7 @@ export class VTailFlightSim {
   _checkPropStrikes(nextUp, endAxes, airspeed, vNed, rpmL, rpmR) {
     const P = this._params;
     const hubs = getPropHubOffsets(P);
-    const speed = Math.hypot(airspeed, vNed[0], vNed[1], vNed[2]);
+    const groundSpeed = Math.hypot(vNed[0], vNed[1], vNed[2]);
     for (let idx = 0; idx < hubs.length; idx++) {
       const hub = hubs[idx];
       const mKey = 'motor' + hub.key;
@@ -1035,7 +1036,7 @@ export class VTailFlightSim {
 
       const isBelly = P.gearType === 'belly_handlaunch' || this._damage.gear === 'collapsed';
       const spinning = rpm > (isBelly ? 600 : 400);
-      const hardContact = !isBelly && (speed > 3.5 || vNed[2] > 1.5);
+      const hardContact = !isBelly && (groundSpeed > 3.5 || vNed[2] > 1.5);
       if (!spinning && !hardContact) continue;
 
       this._damage[mKey] = 'prop_strike';
@@ -1827,12 +1828,15 @@ export class VTailFlightSim {
     const fSpecificBody = nedToBody(axes, fSpecificNed);
     this._gForce = -fSpecificBody[2] / (mEff * P.gravity);
 
-    // Mid-air structural G-overload wing failure
-    if (!inGearContact && up > effGearH + 0.5) {
+    // Mid-air structural G-overload wing failure using pure aerodynamic load factor
+    const aeroG = -finalAero.fzBody / (mEff * P.gravity);
+    if (!inGearContact && up > effGearH + 2.0 && airspeed > P.stallSpeed1gMs * 1.5) {
       const gLim = wingStructGLimit(P.surfaceFinish);
-      if (Math.abs(this._gForce) > gLim) {
-        this._damage.gOverloadTimeS += dtSub;
-        if (this._damage.gOverloadTimeS >= 0.18 && (this._damage.wingL !== 'broken' || this._damage.wingR !== 'broken')) {
+      const gMax = aeroG >= 0 ? gLim : gLim * 0.58;
+      const overRatio = (Math.abs(aeroG) - gMax) / gMax;
+      if (overRatio > 0) {
+        this._damage.gOverloadTimeS += dtSub * Math.min(3.0, overRatio + 10.0 * overRatio * overRatio);
+        if (this._damage.gOverloadTimeS >= 0.10 && (this._damage.wingL !== 'broken' || this._damage.wingR !== 'broken')) {
           const breakSide = this._damage.wingL !== 'broken' && (this._omegaBody[0] >= 0 || this._damage.wingR === 'broken')
             ? 'left'
             : 'right';
@@ -1846,14 +1850,14 @@ export class VTailFlightSim {
           this._damage.gOverloadTimeS = 0;
           this._recordDamageEvent(
             breakSide === 'left' ? 'wing_L' : 'wing_R',
-            `Aşırı G yükü (${Math.abs(this._gForce).toFixed(1)}g): ${breakSide === 'left' ? 'Sol' : 'Sağ'} kanat havada kırıldı!`
+            `Aşırı G yükü (${Math.abs(aeroG).toFixed(1)}g): ${breakSide === 'left' ? 'Sol' : 'Sağ'} kanat havada kırıldı!`
           );
         }
       } else {
-        this._damage.gOverloadTimeS = Math.max(0, this._damage.gOverloadTimeS - 3.0 * dtSub);
+        this._damage.gOverloadTimeS = Math.max(0, this._damage.gOverloadTimeS - 0.6 * dtSub);
       }
     } else {
-      this._damage.gOverloadTimeS = 0;
+      this._damage.gOverloadTimeS = Math.max(0, this._damage.gOverloadTimeS - 2.0 * dtSub);
     }
 
     this._stepEscThermal(dtSub, finalProp, airspeed);
@@ -1919,11 +1923,25 @@ export class VTailFlightSim {
     const halfSpan = P.wingspanM / 2;
     const endAxes = quatToAxesNed(this._quat);
     this._checkPropStrikes(nextUp, endAxes, airspeed, this._velNed, rL, rR);
+    const mountZ = P.wingMount === 'high' ? -0.040 : P.wingMount === 'low' ? 0.032 : 0.0;
     const dih = (P.wingDihedralDeg || 0) * DEG2RAD;
-    const tipDrop = ax => Math.max(0, halfSpan * (Math.cos(dih) * Math.abs(ax.right[2]) - Math.sin(dih) * ax.down[2]));
-    const wingBefore = up - tipDrop(axes);
-    const wingAfter = nextUp - tipDrop(endAxes);
-    const wingHit = contactFraction(wingBefore, wingAfter);
+    const spanL = halfSpan * (this._damage.wingL === 'broken' ? 0.45 : 1.0);
+    const spanR = halfSpan * (this._damage.wingR === 'broken' ? 0.45 : 1.0);
+    const tipUp = (h, ax, side, span) => h - (
+      ax.right[2] * (side * span * Math.cos(dih)) +
+      ax.down[2] * (mountZ - span * Math.sin(dih))
+    );
+    const wingLBefore = tipUp(up, axes, -1, spanL);
+    const wingLAfter = tipUp(nextUp, endAxes, -1, spanL);
+    const wingRBefore = tipUp(up, axes, 1, spanR);
+    const wingRAfter = tipUp(nextUp, endAxes, 1, spanR);
+    const wingHitL = contactFraction(wingLBefore, wingLAfter);
+    const wingHitR = contactFraction(wingRBefore, wingRAfter);
+    const hitRight = wingHitR <= wingHitL;
+    const wingHit = hitRight ? wingHitR : wingHitL;
+    const wingBefore = hitRight ? wingRBefore : wingLBefore;
+    const wingAfter = hitRight ? wingRAfter : wingLAfter;
+    const hitSpan = hitRight ? spanR : spanL;
     const bodyClearance = fuselageClearance(nextUp, endAxes, P, this._damage.gear === 'collapsed');
     const bodyHit = this._landingArmed
       ? contactFraction(fuselageClearance(up, axes, P, this._damage.gear === 'collapsed'), bodyClearance)
@@ -1937,40 +1955,59 @@ export class VTailFlightSim {
       const sink = verticalSpeedAt(t);
       return Math.max(sink, Math.min(this._entrySinkMs ?? sink, sink + this._strutDeltaV + t * strutStep));
     };
+    const vGroundHoriz = Math.hypot(this._velNed[0], this._velNed[1]);
+    const endEuler = this._extractEulerDeg(endAxes);
+    const absRoll = Math.max(Math.abs(euler.rollDeg), Math.abs(endEuler.rollDeg));
+    const vTipDown = Number.isFinite(wingHit)
+      ? Math.max(0, verticalSpeedAt(wingHit) + Math.abs(this._omegaBody[0]) * hitSpan * Math.abs(Math.cos(absRoll * DEG2RAD)))
+      : 0;
+    const vTipTotal = Math.hypot(vGroundHoriz, vTipDown);
     const gearCrash = Number.isFinite(gearHit) && (
-      (badAttitude && (newContact || airspeed > 5)) ||
+      (badAttitude && (newContact || vGroundHoriz > 5)) ||
       gearSinkAt(gearHit) > (newContact ? 4.2 : 4.5)
     );
     const wingFatal = Number.isFinite(wingHit) && (
-      Math.abs(euler.rollDeg) >= 45 ||
-      airspeed >= 18 ||
-      verticalSpeedAt(wingHit) >= 3.0
+      (absRoll >= 75 && vTipTotal >= 8) ||
+      (absRoll >= 58 && (vGroundHoriz >= 14 || vTipDown >= 3.5)) ||
+      (absRoll >= 42 && (vGroundHoriz >= 22 || vTipDown >= 4.5)) ||
+      vTipDown >= 5.5
+    );
+    const bodyFatal = Number.isFinite(bodyHit) && (
+      euler.pitchDeg < -14 ||
+      euler.pitchDeg > 28 ||
+      endEuler.pitchDeg < -14 ||
+      endEuler.pitchDeg > 28 ||
+      absRoll >= 35 ||
+      endAxes.down[2] < 0.3 ||
+      verticalSpeedAt(bodyHit) > 3.5
     );
     const building = buildingContact(startPos, this._posNed, axes, endAxes, P);
 
     if (Number.isFinite(wingHit) && !wingFatal && wingBefore > 0 && wingAfter <= 0 && (!building || wingHit <= building.fraction)) {
-      const hitRight = endAxes.right[2] >= 0;
       const hitSign = hitRight ? 1 : -1;
       const wKey = hitRight ? 'wingR' : 'wingL';
       const hKey = hitRight ? 'wingRHealth' : 'wingLHealth';
       const sideLabel = hitRight ? 'Sağ' : 'Sol';
-      if (airspeed < 9 && verticalSpeedAt(wingHit) < 1.5 && this._damage[wKey] === 'ok') {
+      const hardBreak = vTipDown >= 2.2 || (vGroundHoriz >= 13.0 && absRoll >= 34) || vGroundHoriz >= 18.0;
+      if (hardBreak) {
+        if (this._damage[wKey] !== 'broken') {
+          this._damage[wKey] = 'broken';
+          this._damage[hKey] = 0.22;
+          this._recordDamageEvent(hitRight ? 'wing_R' : 'wing_L', `${sideLabel} kanat çarpma ile kırıldı!`);
+        }
+      } else if (this._damage[wKey] === 'ok') {
         this._damage[wKey] = 'scraped';
         this._damage[hKey] = 0.78;
         this._recordDamageEvent(hitRight ? 'wing_R' : 'wing_L', `${sideLabel} kanat ucu yere sürttü`);
-      } else {
-        this._damage[wKey] = 'broken';
-        this._damage[hKey] = 0.22;
-        this._recordDamageEvent(hitRight ? 'wing_R' : 'wing_L', `${sideLabel} kanat çarpma ile kırıldı!`);
       }
       const tipPen = -wingAfter;
       this._posNed[2] -= tipPen + 0.006;
-      if (this._velNed[2] > 0) this._velNed[2] = -0.25 * this._velNed[2];
-      this._omegaBody[0] = clamp(this._omegaBody[0] - hitSign * Math.max(1.0, 0.22 * airspeed), -12, 12);
-      this._omegaBody[2] = clamp(this._omegaBody[2] + hitSign * Math.min(2.5, 0.14 * airspeed), -12, 12);
+      if (this._velNed[2] > 0) this._velNed[2] = -0.20 * this._velNed[2];
+      this._omegaBody[0] = clamp(this._omegaBody[0] - hitSign * Math.min(2.6, 0.16 * vGroundHoriz + 0.40 * vTipDown), -12, 12);
+      this._omegaBody[2] = clamp(this._omegaBody[2] + hitSign * Math.min(1.8, 0.07 * vGroundHoriz), -12, 12);
     }
 
-    const fatalHit = Math.min(bodyHit, wingFatal ? wingHit : Infinity, gearCrash ? gearHit : Infinity);
+    const fatalHit = Math.min(bodyFatal ? bodyHit : Infinity, wingFatal ? wingHit : Infinity, gearCrash ? gearHit : Infinity);
 
     if (Number.isFinite(fatalHit) || Number.isFinite(gearHit)) {
       const crash = Number.isFinite(fatalHit);
@@ -1993,9 +2030,10 @@ export class VTailFlightSim {
         }
         if (crash) {
           if (fatalHit === wingHit) {
-            const hitRight = endAxes.right[2] >= 0;
             this._damage[hitRight ? 'wingR' : 'wingL'] = 'broken';
             this._damage[hitRight ? 'wingRHealth' : 'wingLHealth'] = 0.15;
+          } else if (fatalHit === gearHit && P.gearType !== 'belly_handlaunch') {
+            this._damage.gear = 'collapsed';
           }
           this._crashReason = fatalHit === bodyHit
             ? 'Gövde zemine çarptı'

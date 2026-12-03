@@ -395,16 +395,16 @@ test('F5: Wingtip graze scrapes, moderate strike snaps outer panel, 90deg high-s
   assert.equal(fatalSt.status.crashed, true, 'High-speed 90 deg wingtip impact must remain fatal crash');
   assert.ok(fatalSt.status.crashReason.length > 0);
 
-  // 4) Mid-air G-overload snaps one wing on EPO (> 7.5g) and EPS (> 6.0g) while higher limit survives moderate pull
+  // 4) Mid-air G-overload snaps one wing on EPO (> 11.0g) and EPS (> 9.5g) while composite (15.0g limit) survives
   const simG = new VTailFlightSim(
-    { up: 300, airspeedMs: 58, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
-    { ...base, surfaceFinish: 'epo_foam', maxLevelSpeedMs: 65 }
+    { up: 300, airspeedMs: 60, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
+    { ...base, surfaceFinish: 'epo_foam', maxLevelSpeedMs: 70 }
   );
   simG.setWind('calm');
-  simG.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.09, roll: 0 });
+  simG.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.22, roll: 0 });
   let peakG = 0;
   let gBroken = false;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     const st = stepState(simG, 0.02);
     peakG = Math.max(peakG, Math.abs(st.velocity.gForce));
     if (st.damage.wingL === 'broken' || st.damage.wingR === 'broken') {
@@ -412,30 +412,30 @@ test('F5: Wingtip graze scrapes, moderate strike snaps outer panel, 90deg high-s
       break;
     }
   }
-  assert.ok(peakG > 7.5, `Expected pull-up maneuver to exceed 7.5g limit, got ${peakG.toFixed(2)}g`);
+  assert.ok(peakG > 11.0, `Expected pull-up maneuver to exceed 11.0g limit, got ${peakG.toFixed(2)}g`);
   assert.equal(gBroken, true, 'Sustained mid-air G overload must break one wing panel');
   assert.equal(simG.getState().status.crashed, false);
 
-  // EPS foam snaps at lower G-load (~6.8g > 6.0g limit) while composite (12.0g limit) holds cleanly
+  // EPS foam snaps above 9.5g sustained overload (~12-13g) while composite (15.0g limit) holds cleanly
   const simEps = new VTailFlightSim(
-    { up: 300, airspeedMs: 47, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
-    { ...base, surfaceFinish: 'eps_foam', maxLevelSpeedMs: 65 }
+    { up: 300, airspeedMs: 53, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
+    { ...base, surfaceFinish: 'eps_foam', maxLevelSpeedMs: 70 }
   );
   const simComp = new VTailFlightSim(
-    { up: 300, airspeedMs: 47, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
-    { ...base, surfaceFinish: 'composite_smooth', maxLevelSpeedMs: 65 }
+    { up: 300, airspeedMs: 53, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
+    { ...base, surfaceFinish: 'composite_smooth', maxLevelSpeedMs: 70 }
   );
   simEps.setWind('calm'); simComp.setWind('calm');
-  simEps.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.075, roll: 0 });
-  simComp.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.075, roll: 0 });
+  simEps.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.22, roll: 0 });
+  simComp.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.22, roll: 0 });
   let epsBroken = false;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     const stE = stepState(simEps, 0.02);
     stepState(simComp, 0.02);
     if (stE.damage.wingL === 'broken' || stE.damage.wingR === 'broken') epsBroken = true;
   }
-  assert.equal(epsBroken, true, 'Brittle EPS foam must break above 6.0g sustained load');
-  assert.equal(simComp.getState().damage.wingL, 'ok', 'Composite wing (12g limit) must survive moderate ~7g turn');
+  assert.equal(epsBroken, true, 'EPS foam must break under sustained >9.5g overload');
+  assert.equal(simComp.getState().damage.wingL, 'ok', 'Composite wing (15g limit) must survive ~13g turn');
   assert.equal(simComp.getState().damage.wingR, 'ok');
 });
 
@@ -641,4 +641,87 @@ test('F10: stall_drill speed scales dynamically with profile stallSpeed1gMs and 
   assert.equal(lesson.objects().lockInfo.inBox, false);
   lesson.step(combatSim.getState(), 0.05);
   assert.equal(lesson.objects().lockInfo.progressS, 0);
+});
+
+test('F11: Realistic structural G-limits, ground-speed contact, no double-tap wing snap, stub-span accuracy and soft tailstrike flare', () => {
+  const base = { ...AIRFRAME_TEMPLATES.supernova.params, propulsionMode: 'hardware', aeroMode: 'auto' };
+
+  // 1) Normal full-speed SuperNova pull-up (SELF_LEVELLED) & 60 deg combat turn survive cleanly (~7-8.9g < 9.5g EPS spar limit)
+  for (const [speed, mode, pitchIn, rollIn] of [[40, 2, -1.0, 0], [42, 1, -0.45, 0], [42, 2, -0.6, 1.0]]) {
+    const simMan = new VTailFlightSim(
+      { up: 150, airspeedMs: speed, pitchDeg: 0, rollDeg: 0, armed: true, modePos: mode },
+      base
+    );
+    simMan.setWind('calm');
+    simMan.setInput({ armedSwitch: true, modePos: mode, throttle: 1.0, pitch: pitchIn, roll: rollIn });
+    for (let i = 0; i < 120; i++) simMan.step(0.02);
+    const st = simMan.getState();
+    assert.equal(st.damage.wingL, 'ok', `Normal maneuver @${speed}m/s must not snap left wing`);
+    assert.equal(st.damage.wingR, 'ok', `Normal maneuver @${speed}m/s must not snap right wing`);
+  }
+
+  // 2) Repeated gentle low-speed wingtip graze stays scraped and never escalates to broken or crash
+  const simSlowGraze = new VTailFlightSim(
+    { up: 0.42, airspeedMs: 5.5, pitchDeg: 0, rollDeg: 36, armed: true, modePos: 0 },
+    { ...base, motorLayout: 'single_pusher', wingDihedralDeg: 0, gearType: 'belly_handlaunch', gearHeightM: 0.08 }
+  );
+  simSlowGraze.setWind('calm');
+  simSlowGraze.setInput({ armedSwitch: true, modePos: 0, throttle: 0.2, roll: 0.35 });
+  for (let i = 0; i < 150; i++) simSlowGraze.step(0.01);
+  const slowSt = simSlowGraze.getState();
+  assert.equal(slowSt.status.crashed, false, `Repeated gentle 5.5 m/s graze must not crash: ${slowSt.status.crashReason}`);
+  assert.equal(slowSt.damage.wingR, 'scraped');
+
+  // 3) 14 m/s headwind with low ground speed (~5 m/s) gentle wingtip touch uses ground speed -> scraped, not broken/crash
+  const simHeadwind = new VTailFlightSim(
+    'airborne',
+    { ...base, motorLayout: 'single_pusher', wingDihedralDeg: 0, gearType: 'belly_handlaunch', gearHeightM: 0.08 }
+  );
+  simHeadwind.setWind({ speedMs: 14, dirDeg: 180, gustEnabled: false });
+  simHeadwind.reset({ up: 0.42, airspeedMs: 19, pitchDeg: 0, rollDeg: 36, armed: true, modePos: 0 });
+  simHeadwind.setInput({ armedSwitch: true, modePos: 0, throttle: 0, roll: 0.25 });
+  for (let i = 0; i < 80; i++) {
+    simHeadwind.step(0.01);
+    if (simHeadwind.getState().damage.wingR !== 'ok') break;
+  }
+  const hwSt = simHeadwind.getState();
+  assert.equal(hwSt.status.crashed, false, `Headwind 5 m/s ground-speed tip touch must not crash: ${hwSt.status.crashReason}`);
+  assert.equal(hwSt.damage.wingR, 'scraped');
+
+  // 4) Already-broken right wing uses reduced stub span (0.45*halfSpan) -> no phantom full-span tip strike at up=0.42, roll=38
+  const simStub = new VTailFlightSim(
+    { up: 0.42, airspeedMs: 14, pitchDeg: 0, rollDeg: 38, armed: true, modePos: 0 },
+    { ...base, wingDihedralDeg: 0, gearType: 'belly_handlaunch', gearHeightM: 0.08 }
+  );
+  simStub._damage.wingR = 'broken';
+  simStub._damage.wingRHealth = 0.22;
+  simStub.setWind('calm');
+  simStub.setInput({ armedSwitch: true, modePos: 0, throttle: 0, roll: 0.1 });
+  for (let i = 0; i < 40; i++) simStub.step(0.01);
+  assert.equal(simStub.getState().status.crashed, false, 'Broken wing stub must not trigger phantom full-span tip crash');
+
+  // 5) Gentle tricycle +21 deg tailstrike flare survives cleanly without false fatal body crash
+  const simFlare = new VTailFlightSim(
+    { up: 0.35, airspeedMs: 14, pitchDeg: 21, rollDeg: 0, armed: true, modePos: 0 },
+    base
+  );
+  simFlare._landingArmed = true;
+  simFlare._velNed = [13.2, 0, 1.8];
+  simFlare.setWind('calm');
+  simFlare.setInput({ armedSwitch: true, modePos: 0, throttle: 0, pitch: -0.2 });
+  for (let i = 0; i < 120; i++) {
+    simFlare.step(0.01);
+    if (simFlare.getState().status.crashed) break;
+  }
+  assert.equal(simFlare.getState().status.crashed, false, `Gentle +21 deg flare must not fatally crash: ${simFlare.getState().status.crashReason}`);
+
+  // 6) Strong 14 m/s wind while parked disarmed on runway must never trigger false prop_strike or gear crash
+  const simParked = new VTailFlightSim('runway', base);
+  simParked.setWind({ speedMs: 14, dirDeg: 180, gustEnabled: false });
+  simParked.setInput({ armedSwitch: false, modePos: 0, throttle: 0 });
+  for (let i = 0; i < 100; i++) simParked.step(0.02);
+  const parkSt = simParked.getState();
+  assert.equal(parkSt.status.crashed, false);
+  assert.equal(parkSt.damage.motorL, 'ok');
+  assert.equal(parkSt.damage.motorR, 'ok');
 });
