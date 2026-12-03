@@ -13,7 +13,7 @@ import {
   computeAirframeSummary,
 } from './sim_airframe_calc.js';
 import { mountDebrief } from './sim_debrief.js';
-import { VTailRenderer, hangarAvailable } from './sim_renderer.js';
+import { AIRFIELD_MAPS, GRAPHICS_QUALITIES, VTailRenderer, hangarAvailable } from './sim_renderer.js';
 import { GamepadSource } from './sim_gamepad.js';
 import { FlightAudio } from './sim_audio.js';
 import { SCENARIOS, FlightLesson } from './sim_scenarios.js';
@@ -150,6 +150,8 @@ root.innerHTML = `
       <div class="sim-row sim-cockpit-bar">
         <label class="sim-inline-field">Senaryo<select id="simLesson">${options(SCENARIOS.map(s => [s.id, s.label]))}</select></label>
         <label class="sim-inline-field" id="startLabel">Başlangıç<select id="simStart"><option value="runway">Pist</option><option value="airborne">Havada</option><option value="hand_launch">El Fırlatma (Hand Launch)</option></select></label>
+        <label class="sim-inline-field">Harita<select id="simMap">${options(Object.values(AIRFIELD_MAPS).map(m => [m.id, m.label]))}</select></label>
+        <label class="sim-inline-field">Grafik<select id="simGraphics">${options(Object.values(GRAPHICS_QUALITIES).map(g => [g.id, g.label]))}</select></label>
         <button id="simReset">Uçuşu Sıfırla</button>
       </div>
       <div class="sim-row sim-cam-bar" aria-label="Kamera">${Object.entries(cameras).map(([id, label], i) => {
@@ -211,6 +213,7 @@ root.innerHTML = `
       </div>
     </div>
     <div class="sim-subpanel"><h3>Arıza &amp; Batarya</h3>
+      <label class="sim-check" title="Pilot Eğitimi Gerçekçilik Modu (IMU, 50 Hz Servo, LiPo 1-RC, Motor Termal, Stall/Spin)"><input id="simRealism" type="checkbox" checked>Pilot Gerçekçiliği</label>
       <p class="sim-note sim-micro-note" id="simTrainingConfig" hidden></p>
       <p id="simDamageStatus" class="sim-status" hidden></p>
       <label>Motor durumu<select id="simMotorFault"><option value="1,1">İki Motor Normal</option><option value="0,1">Sol Motor Arızası</option><option value="1,0">Sağ Motor Arızası</option><option value="0,0">Tam Motor Kesintisi (Dead-Stick)</option></select></label>
@@ -586,7 +589,8 @@ function apply(params) {
     sim.setAircraftParams(originalTrainingParams);
     originalTrainingParams = null;
   }
-  const applied = sim.setAircraftParams(params);
+  const realismMode = elements.simRealism?.checked ? 'pilot' : 'standard';
+  const applied = sim.setAircraftParams({ ...params, realismMode });
   renderer?.setAircraftGeometry(applied);
   syncMotorFaultOptions(applied.motorCount);
   syncFlapUi(applied.hasFlaps);
@@ -820,6 +824,22 @@ elements.simFile.onchange = async () => {
   } catch { show('profileNotice', 'Geçersiz profil JSON dosyası. Mevcut profiller korundu.'); }
   elements.simFile.value = '';
 };
+const realismKey = 'supernova_realism_mode_v1';
+try {
+  const savedRealism = localStorage.getItem(realismKey);
+  if (savedRealism === 'standard' || savedRealism === 'pilot') {
+    elements.simRealism.checked = savedRealism === 'pilot';
+  }
+} catch {}
+elements.simRealism.onchange = () => {
+  const mode = elements.simRealism.checked ? 'pilot' : 'standard';
+  try { localStorage.setItem(realismKey, mode); } catch {}
+  const applied = sim.setRealismMode(mode);
+  if (applied.aeroMode === 'auto') writeFormInputs(applied);
+  renderDerivedSummary(applied);
+  compare(applied);
+  stage.focus({ preventScroll: true });
+};
 loadProfile();
 if (!elements.profileNotice.textContent || needsMigrationPersist) persist(elements.profileNotice.textContent || '');
 
@@ -907,6 +927,32 @@ function resetFlight() {
 elements.simReset.onclick = resetFlight;
 elements.simStart.onchange = resetFlight;
 elements.simLesson.onchange = resetFlight;
+const mapKey = 'supernova_airfield_map_v1';
+let initialMapId = 'modern';
+try {
+  const savedMap = localStorage.getItem(mapKey);
+  if (savedMap && AIRFIELD_MAPS[savedMap]) initialMapId = savedMap;
+} catch {}
+elements.simMap.value = initialMapId;
+elements.simMap.onchange = () => {
+  const nextMap = AIRFIELD_MAPS[elements.simMap.value] ? elements.simMap.value : 'modern';
+  try { localStorage.setItem(mapKey, nextMap); } catch {}
+  renderer?.setMap(nextMap);
+  stage.focus({ preventScroll: true });
+};
+const graphicsKey = 'supernova_graphics_mode_v1';
+let initialGraphicsQuality = 'advanced';
+try {
+  const savedGraphics = localStorage.getItem(graphicsKey);
+  if (savedGraphics && GRAPHICS_QUALITIES[savedGraphics]) initialGraphicsQuality = savedGraphics;
+} catch {}
+elements.simGraphics.value = initialGraphicsQuality;
+elements.simGraphics.onchange = () => {
+  const nextQuality = GRAPHICS_QUALITIES[elements.simGraphics.value] ? elements.simGraphics.value : 'advanced';
+  try { localStorage.setItem(graphicsKey, nextQuality); } catch {}
+  renderer?.setGraphicsQuality(nextQuality);
+  stage.focus({ preventScroll: true });
+};
 elements.simArm.onclick = () => { armed = !armed; show('simArm', armed ? 'DISARM' : 'ARM'); };
 const sourceKey = 'supernova_input_source';
 try {
@@ -952,7 +998,7 @@ const stage = root.querySelector('.sim-stage');
 root.addEventListener('pointerdown', e => {
   if (!e.target.closest('#simSound') && active && !userMuted && !audio.enabled) enableSound();
 });
-for (const control of [elements.simLesson, elements.simStart, elements.simSource, elements.simMode, elements.simWind, elements.simMotorFault]) {
+for (const control of [elements.simLesson, elements.simStart, elements.simMap, elements.simGraphics, elements.simSource, elements.simMode, elements.simWind, elements.simMotorFault]) {
   control.addEventListener('change', () => stage.focus({ preventScroll: true }));
 }
 function isFlightKey(code) {
@@ -1085,6 +1131,7 @@ function drawReadouts(s, input) {
   show('simFc', 'Simülatör · ' + s.fc.stateName + ' · ' + (s.status.crashed ? 'Kırım' : s.status.onGround ? 'Yerde' : 'Havada'));
   if (elements.simDamageStatus) {
     const d = s.damage;
+    const r = s.realism;
     const parts = [];
     if (d) {
       if (d.battery === 'depleted') parts.push('Batarya Tükendi (%0) — Motorlar Kesildi');
@@ -1098,12 +1145,20 @@ function drawReadouts(s, input) {
       const eR = m2 ? escTag(d.escStateR, 'Sağ ESC') : '';
       if (eL || eR) parts.push(`${[eL, eR].filter(Boolean).join(' / ')} (${escMaxT}°C)`);
       if (d.motorL === 'prop_strike') parts.push(m2 ? 'Sol Motor Kırık' : 'Motor/Pervane Kırık');
+      else if (d.motorL === 'motor_burned') parts.push(m2 ? 'Sol Motor Sargısı Yandı' : 'Motor Sargısı Yandı');
       if (m2 && d.motorR === 'prop_strike') parts.push('Sağ Motor Kırık');
+      else if (m2 && d.motorR === 'motor_burned') parts.push('Sağ Motor Sargısı Yandı');
       if (d.wingL === 'broken') parts.push('Sol Kanat Kırık');
       else if (d.wingL === 'scraped') parts.push('Sol Kanat Sürtünme');
       if (d.wingR === 'broken') parts.push('Sağ Kanat Kırık');
       else if (d.wingR === 'scraped') parts.push('Sağ Kanat Sürtünme');
       if (d.gear === 'collapsed') parts.push('İniş Takımı Kırık');
+    }
+    if (r?.mode === 'pilot') {
+      if ((r.motorTempMaxC ?? 0) >= 120) parts.push(`Motor Sıc. ${Math.round(r.motorTempMaxC)}°C`);
+      if ((r.lvcThrottleScale ?? 1) < 0.95 && d?.battery !== 'depleted') parts.push(`Voltaj Düşümü LVC (%${Math.round(r.lvcThrottleScale * 100)})`);
+      if (r.gyroClipped) parts.push('IMU Gyro Doyum (>250°/s)');
+      if ((r.horizonDriftDeg ?? 0) >= 8) parts.push(`IMU Ufuk Sapması ${r.horizonDriftDeg.toFixed(0)}°`);
     }
     elements.simDamageStatus.hidden = parts.length === 0;
     show('simDamageStatus', parts.join(' · '));
@@ -1152,6 +1207,8 @@ function syncLoop() {
   if (!renderer) {
     renderer = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas);
     show('simGpu', renderer.glAvailable ? renderer.gpuName : 'WebGL2 kullanılamıyor');
+    renderer.setMap(elements.simMap.value);
+    renderer.setGraphicsQuality(elements.simGraphics.value);
     renderer.setAircraftGeometry(sim.getAircraftParams());
     renderer.setCameraMode(camera);
   }

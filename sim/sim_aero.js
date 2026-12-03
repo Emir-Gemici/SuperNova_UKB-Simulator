@@ -71,7 +71,10 @@ export function airflowAlpha(u, v, w, onGround) {
 }
 
 export function createAeroState() {
-  return { downwashRad: 0 };
+  return {
+    downwashRad: 0,
+    stripSep: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  };
 }
 
 /** Precompute derived stability constants and 10 spanwise wing strips for active profile. */
@@ -137,9 +140,13 @@ export function deriveAeroConstants(p) {
     ? (0.14 * p.wingAreaM2 * p.wingspanM) / (p.clAlpha * aileronAreaArmSum)
     : 0.35;
 
-  const clBeta = -0.06 - 0.003 * wingDihedralDeg + (mountMeta.clBetaBonus || 0) -
-    0.0015 * wingSweepDeg + (tipMeta.clBetaBonus || 0);
-  const cnBetaBase = 0.032 + 0.0035 * Math.max(0, wingDihedralDeg);
+  const pilot = p?.realismMode === 'pilot';
+  const clBeta = pilot
+    ? -0.02 - 0.011 * wingDihedralDeg + (mountMeta.clBetaBonus || 0) * 1.4 - 0.0018 * wingSweepDeg + (tipMeta.clBetaBonus || 0)
+    : -0.06 - 0.003 * wingDihedralDeg + (mountMeta.clBetaBonus || 0) - 0.0015 * wingSweepDeg + (tipMeta.clBetaBonus || 0);
+  const cnBetaBase = pilot
+    ? 0.095
+    : 0.032 + 0.0035 * Math.max(0, wingDihedralDeg);
   const baseTailArm = 0.50 * Math.sqrt((p.wingspanM / 1.4) * (p.meanChordM / 0.25));
 
   return {
@@ -172,11 +179,21 @@ export function deriveAeroConstants(p) {
 /** Multi-tail aerodynamic control forces, inverted-V geometry, deep-stall blanking & drag. */
 export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null, alphaRad = 0) {
   const tailType = aero.tailType || 'v_tail';
+  const pilot = p?.realismMode === 'pilot';
   const diskArea = (0.12 * p.wingAreaM2) / 0.35;
-  const tractorSlipV2 = p?.motorLayout === 'single_tractor' && prop?.slipstreamCenter
-    ? 2 * Math.max(0, u) * prop.slipstreamCenter + prop.slipstreamCenter ** 2
-    : (0.7 * totalThrust) / (p.rho * diskArea);
-  const qBoost = p?.motorLayout === 'single_pusher' || p?.motorLayout === 'twin_pusher' ? 0 : tractorSlipV2;
+  let qBoost = 0;
+  if (p?.motorLayout !== 'single_pusher' && p?.motorLayout !== 'twin_pusher') {
+    if (p?.motorLayout === 'single_tractor' && prop?.slipstreamCenter) {
+      const slipScale = pilot ? 1.35 : 1.0;
+      const vs = prop.slipstreamCenter * slipScale;
+      qBoost = 2 * Math.max(0, u) * vs + vs * vs;
+    } else if (!pilot) {
+      qBoost = (0.7 * totalThrust) / (p.rho * diskArea);
+    } else {
+      // Twin wing-mounted motors sit outboard; only ~15% of slipstream grazes V-tail tips
+      qBoost = (0.12 * totalThrust) / (p.rho * diskArea);
+    }
+  }
   const pressure = 0.5 * p.rho * (Math.max(0, u) ** 2 + qBoost);
   const normalScale = pressure * aero.panelAreaM2;
   const panelCL = loading => loading / Math.sqrt(1 + (loading / 1.70) ** 2);
@@ -194,8 +211,11 @@ export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null
   if (tailType === 'v_tail' || tailType === 'inverted_v_tail') {
     const collective = 0.5 * (surfaces.leftTaileron + surfaces.rightTaileron);
     const differential = 0.5 * (surfaces.leftTaileron - surfaces.rightTaileron);
-    const left = panelCL(7.70 * collective + 5.40 * differential);
-    const right = panelCL(7.70 * collective - 5.40 * differential);
+    // Pilot mode drives 100%/100% additive V-tail mix with textbook a_t*tau*delta_max authority
+    const eSlope = pilot ? 2.85 : 7.70;
+    const rSlope = pilot ? 2.15 : 5.40;
+    const left = panelCL(eSlope * collective + rSlope * differential);
+    const right = panelCL(eSlope * collective - rSlope * differential);
     const sign = tailType === 'inverted_v_tail' ? -1 : 1;
     const gamma = sign * p.vTailDihedralDeg * DEG2RAD;
     return {
@@ -220,8 +240,10 @@ export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null
     elevEff = 1 - 0.35 * deepStallFactor;
   }
   const endPlate = aero.tailMeta?.endPlateFactor ?? 1.0;
-  const cElev = panelCL(7.70 * uElev * elevEff) * Math.SQRT1_2 * 2;
-  const cRud = panelCL(-5.40 * uRud * endPlate * 0.88) * Math.SQRT1_2 * 2;
+  const eGain = pilot ? 3.2 : 7.70;
+  const rGain = pilot ? -2.4 : -5.40;
+  const cElev = panelCL(eGain * uElev * elevEff) * Math.SQRT1_2 * 2;
+  const cRud = panelCL(rGain * uRud * endPlate * 0.88) * Math.SQRT1_2 * 2;
   return {
     down: normalScale * cElev,
     right: normalScale * cRud,
@@ -248,18 +270,23 @@ export function evaluateAirframeAero(
   stallInfo,
   inGearContact,
   downwashRad,
-  wingHealth = null
+  wingHealth = null,
+  stripSep = null
 ) {
   const halfSpanM = Math.max(0.1, p.wingspanM * 0.5);
-  const separation = stallInfo.stallSeverity * smoothStep(
-    aero.stallAlphaRad,
-    aero.stallAlphaRad + 34 * DEG2RAD,
-    Math.abs(alphaRad)
-  );
-  const aileronEff = 1 - 0.94 * separation;
+  const pilot = p?.realismMode === 'pilot';
+  const separation = pilot
+    ? (Array.isArray(stripSep) && stripSep.length === 10
+        ? stripSep.reduce((a, b) => a + b, 0) / 10
+        : stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 8.0 * DEG2RAD, Math.abs(alphaRad)))
+    : stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 34 * DEG2RAD, Math.abs(alphaRad));
+  const aileronEff = pilot ? 1.0 : 1 - 0.94 * separation;
   const aileronDeltaAlpha = aero.aileronGeomGain * aileronEff;
   const flapPos = p?.hasFlaps ? clamp(Number(ctrl.flapPos) || 0, 0, 1) : 0;
   const diffFrac = (aero.aileronDiffPct || 0) / 100;
+  const mountZ = p?.wingMount === 'high' ? -0.040 : p?.wingMount === 'low' ? 0.032 : 0.0;
+  const dihRad = clamp(Number(p?.wingDihedralDeg) || 0, -5, 20) * DEG2RAD;
+  const propWashFactor = pilot ? 0.95 : 0.28;
 
   let fxWing = 0;
   let fzWing = 0;
@@ -274,57 +301,86 @@ export function evaluateAirframeAero(
 
   for (let i = 0; i < aero.strips.length; i++) {
     const strip = aero.strips[i];
+    const sepStrip = pilot && Array.isArray(stripSep) ? clamp(stripSep[i] || 0, 0, 1) : 0;
     const propWash = strip.propSide === 0
-      ? 0.28 * prop.slipstreamL
+      ? propWashFactor * prop.slipstreamL
       : strip.propSide === 1
-        ? 0.28 * prop.slipstreamR
+        ? propWashFactor * prop.slipstreamR
         : strip.propSide === 2
-          ? 0.28 * (prop.slipstreamCenter || 0)
+          ? propWashFactor * (prop.slipstreamCenter || 0)
           : 0;
     if (strip.propSide >= 0) {
       propwashSum += propWash;
       propwashCount++;
     }
 
-    const uStrip = u - 0.28 * omegaEff[2] * strip.y + propWash;
-    const rollCoupling = 0.62 * (1 - 0.45 * separation);
+    const yawCoupling = pilot ? (0.45 + 0.55 * sepStrip) : 0.28;
+    const uStrip = u - yawCoupling * omegaEff[2] * strip.y + propWash;
+    const rollCoupling = pilot
+      ? (0.62 + 0.38 * sepStrip)
+      : 0.62 * (1 - 0.45 * separation);
     const wStrip = w + rollCoupling * omegaEff[0] * strip.y;
     const chordSpeed = Math.hypot(uStrip, wStrip);
 
-    const upStrip = Math.max(0, up - axes.right[2] * strip.y);
-    const ge = clamp(1 - upStrip / p.wingspanM, 0, 1);
+    const upStrip = pilot
+      ? Math.max(0.02, up - axes.right[2] * strip.y - axes.down[2] * (mountZ - Math.abs(strip.y) * Math.sin(dihRad)))
+      : Math.max(0, up - axes.right[2] * strip.y);
+    const hbStrip = upStrip / Math.max(0.2, p.wingspanM);
+    const phiGe = hbStrip < 1.0 ? clamp((16 * hbStrip * hbStrip) / (1 + 16 * hbStrip * hbStrip), 0.22, 1.0) : 1.0;
+    const ge = pilot ? 1 - phiGe : clamp(1 - upStrip / p.wingspanM, 0, 1);
 
     const alphaFlow = airflowAlpha(uStrip, v, wStrip, inGearContact);
-    const twistScale = smoothStep(
-      aero.stallAlphaRad + 0.05 * DEG2RAD,
-      aero.stallAlphaRad + 5.0 * DEG2RAD,
-      Math.abs(alphaFlow)
-    );
-    const alphaSec = alphaFlow + strip.twistRad * twistScale;
+    const twistScale = Math.abs(p?.wingWashoutDeg || 0) > 0.01
+      ? 1.0
+      : smoothStep(aero.stallAlphaRad + 0.05 * DEG2RAD, aero.stallAlphaRad + 5.0 * DEG2RAD, Math.abs(alphaFlow));
     let aileronDelta = -aileronDeltaAlpha * strip.aileronSign * strip.aileronWeight * ctrl.uRoll;
     if (aileronDelta > 0 && diffFrac > 0) {
       aileronDelta *= 1 - diffFrac;
     }
     const hSide = strip.y < 0 ? (wingHealth?.left ?? 1) : (wingHealth?.right ?? 1);
     const outerDamaged = hSide < 0.999 && Math.abs(strip.y) >= 0.42 * halfSpanM;
-    const clAil = p.clAlpha * aileronDelta * (1 - 0.88 * separation) * (outerDamaged ? (hSide < 0.5 ? 0.15 : hSide) : 1);
+    const ailDamScale = outerDamaged ? (hSide < 0.5 ? 0.15 : hSide) : 1;
+
+    const geAlphaShift = pilot ? ge * 0.048 * Math.sign(alphaFlow || 1) : 0;
+    const flapStallShift = pilot ? flapPos * strip.flapWeight * (2.5 * DEG2RAD) : 0;
+    const stripStallAlpha = Math.max(6 * DEG2RAD, aero.stallAlphaRad - flapStallShift);
     const clFlap = flapPos * strip.flapWeight * 0.85 * (1 - 0.5 * separation);
     const cdFlap = flapPos > 0 ? strip.flapWeight * 0.055 * (flapPos ** 1.4) : 0;
-
-    if (Math.abs(alphaSec) > aero.stallAlphaRad && airspeed > 1.0) {
-      if (strip.y < 0) leftStalled++;
-      else rightStalled++;
-    }
-
     const minClStrip = -Math.min(1.05, p.clMax);
     const maxClStrip = p.clMax + clFlap;
-    let clStrip = clamp(
-      computeAirfoilCL(alphaSec, p, aero.stallAlphaRad) * (1 + 0.14 * ge) + clAil + clFlap,
-      minClStrip * 1.15,
-      maxClStrip * 1.15
-    );
-    const kStrip = aero.kInduced * (1 - 0.45 * ge);
-    let cdWingStrip = computeAirfoilCD(alphaFlow, clStrip, kStrip, aero.stallAlphaRad) + cdFlap;
+
+    let clStrip;
+    let cdWingStrip;
+    let alphaSec;
+    if (pilot) {
+      // Apply aileron effective camber AoA shift directly inside alphaSec -> authentic stall roll-reversal!
+      alphaSec = alphaFlow + strip.twistRad * twistScale + geAlphaShift + aileronDelta * ailDamScale;
+      const clPotential = computeAirfoilCL(alphaSec, p, stripStallAlpha);
+      const clSeparated = 1.42 * Math.sin(alphaSec) * Math.cos(alphaSec) + 0.24 * aileronDelta * ailDamScale * Math.cos(alphaSec);
+      const sepTotal = clamp(Math.max(sepStrip, smoothStep(stripStallAlpha, stripStallAlpha + 7.5 * DEG2RAD, Math.abs(alphaSec))), 0, 1);
+      clStrip = clamp(clPotential * (1 - sepTotal) + clSeparated * sepTotal + clFlap, minClStrip, maxClStrip);
+      const kStrip = aero.kInduced * phiGe;
+      cdWingStrip = (1 - sepTotal) * kStrip * clStrip * clStrip + sepTotal * 1.38 * Math.sin(alphaSec) ** 2 + cdFlap;
+      if (sepTotal > 0.35 && airspeed > 1.0) {
+        if (strip.y < 0) leftStalled++;
+        else rightStalled++;
+      }
+    } else {
+      alphaSec = alphaFlow + strip.twistRad * twistScale;
+      const clAil = p.clAlpha * aileronDelta * (1 - 0.88 * separation) * ailDamScale;
+      if (Math.abs(alphaSec) > aero.stallAlphaRad && airspeed > 1.0) {
+        if (strip.y < 0) leftStalled++;
+        else rightStalled++;
+      }
+      clStrip = clamp(
+        computeAirfoilCL(alphaSec, p, stripStallAlpha) * (1 + 0.14 * ge) + clAil + clFlap,
+        minClStrip * 1.15,
+        maxClStrip * 1.15
+      );
+      const kStrip = aero.kInduced * (1 - 0.45 * ge);
+      cdWingStrip = computeAirfoilCD(alphaFlow, clStrip, kStrip, stripStallAlpha) + cdFlap;
+    }
+
     if (outerDamaged) {
       clStrip *= hSide;
       cdWingStrip += (1 - hSide) * 0.14;
@@ -355,7 +411,8 @@ export function evaluateAirframeAero(
   const sideScale = aero.fuseMeta?.sideForceScale ?? 1.0;
 
   const fxAero = fxWing - fuseDragPerV * u;
-  const fyAero = -fuseDragPerV * v - qArea * 1.05 * sideScale * sideFlow * Math.cos(betaRad);
+  const sideCoeff = pilot ? (aero.tailType === 'flying_wing' ? 0.22 : 0.52) : 1.05;
+  const fyAero = -fuseDragPerV * v - qArea * sideCoeff * sideScale * sideFlow * Math.cos(betaRad);
   const fzAero = fzWing - fuseDragPerV * w;
 
   const tail = evaluateTailForce(p, aero, ctrl, u, prop.totalThrust, prop, alphaRad);
@@ -376,40 +433,51 @@ export function evaluateAirframeAero(
   const liftRatio = clMean / 0.44;
   const axialPressureFraction = 1 - separation * (1 - (Math.max(0, u) / vEff) ** 2);
 
-  const lowSpeedDropFactor = clamp(
-    (p.cruiseSpeedMs * 0.88 - airspeed) / Math.max(2.0, p.stallSpeed1gMs * 0.48),
-    0.12,
-    1.0
-  );
-  const onsetDrop = stallInfo.wingDropDir * stallInfo.stallSeverity * Math.exp(-stallInfo.stallTimeS / 0.8);
+  const lowSpeedDropFactor = pilot
+    ? 1.0
+    : clamp((p.cruiseSpeedMs * 0.88 - airspeed) / Math.max(2.0, p.stallSpeed1gMs * 0.48), 0.12, 1.0);
+  const onsetDrop = pilot
+    ? stallInfo.wingDropDir * stallInfo.stallSeverity * 0.7
+    : stallInfo.wingDropDir * stallInfo.stallSeverity * Math.exp(-stallInfo.stallTimeS / 0.8);
   const tailRollArm = aero.tailType === 'inverted_v_tail' ? -aero.tailHeightM : aero.tailHeightM;
-  const lExtra = qSb * (
-    aero.clBeta * betaRad -
-    0.9 * Math.abs(pHat) * pHat
-  ) + tailRollArm * tail.right + onsetDrop * lowSpeedDropFactor * 0.035 * qSb;
+  const rollSpinBrake = pilot ? -0.08 * pHat : -0.9 * Math.abs(pHat) * pHat;
+  const lExtra = qSb * (aero.clBeta * betaRad + rollSpinBrake) +
+    tailRollArm * tail.right +
+    onsetDrop * lowSpeedDropFactor * 0.035 * qSb;
   const lAero = lWing + lExtra + (prop.rollTorqueNm || 0);
 
   const downwashTargetRad = clamp((2 * clMean) / (Math.PI * (aero.effectiveAR || p.aspectRatio)), -0.35, 0.35);
   const downwashLagRad = downwashTargetRad - downwashRad;
   const downwashDamp = -0.85 * downwashLagRad * clamp(Math.max(0, u) / vEff, 0, 1);
-  const stallNoseDrop = -0.45 * separation * Math.sin(alphaRad);
-  const cmqFactor = aero.tailMeta?.cmqFactor ?? 1.0;
+  const tTailStallLoss = aero.tailType === 't_tail' ? 1 - 0.50 * (tail.deepStallFactor || 0) : 1.0;
+  const stallNoseDrop = aero.tailType === 't_tail' && (tail.deepStallFactor || 0) > 0.35
+    ? -0.10 * separation * Math.sin(alphaRad)
+    : -0.45 * separation * Math.sin(alphaRad);
+  const cmqBase = pilot ? 5.2 : 11.5;
+  const cmqFactor = (aero.tailMeta?.cmqFactor ?? 1.0) * tTailStallLoss;
   const tailArmSq = (aero.tailArmRatio || 1.0) ** 2;
   const elevonPitch = aero.tailType === 'flying_wing' ? 0.36 * clamp(ctrl.uElev ?? 0, -1, 1) : 0;
   const flapPitch = -0.06 * flapPos;
   const cmPitch = aero.elevDihedralFactor ** 2 *
-    (aero.cm0 + aero.cmAlphaEff * Math.sin(alphaRad) - 11.5 * cmqFactor * tailArmSq * qHat + downwashDamp) +
+    (aero.cm0 + aero.cmAlphaEff * tTailStallLoss * Math.sin(alphaRad) - cmqBase * cmqFactor * tailArmSq * qHat + downwashDamp) +
     stallNoseDrop + elevonPitch + flapPitch;
-  const mAero = qSc * cmPitch + aero.tailArmM * tail.down + (prop.pitchMomentNm || 0);
+  const hbBody = clamp(up / Math.max(0.2, p.wingspanM), 0.05, 1.5);
+  const phiGeTail = hbBody < 1.0 ? clamp((16 * hbBody * hbBody) / (1 + 16 * hbBody * hbBody), 0.25, 1.0) : 1.0;
+  const gePitchDown = pilot ? -0.028 * (1 - phiGeTail) * clMean * qSc : 0;
+  const mAero = qSc * cmPitch + aero.tailArmM * tail.down + (prop.pitchMomentNm || 0) + gePitchDown;
 
-  const profileAdverseYaw = -0.015 * (1 - 0.65 * diffFrac) * liftRatio * axialPressureFraction *
-    (1 + 0.6 * separation) * ctrl.uRoll;
+  const profileAdverseYaw = pilot
+    ? -0.003 * (1 - 1.5 * diffFrac) * axialPressureFraction * ctrl.uRoll
+    : -0.015 * (1 - 0.65 * diffFrac) * liftRatio * axialPressureFraction * (1 + 0.6 * separation) * ctrl.uRoll;
   const dirFactor = (aero.tailMeta?.endPlateFactor ?? 1.0) * (aero.tailArmRatio || 1.0);
   const cnBetaTip = aero.tipMeta?.cnBetaBonus ?? 0;
+  const cnrBase = pilot ? 0.115 * (aero.tailArmRatio || 1.0) : 0.19;
+  const stallWeathercock = pilot ? 0 : 0.22 * stallInfo.stallSeverity * Math.abs(sideFlow);
+  const yawSpinBrake = pilot ? -0.07 * rHat : -0.65 * separation * Math.abs(rHat) * rHat;
   const cnYaw =
     dirFactor * aero.rudDihedralFactor ** 2 *
-      (((aero.cnBetaBase ?? 0.032) + cnBetaTip + 0.22 * stallInfo.stallSeverity * Math.abs(sideFlow)) * sideFlow - 0.19 * rHat) -
-    0.65 * separation * Math.abs(rHat) * rHat +
+      (((aero.cnBetaBase ?? 0.032) + cnBetaTip + stallWeathercock) * sideFlow - cnrBase * rHat) +
+    yawSpinBrake +
     profileAdverseYaw;
   const nAero = nWing + qSb * cnYaw - aero.tailArmM * tail.right + prop.yawMomentNm;
 

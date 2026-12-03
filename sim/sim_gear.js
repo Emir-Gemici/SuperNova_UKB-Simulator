@@ -73,13 +73,14 @@ export function evaluateLandingGear(ctx) {
   }
 
   const effMassTotal = params.totalMassKg ?? params.massKg;
+  const pilotRealism = Boolean(ctx.pilotRealism);
   const gearType = params.gearType || 'tricycle';
   const gearCollapsed = Boolean(ctx.gearCollapsed);
   const effGearType = gearCollapsed ? 'belly_handlaunch' : gearType;
   const effGearH = gearCollapsed ? Math.min(params.gearHeightM, 0.08) : params.gearHeightM;
   const massRatio = effMassTotal / 6.0;
   const kTotal = 2800 * massRatio;
-  const cTotal = 194.4 * massRatio;
+  const cTotal = (pilotRealism ? 85.0 : 194.4) * massRatio;
   const yMain = 0.22 * scale;
 
   let wheels;
@@ -98,9 +99,12 @@ export function evaluateLandingGear(ctx) {
     ];
   } else if (effGearType === 'belly_handlaunch') {
     isBelly = true;
+    const ySkid = pilotRealism ? 0.07 * scale : 0;
     wheels = [
-      { posBody: [0.22 * scale, 0, effGearH], weight: 0.5, steerable: false, braked: true },
-      { posBody: [-0.22 * scale, 0, effGearH], weight: 0.5, steerable: false, braked: true },
+      { posBody: [0.22 * scale, -ySkid, effGearH], weight: 0.25, steerable: false, braked: true },
+      { posBody: [0.22 * scale, ySkid, effGearH], weight: 0.25, steerable: false, braked: true },
+      { posBody: [-0.22 * scale, -ySkid, effGearH], weight: 0.25, steerable: false, braked: true },
+      { posBody: [-0.22 * scale, ySkid, effGearH], weight: 0.25, steerable: false, braked: true },
     ];
   } else {
     const xNose = 0.32 * scale;
@@ -149,8 +153,9 @@ export function evaluateLandingGear(ctx) {
 
     const vFwdCG = hn * velNed[0] + he * velNed[1];
     const steerSign = effGearType === 'taildragger' ? -1 : 1;
+    const maxSteerDeg = pilotRealism ? 22 / (1 + (Math.abs(vFwdCG) / 10) ** 2) : 22;
     const steerAngle = w.steerable
-      ? steerSign * clamp(ctrl.uRud, -1, 1) * 22 * DEG2RAD * clamp(Math.abs(vFwdCG) / 0.5, 0, 1)
+      ? steerSign * clamp(ctrl.uRud, -1, 1) * maxSteerDeg * DEG2RAD * clamp(Math.abs(vFwdCG) / 0.5, 0, 1)
       : 0;
     const wn = Math.cos(heading + steerAngle);
     const we = Math.sin(heading + steerAngle);
@@ -176,7 +181,9 @@ export function evaluateLandingGear(ctx) {
     }
 
     const maxLat = muLat * fUp;
-    const fTireSlide = clamp(-fExtSlide - (effMass * vSlide) / dtSub, -maxLat, maxLat);
+    const fTireSlide = pilotRealism && Math.abs(vFwdCG) > 0.30
+      ? -maxLat * Math.tanh(vSlide / (0.16 * Math.max(Math.abs(vRoll), 1.0)))
+      : clamp(-fExtSlide - (effMass * vSlide) / dtSub, -maxLat, maxLat);
 
     const fn = wn * fTireRoll - we * fTireSlide;
     const fe = we * fTireRoll + wn * fTireSlide;
@@ -198,8 +205,9 @@ export function evaluateLandingGear(ctx) {
     const gearBlend = clamp(totalNormalUp / (0.25 * effMassTotal * params.gravity), 0, 1);
     const pitchErrRad = (euler.pitchDeg - targetGroundPitchDeg) * DEG2RAD;
     const pitchStiffness = euler.pitchDeg < targetGroundPitchDeg ? 45 : 25 - 17 * smoothStep(6, 12, airspeed);
-    const extraRoll = (-34 * (euler.rollDeg * DEG2RAD) - 6.0 * p) * massRatio * gearBlend;
-    const extraPitch = (-pitchStiffness * pitchErrRad - 8.0 * q) * massRatio * gearBlend;
+    // In pilot realism mode rely on physical 3-point r x F gear geometry instead of fake attitude springs
+    const extraRoll = pilotRealism ? 0 : (-34 * (euler.rollDeg * DEG2RAD) - 6.0 * p) * massRatio * gearBlend;
+    const extraPitch = pilotRealism ? 0 : (-pitchStiffness * pitchErrRad - 8.0 * q) * massRatio * gearBlend;
     const groundSpeed = Math.hypot(velNed[0], velNed[1]);
     const yawDamp = groundSpeed < 1.0 ? 22.0 : 2.5;
     // Taildragger ground-loop tendency above 4 m/s when yawed/drifting
@@ -208,7 +216,7 @@ export function evaluateLandingGear(ctx) {
       ? -Math.sign(vLat) * Math.min(2.2, Math.abs(vLat) * 0.6) * 0.08 * groundSpeed * massRatio
       : 0;
     const extraYaw = (-yawDamp * r + groundLoop) * massRatio * gearBlend;
-    const maxCap = totalNormalUp * 0.25;
+    const maxCap = totalNormalUp * (pilotRealism ? 0.65 * scale : 0.25);
     tauGearBody[0] = clamp(tauGearBody[0] + extraRoll, -maxCap, maxCap);
     tauGearBody[1] = clamp(tauGearBody[1] + extraPitch, -maxCap, maxCap);
     tauGearBody[2] = clamp(tauGearBody[2] + extraYaw, -maxCap, maxCap);

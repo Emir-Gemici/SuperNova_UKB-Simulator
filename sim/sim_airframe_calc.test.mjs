@@ -387,7 +387,7 @@ test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 11x8.5 15deg-dihedral 
   assert.equal(pSn.propBlades, 2);
   assert.equal(sumSn.escLimited, false);
   assert.ok(sumSn.stallSpeed1gMs < 13.5 && sumSn.stallSpeed1gMs > 12.5);
-  assert.ok(sumSn.thrustToWeight > 0.90 && sumSn.thrustToWeight < 1.05 && sumSn.maxLevelSpeedMs > 40);
+  assert.ok(sumSn.thrustToWeight > 0.80 && sumSn.thrustToWeight < 1.0 && sumSn.maxLevelSpeedMs > 36);
 
   const glCanvas = makeCompactMockGlCanvas();
   const hudCanvas = makeHudCanvasSpy();

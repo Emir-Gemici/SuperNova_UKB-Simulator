@@ -565,6 +565,34 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertGreater(raf_count, 5)
         self.sim.assert_clean()
 
+    def test_T1_F8_06_map_selector_preserves_classic_and_persists_selection(self) -> None:
+        self.sim.goto_home()
+        self.sim.open_sim_tab()
+        map_sel = self.page.locator("#simMap")
+        gfx_sel = self.page.locator("#simGraphics")
+        realism_chk = self.page.locator("#simRealism")
+        self.assertEqual(map_sel.input_value(), "modern")
+        self.assertEqual(gfx_sel.input_value(), "advanced")
+        self.assertTrue(realism_chk.is_checked())
+        for target_gfx in ("simple", "advanced"):
+            gfx_sel.select_option(target_gfx)
+            for target_map in ("marmara_kulliye", "classic", "valley", "modern"):
+                map_sel.select_option(target_map)
+                self.page.wait_for_timeout(120)
+                gl_c = [c for c in self.sim.discover_canvases()["canvases"] if c["kind"] == "webgl2"][0]
+                self.assertEqual(gl_c["glErr"], 0)
+        map_sel.select_option("marmara_kulliye")
+        gfx_sel.select_option("simple")
+        realism_chk.uncheck()
+        self.sim.reload_home()
+        self.sim.open_sim_tab()
+        self.assertEqual(self.page.locator("#simMap").input_value(), "marmara_kulliye")
+        self.assertEqual(self.page.locator("#simGraphics").input_value(), "simple")
+        self.assertFalse(self.page.locator("#simRealism").is_checked())
+        gl_c = [c for c in self.sim.discover_canvases()["canvases"] if c["kind"] == "webgl2"][0]
+        self.assertEqual(gl_c["glErr"], 0)
+        self.sim.assert_clean()
+
     def test_T1_F9_01_hotkey_1_selects_los_camera(self) -> None:
         self.sim.goto_home()
         self.sim.open_sim_tab()

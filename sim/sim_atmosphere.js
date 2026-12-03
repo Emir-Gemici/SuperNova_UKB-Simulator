@@ -61,7 +61,7 @@ export class DrydenAtmosphere {
       0.55 * Math.sin(0.95 * t + 0.4) +
       0.30 * Math.sin(2.15 * t + 1.3) +
       0.15 * Math.sin(3.80 * t + 2.7);
-    const speed = clamp(base + windCfg.gustMs * (0.5 + 0.5 * gustFactor), 0, base + windCfg.gustMs);
+    const speed = clamp(base + windCfg.gustMs * (0.45 * gustFactor), 0, base + windCfg.gustMs);
     const dirDelta = (8.0 * Math.sin(0.75 * t + 1.1)) * DEG2RAD;
     const wDir = dirRad + dirDelta;
     const wU = 0.15 * windCfg.gustMs * Math.sin(1.7 * t + 0.2);
@@ -109,7 +109,7 @@ export class DrydenAtmosphere {
 
     // 2nd-order lateral & vertical Dryden filters
     const step2nd = (s1, s2, tau, sigma, white) => {
-      const k = sigma * Math.sqrt(2 / tau);
+      const k = sigma / (tau * Math.sqrt(tau));
       const a1 = 1 / (tau * tau);
       const a2 = 2 / tau;
       const ds1 = s2 * dt;
@@ -133,7 +133,7 @@ export class DrydenAtmosphere {
     const span = Math.max(0.4, wingspanM);
     const tauRoll = (4 * span) / (Math.PI * V);
     const tauYaw = (3 * span) / (Math.PI * V);
-    const kRoll = sigmaW * Math.sqrt(0.8 / V) * Math.pow(Math.PI / (4 * span), 1 / 6);
+    const kRoll = (sigmaW * Math.sqrt(0.8 / V) * Math.pow(Math.PI / (4 * span), 1 / 6)) / Math.pow(2 * lw, 1 / 3);
     const nP = this._randNormal() * invSqrtDt;
     this._pg = clamp(this._pg + (-this._pg / tauRoll + (kRoll / tauRoll) * nP) * dt, -0.42, 0.42);
 
@@ -150,7 +150,7 @@ export class DrydenAtmosphere {
       0.55 * Math.sin(0.95 * t + 0.4) +
       0.30 * Math.sin(2.15 * t + 1.3) +
       0.15 * Math.sin(3.80 * t + 2.7);
-    const rawAlong = base + windCfg.gustMs * (0.45 + 0.35 * macroFactor) + 0.35 * this._u;
+    const rawAlong = base + windCfg.gustMs * (0.45 * macroFactor) + 0.35 * this._u;
     const along = Math.max(0, rawAlong);
     const cross = windCfg.gustMs * (0.14 * Math.sin(0.75 * t + 1.1)) + 0.25 * vTurb;
 
@@ -174,10 +174,9 @@ export class DrydenAtmosphere {
       0.65 * windCfg.gustMs
     );
 
-    const rotScale = clamp(windCfg.gustMs / 2.5, 0, 1.4);
     return {
       windNed: [wN, wE, -wUp],
-      omegaGustBody: [this._pg * rotScale, this._qg * rotScale, this._rg * rotScale],
+      omegaGustBody: [this._pg, this._qg, this._rg],
     };
   }
 }

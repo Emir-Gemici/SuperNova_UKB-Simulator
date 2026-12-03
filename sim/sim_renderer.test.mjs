@@ -5,7 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  AIRFIELD_MAPS,
   CAMERA_MODES,
+  GRAPHICS_QUALITIES,
+  computePapiLights,
   LOS_PILOT_POS,
   RUNWAY_SPEC,
   VTAIL_GEOMETRY,
@@ -1049,4 +1052,74 @@ test('Renderer draws only installed wheels, sweeps both wingtips aft and uses th
   assert.ok(Math.abs(band(12) - band(24) - 12 * 3.6) < 1e-5);
   assert.ok(Math.abs(band(undefined) - band(14.64)) < 1e-8);
   renderer.dispose();
+});
+
+test('Selectable maps preserve classic map intact, switch to modern/marmara_kulliye/valley cleanly, and drive PAPI glideslope', () => {
+  assert.ok(AIRFIELD_MAPS.classic && AIRFIELD_MAPS.modern && AIRFIELD_MAPS.valley && AIRFIELD_MAPS.marmara_kulliye);
+  assert.ok(GRAPHICS_QUALITIES.advanced && GRAPHICS_QUALITIES.simple);
+  assert.equal(AIRFIELD_MAPS.classic.mapStyle, 0);
+  assert.equal(AIRFIELD_MAPS.classic.modernShading, 0);
+  assert.equal(AIRFIELD_MAPS.modern.mapStyle, 1);
+  assert.equal(AIRFIELD_MAPS.modern.modernShading, 1);
+  assert.equal(AIRFIELD_MAPS.valley.mapStyle, 2);
+  assert.equal(AIRFIELD_MAPS.marmara_kulliye.mapStyle, 3);
+  assert.equal(AIRFIELD_MAPS.marmara_kulliye.modernShading, 1);
+
+  // PAPI glideslope indicator transitions cleanly (4 RED below 2.6 deg -> 2R/2W near 3.5 deg -> 4 WHITE >= 4.3 deg)
+  assert.deepEqual(computePapiLights({ north: -182, east: 0, up: 2.0 }), [false, false, false, false]);
+  assert.deepEqual(computePapiLights({ north: -182, east: 0, up: 6.1 }), [false, false, true, true]);
+  assert.deepEqual(computePapiLights({ north: -182, east: 0, up: 9.0 }), [true, true, true, true]);
+  assert.equal(computePapiLights({ north: Infinity, east: NaN, up: Infinity }).length, 4);
+
+  const canvas = makeMockWebGL2Canvas(1280, 720);
+  const hud = makeHudCanvasSpy(1280, 720);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.equal(renderer.getMap(), 'classic');
+  assert.equal(renderer.setMap('nonexistent_map'), false);
+  assert.equal(renderer.getGraphicsQuality(), 'advanced');
+  assert.equal(renderer.setGraphicsQuality('ultra_fake'), false);
+  assert.equal(renderer.getGraphicsQuality(), 'advanced');
+
+  const drawCountByMap = {};
+  for (const mapId of ['classic', 'modern', 'marmara_kulliye', 'valley']) {
+    assert.equal(renderer.setMap(mapId), true);
+    assert.equal(renderer.getMap(), mapId);
+    canvas._stats.drawCalls = 0;
+    renderer.render(makeSampleSimState({ pose: { north: -182, east: 0, up: 6.1, webglPos: [0, 6.1, 182] } }), 1 / 60);
+    drawCountByMap[mapId] = canvas._stats.drawCalls;
+    assert.deepEqual(canvas._stats.nonFiniteUniforms, []);
+    // Infinity telemetry safety across all maps
+    renderer.render(makeSampleSimState({ pose: { north: Infinity, east: NaN, up: Infinity, webglPos: [Infinity, NaN, -Infinity] } }), 1 / 60);
+    assert.deepEqual(canvas._stats.nonFiniteUniforms, []);
+  }
+  assert.ok(drawCountByMap.modern > drawCountByMap.classic, 'Modern map adds PAPI/radar/hangar/forest VAOs while preserving classic map');
+  assert.ok(drawCountByMap.marmara_kulliye > drawCountByMap.classic, 'Marmara Kulliyesi map renders campus/mosque/faculties/sports while preserving classic map');
+  assert.ok(drawCountByMap.valley > drawCountByMap.classic, 'Valley map adds alpine mountains/chalet/PAPI while preserving classic map');
+
+  // Verify Graphics Quality toggle ('simple' skips forests/textured passes vs 'advanced')
+  assert.equal(renderer.setGraphicsQuality('simple'), true);
+  assert.equal(renderer.getGraphicsQuality(), 'simple');
+  for (const mapId of ['classic', 'modern', 'marmara_kulliye', 'valley']) {
+    renderer.setMap(mapId);
+    canvas._stats.drawCalls = 0;
+    renderer.render(makeSampleSimState({ pose: { north: -182, east: 0, up: 6.1, webglPos: [0, 6.1, 182] } }), 1 / 60);
+    const simpleCalls = canvas._stats.drawCalls;
+    assert.deepEqual(canvas._stats.nonFiniteUniforms, []);
+    if (mapId === 'classic') {
+      assert.equal(simpleCalls, drawCountByMap.classic, 'Classic map draw path remains identical across quality modes');
+    } else {
+      assert.ok(simpleCalls < drawCountByMap[mapId], `Simple graphics mode skips tree/heavy passes on ${mapId} (${simpleCalls} < ${drawCountByMap[mapId]})`);
+    }
+  }
+  assert.equal(renderer.setGraphicsQuality('advanced'), true);
+  renderer.setMap('marmara_kulliye');
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState({ pose: { north: -182, east: 0, up: 6.1, webglPos: [0, 6.1, 182] } }), 1 / 60);
+  assert.equal(canvas._stats.drawCalls, drawCountByMap.marmara_kulliye, 'Restoring advanced graphics restores full draw passes');
+
+  renderer.dispose();
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
 });

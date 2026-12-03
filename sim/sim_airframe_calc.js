@@ -565,6 +565,31 @@ export function computeLipoCellVoc(socFrac = 0.5) {
 }
 
 /**
+ * Shared UIUC/APC-E calibrated dimensionless propeller coefficients (CT, CP, windmilling drag, tip Mach).
+ * Used identically by steady BEMT equilibrium solver and time-domain rotor inertia dynamics.
+ */
+export function evalPropAerodynamics(dIn, pIn, blades, nRevS, forwardSpeedMs, speedOfSoundMs = 340.3) {
+  const D = clamp(dIn, 3, 36) * 0.0254;
+  const P = clamp(pIn, 2, 30) * 0.0254;
+  const pd = clamp(P / D, 0.25, 1.8);
+  const ct0 = Math.pow(blades / 2, 0.72) * (0.086 + 0.044 * pd - 0.015 * Math.pow(Math.max(0, pd - 0.65), 1.5));
+  const cp0 = Math.pow(blades / 2, 0.78) * (0.018 + 0.072 * Math.pow(pd, 1.35));
+  const j0 = 1.13 * pd;
+  const J = nRevS > 1e-4 ? Math.max(0, forwardSpeedMs) / (nRevS * D) : 99;
+  const x = clamp(J / j0, 0, 2.0);
+  const tipMach = (nRevS * Math.PI * D) / Math.max(100, speedOfSoundMs);
+  const transonicCp = tipMach > 0.72 ? 1 + 2.8 * Math.pow(tipMach - 0.72, 2) : 1;
+  const cpBase = x <= 1.0
+    ? cp0 * Math.max(0.11, 1 + 0.12 * pd * x * (1 - x) - 0.87 * Math.pow(x, 2.35))
+    : cp0 * Math.max(0, 0.11 * (1 - (x - 1.0) / 0.25));
+  const cp = cpBase * transonicCp;
+  const ctSigned = x <= 1.0
+    ? ct0 * (1 - Math.pow(x, 1.68))
+    : -0.095 * Math.pow(blades / 2, 0.72) * clamp(x - 1.0, 0, 1.0);
+  return { D, P, pd, ct0, cp0, j0, J, x, ct: Math.max(0, ctSigned), ctSigned, cp, tipMach };
+}
+
+/**
  * Solve steady torque-balance operating point (motor + LiPo + ESC + UIUC/APC prop)
  * for one active motor in a multi-motor pack at throttle [0..1] and forwardSpeedMs.
  */
@@ -623,34 +648,26 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   }
 
   const D = dIn * 0.0254;
-  const P = pIn * 0.0254;
-  const pd = clamp(P / D, 0.25, 1.8);
-  const ct0 = Math.pow(blades / 2, 0.72) * (0.088 + 0.055 * pd);
-  const cp0 = Math.pow(blades / 2, 0.78) * (0.018 + 0.072 * Math.pow(pd, 1.35));
-  const j0 = 1.14 * pd;
-
   const rBattScale = Number.isFinite(opts?.rBattScale) ? clamp(opts.rBattScale, 0.5, 4.0) : 1.0;
   const rBatt = cells * 0.004 * (5000 / mAh) * rBattScale;
+  const rmEff = rm * (Number.isFinite(opts?.rmScale) ? clamp(opts.rmScale, 0.7, 2.5) : 1.0);
+  const rEsc = Number.isFinite(opts?.rEscOhm) ? Math.max(0, opts.rEscOhm) : 0;
   const kt = 30 / (Math.PI * kv);
   const i0 = 1.2 * Math.pow(kv / 600, 0.5);
   const nMaxNoLoad = (voc * th * kv) / 60;
 
   function evalAtRev(n) {
-    const J = n > 1e-4 ? v / (n * D) : 99;
-    const x = clamp(J / j0, 0, 2.0);
-    const cp = x <= 1.0
-      ? cp0 * Math.max(0.10, 1 - 0.90 * Math.pow(x, 2.1))
-      : cp0 * Math.max(0, 0.10 * (1 - (x - 1.0) / 0.25));
-    const qProp = (rhoSafe * n * n * Math.pow(D, 5) * cp) / (2 * Math.PI);
+    const aero = evalPropAerodynamics(dIn, pIn, blades, n, v, speedOfSound);
+    const qProp = (rhoSafe * n * n * Math.pow(D, 5) * aero.cp) / (2 * Math.PI);
     const backEmf = (n * 60) / kv;
     // PWM buck-effective motor terminal voltage: V_mot = th*(Voc - rBatt*th*motorCount*iMot)
-    const rEff = rm + th * th * motorCount * rBatt;
+    const rEff = rmEff + rEsc + th * th * motorCount * rBatt;
     const iRaw = Math.max(0, (th * voc - backEmf) / Math.max(1e-4, rEff));
     const escOverloaded = iRaw > escMaxA;
     const escLimited = allowBurst ? (iRaw > capA || escThermalScale < 0.995) : escOverloaded;
     const iMot = Math.min(capA, iRaw);
     const qMot = kt * Math.max(0, iMot - i0);
-    return { diff: qMot - qProp, iMot, iRaw, escOverloaded, escLimited, J, x, cp, qProp };
+    return { diff: qMot - qProp, iMot, iRaw, escOverloaded, escLimited, aero, qProp };
   }
 
   let lo = 0;
@@ -663,8 +680,7 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
 
   const nRevS = 0.5 * (lo + hi);
   const pt = evalAtRev(nRevS);
-  const ct = pt.x >= 1 ? 0 : ct0 * (1 - Math.pow(pt.x, 1.75));
-  const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * Math.pow(D, 4) * ct);
+  const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * Math.pow(D, 4) * pt.aero.ct);
   const totalCurrentA = pt.iMot * motorCount;
   const packCurrentA = totalCurrentA * th;
   const packVoltageV = Math.max(2.8 * cells, voc - packCurrentA * rBatt);
@@ -688,14 +704,14 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
     shaftPowerW,
     propEfficiency,
     propTorqueNm: pt.qProp,
-    zeroThrustSpeedMs: nRevS * D * j0,
-    tipMach: (nRevS * Math.PI * D) / speedOfSound,
+    zeroThrustSpeedMs: nRevS * D * pt.aero.j0,
+    tipMach: pt.aero.tipMach,
     escLimited: pt.escLimited,
     escOverloaded: pt.escOverloaded,
     escBurstCurrentA: escBurstA,
     escHardLimitA: escHardA,
     escLoadRatio: escMaxA > 0 ? pt.iRaw / escMaxA : 0,
-    advanceRatio: pt.J,
+    advanceRatio: pt.aero.J,
   };
 }
 
@@ -843,6 +859,7 @@ export function computeAirframeSummary(p) {
 
   const staticHw = solveBrushlessPropPoint(p, 1, 0, rho, motorCount);
   const staticHwBurst = solveBrushlessPropPoint(p, 1, 0, rho, motorCount, { allowBurst: true });
+  const staticFresh = solveBrushlessPropPoint(p, 1, 0, rho, motorCount, { allowBurst: true, cellVocV: 4.18 });
   const escMaxA = clamp(Number(p?.escMaxCurrentA) || 80, 10, 300);
   const escBurstCurrentA = escMaxA * 1.20;
   const staticDemandPerMotorA = staticHwBurst.rawCurrentPerMotorA;
@@ -947,6 +964,10 @@ export function computeAirframeSummary(p) {
         `ESC Kapasitesi Yetersiz (${staticDemandPerMotorA.toFixed(1)} A > ${Math.round(escBurstCurrentA)} A burst): Uzun süre veya sıcak havada termal kesme / ESC yanması riski.`
       );
     }
+  } else if (hwMode && staticFresh.rawCurrentPerMotorA > escMaxA) {
+    warnings.push(
+      `Tam dolu pilde (4.18 V/hücre) statik akım ${staticFresh.rawCurrentPerMotorA.toFixed(1)} A/motor ile ESC burst bölgesine çıkar (${escMaxA.toFixed(0)} A sürekli).`
+    );
   }
   if (staticHw.tipMach > 0.78) {
     warnings.push(`Yüksek Pervane Uç Hızı (Mach ${staticHw.tipMach.toFixed(2)}): Ses üstü uç kaybı ve aşırı gürültü riski.`);
