@@ -395,7 +395,7 @@ test('F5: Wingtip graze scrapes, moderate strike snaps outer panel, 90deg high-s
   assert.equal(fatalSt.status.crashed, true, 'High-speed 90 deg wingtip impact must remain fatal crash');
   assert.ok(fatalSt.status.crashReason.length > 0);
 
-  // 4) Mid-air G-overload snaps one wing on EPO foam (> 7.5g for >= 0.18s)
+  // 4) Mid-air G-overload snaps one wing on EPO (> 7.5g) and EPS (> 6.0g) while higher limit survives moderate pull
   const simG = new VTailFlightSim(
     { up: 300, airspeedMs: 58, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
     { ...base, surfaceFinish: 'epo_foam', maxLevelSpeedMs: 65 }
@@ -415,6 +415,28 @@ test('F5: Wingtip graze scrapes, moderate strike snaps outer panel, 90deg high-s
   assert.ok(peakG > 7.5, `Expected pull-up maneuver to exceed 7.5g limit, got ${peakG.toFixed(2)}g`);
   assert.equal(gBroken, true, 'Sustained mid-air G overload must break one wing panel');
   assert.equal(simG.getState().status.crashed, false);
+
+  // EPS foam snaps at lower G-load (~6.8g > 6.0g limit) while composite (12.0g limit) holds cleanly
+  const simEps = new VTailFlightSim(
+    { up: 300, airspeedMs: 47, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
+    { ...base, surfaceFinish: 'eps_foam', maxLevelSpeedMs: 65 }
+  );
+  const simComp = new VTailFlightSim(
+    { up: 300, airspeedMs: 47, pitchDeg: 0, rollDeg: 60, armed: true, modePos: 0 },
+    { ...base, surfaceFinish: 'composite_smooth', maxLevelSpeedMs: 65 }
+  );
+  simEps.setWind('calm'); simComp.setWind('calm');
+  simEps.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.075, roll: 0 });
+  simComp.setInput({ armedSwitch: true, modePos: 0, throttle: 1.0, pitch: -0.075, roll: 0 });
+  let epsBroken = false;
+  for (let i = 0; i < 60; i++) {
+    const stE = stepState(simEps, 0.02);
+    stepState(simComp, 0.02);
+    if (stE.damage.wingL === 'broken' || stE.damage.wingR === 'broken') epsBroken = true;
+  }
+  assert.equal(epsBroken, true, 'Brittle EPS foam must break above 6.0g sustained load');
+  assert.equal(simComp.getState().damage.wingL, 'ok', 'Composite wing (12g limit) must survive moderate ~7g turn');
+  assert.equal(simComp.getState().damage.wingR, 'ok');
 });
 
 test('F6: Hard landing collapses tricycle gear non-fatally and reset() clears all damage', () => {

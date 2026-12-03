@@ -323,8 +323,9 @@ test('Planform, wingtip, fuselage, finish, pod drag, washout, tailArm, aileron d
   const fPod = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, externalPodDrag: true });
   const fSmooth = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, surfaceFinish: 'composite_smooth' });
   const fFoam = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, surfaceFinish: 'epo_foam' });
+  const fEps = deriveAeroFromGeometry({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, surfaceFinish: 'eps_foam' });
   assert.ok(fBox.cd0 > fStream.cd0 && fPod.cd0 > fStream.cd0);
-  assert.ok(fFoam.cd0 > fStream.cd0 && fStream.cd0 > fSmooth.cd0);
+  assert.ok(fEps.cd0 > fFoam.cd0 && fFoam.cd0 > fStream.cd0 && fStream.cd0 > fSmooth.cd0);
 
   // Tail arm ratio scales static margin
   const mShort = computeAirframeSummary({ ...AIRFRAME_TEMPLATES.supernova_vtail.params, tailArmRatio: 0.85, aeroMode: 'auto' });
@@ -378,7 +379,7 @@ test('NACA 4412 airfoil and real SuperNova 5.5kg 4S 900KV 12x6 15deg-dihedral te
   assert.equal(pSn.massKg, 5.5);
   assert.equal(pSn.wingDihedralDeg, 15);
   assert.equal(pSn.wingPlanform, 'rectangular');
-  assert.equal(pSn.surfaceFinish, 'epo_foam');
+  assert.equal(pSn.surfaceFinish, 'eps_foam');
   assert.equal(pSn.gearType, 'tricycle');
   assert.equal(pSn.hasFlaps, false);
   assert.equal(sumSn.escLimited, false);

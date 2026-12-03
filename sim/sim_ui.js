@@ -412,6 +412,27 @@ function readProfiles(data) {
     values.aeroMode = params?.aeroMode === 'auto' || params?.aeroMode === 'manual'
       ? params.aeroMode
       : DEFAULT_AIRCRAFT_PARAMS.aeroMode;
+    const isUntouchedPreviousSuperNova = (
+      name === defaultName &&
+      values.surfaceFinish === 'epo_foam' &&
+      Math.abs(values.massKg - 5.5) < 1e-6 &&
+      values.airfoilType === 'naca_4412' &&
+      values.wingPlanform === 'rectangular' &&
+      values.gearType === 'tricycle' &&
+      values.motorLayout === 'twin_wing' &&
+      Math.abs(values.wingDihedralDeg - 15) < 1e-6 &&
+      Math.abs(values.wingspanM - 1.4) < 1e-6 &&
+      Math.abs(values.wingAreaM2 - 0.35) < 1e-6 &&
+      values.motorKv === 900 &&
+      values.escMaxCurrentA === 60 &&
+      values.batteryCellsS === 4 &&
+      values.batteryCapacityMah === 8000 &&
+      values.propDiameterIn === 12 &&
+      values.propPitchInHw === 6 &&
+      values.propulsionMode === 'hardware' &&
+      values.aeroMode === 'auto'
+    );
+    if (isUntouchedPreviousSuperNova) values.surfaceFinish = 'eps_foam';
     return { name, params: values };
   });
   const selected = !hasSuperNova && data.selected === legacyDefaultName ? defaultName : data.selected;
@@ -427,8 +448,11 @@ try {
   if (raw) {
     const parsed = JSON.parse(raw);
     library = readProfiles(parsed);
+    const oldSn = parsed?.profiles?.find(item => item?.name === defaultName)?.params?.surfaceFinish;
+    const newSn = library.profiles.find(item => item?.name === defaultName)?.params?.surfaceFinish;
     needsMigrationPersist = parsed?.selected !== library.selected ||
-      parsed?.profiles?.[0]?.name !== library.profiles?.[0]?.name;
+      parsed?.profiles?.[0]?.name !== library.profiles?.[0]?.name ||
+      oldSn !== newSn;
   }
 } catch { show('profileNotice', 'Kayıt okunamadı. SuperNova varsayılan değerleri yüklendi.'); }
 

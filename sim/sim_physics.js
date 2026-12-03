@@ -641,6 +641,7 @@ function getPropHubOffsets(params) {
 function wingStructGLimit(surfaceFinish) {
   if (surfaceFinish === 'composite_smooth') return 12.0;
   if (surfaceFinish === 'monokote_film') return 9.0;
+  if (surfaceFinish === 'eps_foam') return 6.0;
   return 7.5;
 }
 

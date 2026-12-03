@@ -194,6 +194,7 @@ export const SURFACE_FINISHES = Object.freeze({
   monokote_film: Object.freeze({ id: 'monokote_film', label: 'Kaplama Filmi / Standart', frictionScale: 1.00 }),
   composite_smooth: Object.freeze({ id: 'composite_smooth', label: 'Pürüzsüz Karbon / Fiberglas Kalıp', frictionScale: 0.90 }),
   epo_foam: Object.freeze({ id: 'epo_foam', label: 'EPO / EPP Köpük Gövde', frictionScale: 1.18 }),
+  eps_foam: Object.freeze({ id: 'eps_foam', label: 'EPS Köpük Gövde (Strafor)', frictionScale: 1.24 }),
 });
 
 export const MOTOR_LAYOUTS = Object.freeze({
@@ -255,7 +256,7 @@ export const AIRFRAME_TEMPLATES = Object.freeze({
       wingPlanform: 'rectangular',
       wingtipType: 'standard',
       fuselageType: 'streamlined',
-      surfaceFinish: 'epo_foam',
+      surfaceFinish: 'eps_foam',
       gearType: 'tricycle',
       wingDihedralDeg: 15,
       wingSweepDeg: 0,
