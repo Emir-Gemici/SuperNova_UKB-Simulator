@@ -1,5 +1,5 @@
 #secSim { --sim-line: #304256; --sim-panel: #111e2b; --sim-ink: #e6f0f5; --sim-accent: #79dfc1; color: var(--sim-ink); min-width: 0; }
-#secSim [hidden], #secSim.hidden { display: none; }
+#secSim [hidden], #secSim.hidden { display: none !important; }
 #secSim * { box-sizing: border-box; }
 #secSim .sim-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 305px); gap: 8px; align-items: start; }
 #secSim .sim-panel { border: 1px solid var(--sim-line); background: var(--sim-panel); border-radius: 7px; padding: 8px 10px; min-width: 0; }
@@ -10,14 +10,15 @@
 #secSim .sim-cockpit-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
 #secSim .sim-cockpit-bar, #secSim .sim-cam-bar { margin: 0; gap: 5px; align-items: center; }
 #secSim .sim-inline-field { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; }
-#secSim .sim-inline-field select { width: auto; max-width: 240px; padding: 3px 6px; font-size: 12px; }
+#secSim .sim-inline-field select { width: auto; max-width: 175px; padding: 2px 5px; font-size: 11.5px; }
 #secSim .sim-cam-bar button { padding: 3px 7px; font-size: 11.5px; }
 #secSim .sim-vol-wrap { font-size: 11.5px; gap: 4px; }
 #secSim .sim-gpu-tag { margin: 0; font-size: 11px; white-space: nowrap; }
-#secSim .sim-stage { position: relative; width: 100%; height: clamp(220px, 43vh, 430px); min-height: 210px; overflow: hidden; background: #0a1420; border-radius: 5px; border: 1px solid #1e3144; }
+#secSim .sim-stage { position: relative; width: 100%; height: clamp(235px, 46vh, 460px); min-height: 210px; overflow: hidden; background: #0a1420; border-radius: 5px; border: 1px solid #1e3144; }
 #secSim canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border-radius: 0; background: transparent; align-self: auto; }
 #secSim #simDebrief canvas { position: static; width: 100%; height: 220px; background: #101923; }
 #secSim #simDebrief { margin: 8px 0; }
+#secSim .sim-traces { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; }
 #secSim .sim-hangar-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0; }
 #secSim .sim-hangar-bar .sim-note { margin: 0; }
 #secSim .sim-row, #secSim .sim-fields { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; margin: 6px 0; }

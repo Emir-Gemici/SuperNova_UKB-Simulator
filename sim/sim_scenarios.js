@@ -1,16 +1,160 @@
+import { RUNWAY_SPEC } from './sim_airfield.js';
+import { GEAR_TYPES, computeIsaAtmosphere } from './sim_airframe_calc.js';
+
+const shortRunwayStart = RUNWAY_SPEC.departureNorth - 80;
 export const SCENARIOS = [
-  { id: 'free', label: 'Serbest Uçuş', preset: 'runway', brief: 'Pistte veya havada başlayın. İnişte uçuş özetinizi inceleyin.' },
-  { id: 'takeoff', label: 'Kalkış & Güvenli Tırmanış', preset: 'runway', brief: 'Gaz sıfırken ARM seçin. Pist ekseninde hızlanıp kanatlar yataya yakınken 30 m üzerine tırmanın.' },
-  { id: 'eight', label: 'Yer Gözlemcisi (LOS) · Sekiz Çizme', preset: 'los_fig8', brief: 'Renkli kapılardan sırayla geçin. Uçak size döndüğünde kanat uçlarını izleyin.' },
-  { id: 'stall', label: 'Stall & CH5 Stabilize Kurtarma', preset: 'stall_drill', brief: 'Gazı azaltıp burnu çekin. Stall uyarısında burnu indirin, gaz verin ve CH5 ile SELF_LEVELLED seçin.' },
-  { id: 'landing', label: 'Pist Yaklaşması & Yumuşak İniş', preset: 'approach', brief: 'Pist orta çizgisini izleyin. Teker koyarken alçalma hızını azaltın.' },
-  { id: 'combat', label: 'Teknofest Savaşan İHA · Hedef Takip & Kilitlenme', preset: 'combat_lock', brief: 'Kaçınan rakip İHA\'yı HUD Kilit kutusunda kesintisiz 4,0 saniye tutun. Mesafe 20–130 m, görüş açısı ±10° yanal / ±8° düşey.' },
-  { id: 'level', label: 'İrtifa ve İstikamet Koruma', preset: 'airborne', brief: 'Sabit kapıların gösterdiği kuzey koridorunda 4 saniye uçun. Hedef irtifa 60 m, yanal ve düşey tolerans 5 m, istikamet toleransı 8°.' },
-  { id: 'dead_stick', field: true, label: 'Motorsuz Acil İniş', preset: 'approach', fault: '0,0', brief: 'Motorlar kesildi. Süzülüş hızını tutup piste inin.' },
-  { id: 'hand_launch_drill', field: true, label: 'Elden Fırlatma ve Tırmanış', preset: 'hand_launch_drill', brief: 'Stall olmadan kuzey doğrultusunda 20 metreye tırmanın.' },
-  { id: 'deep_stall_recovery', field: true, label: 'T-Kuyruk Derin Stall Kurtarması', preset: 'deep_stall', tailType: 't_tail', brief: 'Kuyruk gölgelenmesinden çıkın, hız ve kanat seviyesini geri kazanın.' },
-  { id: 'single_engine_circuit', field: true, label: 'Tek Motorla Meydan Turu', preset: 'airborne', twin: true, fault: '0,1', brief: 'Sol motor kesildi. Kapıları sırayla geçip piste inin.' },
+  { id: 'free', scope: 'civil', label: 'Serbest Uçuş', preset: 'runway', brief: 'Pistte veya havada başlayın. İnişte uçuş özetinizi inceleyin.' },
+  { id: 'takeoff', scope: 'civil', label: 'Kalkış & Güvenli Tırmanış', preset: 'runway', brief: 'Gaz sıfırken ARM seçin. Pist ekseninde hızlanıp kanatlar yataya yakınken 30 m üzerine tırmanın.' },
+  { id: 'eight', scope: 'civil', label: 'Yer Gözlemcisi (LOS) · Sekiz Çizme', preset: 'los_fig8', brief: 'Renkli kapılardan sırayla geçin. Uçak size döndüğünde kanat uçlarını izleyin.' },
+  { id: 'stall', scope: 'civil', label: 'Stall & CH5 Stabilize Kurtarma', preset: 'stall_drill', brief: 'Gazı azaltıp burnu çekin. Stall uyarısında burnu indirin, gaz verin ve CH5 ile SELF_LEVELLED seçin.' },
+  { id: 'landing', scope: 'civil', label: 'Pist Yaklaşması & Yumuşak İniş', preset: 'approach', brief: 'Pist orta çizgisini izleyin. Teker koyarken alçalma hızını azaltın.' },
+  { id: 'combat', scope: 'legacy_competition', label: 'Teknofest Savaşan İHA · Hedef Takip & Kilitlenme', preset: 'combat_lock', brief: 'Kaçınan rakip İHA\'yı HUD Kilit kutusunda kesintisiz 4,0 saniye tutun. Mesafe 20–130 m, görüş açısı ±10° yanal / ±8° düşey.' },
+  { id: 'level', scope: 'civil', label: 'İrtifa ve İstikamet Koruma', preset: 'airborne', brief: 'Sabit kapıların gösterdiği kuzey koridorunda 4 saniye uçun. Hedef irtifa 60 m, yanal ve düşey tolerans 5 m, istikamet toleransı 8°.' },
+  { id: 'dead_stick', scope: 'civil', field: true, label: 'Motorsuz Acil İniş', preset: 'approach', fault: '0,0', brief: 'Motorlar kesildi. Süzülüş hızını tutup piste inin.' },
+  { id: 'hand_launch_drill', scope: 'civil', field: true, label: 'Elden Fırlatma ve Tırmanış', preset: 'hand_launch_drill', brief: 'Stall olmadan kuzey doğrultusunda 20 metreye tırmanın.' },
+  { id: 'deep_stall_recovery', scope: 'civil', field: true, label: 'T-Kuyruk Derin Stall Kurtarması', preset: 'deep_stall', tailType: 't_tail', brief: 'Kuyruk gölgelenmesinden çıkın, hız ve kanat seviyesini geri kazanın.' },
+  { id: 'single_engine_circuit', scope: 'civil', field: true, label: 'Tek Motorla Meydan Turu', preset: 'airborne', twin: true, fault: '0,1', brief: 'Sol motor kesildi. Kapıları sırayla geçip piste inin.' },
+  { id: 'single_engine_approach', scope: 'civil', field: true, label: 'Motor Arızası — Tek Motor Yaklaşma', preset: 'approach',
+    twin: true, tailType: 'v_tail', brokenLeftProp: true,
+    brief: 'Sol pervane kırık. Yön trimini ayarlayıp tek motorla pist ekseninde alçalın.' },
+  { id: 'short_field_rto', scope: 'civil', field: true, label: 'Yüksek İrtifa Kısa Pist Kalkışı & İptal (RTO)',
+    preset: { north: shortRunwayStart }, weather: { fieldElevationM: 1800, airTempC: 35 },
+    brief: '80 m pist mevcut. Gaz sıfırken ARM edin. Hız yetersizse gazı kesip pistte durun.' },
 ];
+
+export const CIVIL_SCENARIOS = Object.freeze(SCENARIOS.filter(s => s.scope === 'civil'));
+
+export function getScenariosForScope(scope = 'all') {
+  return scope === 'civil' ? CIVIL_SCENARIOS : SCENARIOS;
+}
+
+/**
+ * Reconciled stall recovery completion & training rubric criteria (VALIDATION_REPORT.md §4).
+ * Technical/educational rationale:
+ *  - holdSeconds (1.5 s = 90 fixed 60 Hz ticks): >3x longitudinal short-period oscillation
+ *    for a 1.4 m / 5.5 kg UAV, rejecting 1-tick zero-crossing transients while remaining
+ *    distinct from T-tail deep_stall_recovery's 3.0 s deep-wake exit requirement.
+ *  - maxBankDeg (20°): wings-level controlled recovery (consistent with deep_stall_recovery).
+ *  - minVerticalSpeedMs (0.25 m/s): strictly positive climb, rejecting 0 m/s marginal bounces.
+ *  - maxTrainingAltLossM (< 60 m) & minTrainingPassScore (>= 80): separates physical airborne
+ *    recovery from meeting the civil training rubric.
+ */
+export const STALL_RECOVERY_CRITERIA = Object.freeze({
+  requiredFcState: 2,
+  minStallMarginMs: 3.0,
+  minVerticalSpeedMs: 0.25,
+  maxBankDeg: 20,
+  holdSeconds: 1.5,
+  maxTrainingAltLossM: 60,
+  minTrainingPassScore: 80,
+});
+
+/**
+ * Single source of truth for stall & deep-stall educational guidance shared by
+ * HUD (sim_renderer.js) and flight coach (sim_scenarios.js / sim_ui.js).
+ * Respects angle-of-attack sign (positive vs negative stall) and live thrust availability.
+ */
+export function evaluateStallWarning(simState, { scenarioId = null } = {}) {
+  const status = simState?.status || {};
+  const vel = simState?.velocity || {};
+  const aero = simState?.aero || {};
+  const prop = simState?.propulsion || {};
+  const dmg = simState?.damage || {};
+  const fc = simState?.fc || {};
+
+  const onGround = Boolean(status.onGround);
+  const crashed = Boolean(status.crashed);
+  const stalled = Boolean(status.stalled);
+  const deepStall = !onGround && !crashed && Number(aero.deepStallFactor ?? 0) > 0.35;
+
+  let thrustAvailable;
+  if (
+    scenarioId === 'dead_stick' ||
+    fc.failsafe === true ||
+    fc.lostComms === true ||
+    fc.state === 10 ||
+    prop.batteryDepleted === true ||
+    dmg.battery === 'depleted'
+  ) {
+    thrustAvailable = false;
+  } else if (typeof prop.thrustAvailable === 'boolean') {
+    thrustAvailable = prop.thrustAvailable;
+  } else if (Array.isArray(prop.effectiveMotorFactors)) {
+    thrustAvailable = prop.effectiveMotorFactors.some(f => Number(f) > 0.001);
+  } else if (Array.isArray(prop.motorFactors)) {
+    const count = prop.motorCount === 1 ? 1 : prop.motorFactors.length;
+    const factorsOk = prop.motorFactors.slice(0, count).some(f => Number(f) > 0.001);
+    const motorsDestroyed = prop.motorCount === 1
+      ? (dmg.motorL !== undefined && dmg.motorL !== 'ok')
+      : (dmg.motorL !== undefined && dmg.motorL !== 'ok' && dmg.motorR !== undefined && dmg.motorR !== 'ok');
+    thrustAvailable = factorsOk && !motorsDestroyed;
+  } else {
+    thrustAvailable = true;
+  }
+
+  if (onGround || crashed || (!stalled && !deepStall)) {
+    return {
+      active: false,
+      kind: 'none',
+      direction: 0,
+      thrustAvailable,
+      hudText: '',
+      coachText: '',
+    };
+  }
+
+  const rawDir = status.stallDir;
+  const aoaDeg = Number(vel.aoaDeg);
+  const direction = (rawDir === -1 || rawDir === 1)
+    ? rawDir
+    : (Number.isFinite(aoaDeg) && aoaDeg < 0 ? -1 : 1);
+
+  let kind;
+  let text;
+  if (deepStall && direction >= 0) {
+    kind = thrustAvailable ? 'deep_stall' : 'deep_stall_unpowered';
+    text = thrustAvailable
+      ? 'DERİN STALL (T-KUYRUK) — BURNU İNDİR + GAZ VER!'
+      : 'DERİN STALL (T-KUYRUK · MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!';
+  } else if (direction < 0) {
+    kind = thrustAvailable ? 'negative_powered' : 'negative_unpowered';
+    text = thrustAvailable
+      ? 'NEGATİF STALL UYARISI — İTİŞİ BIRAK / BURNU TOPLA + GAZ VER!'
+      : 'NEGATİF STALL (MOTORSUZ) — İTİŞİ BIRAK / BURNU TOPLA, SÜZÜLÜŞE DÖN!';
+  } else {
+    kind = thrustAvailable ? 'positive_powered' : 'positive_unpowered';
+    text = thrustAvailable
+      ? 'STALL UYARISI — BURNU İNDİR + GAZ VER!'
+      : 'STALL UYARISI (MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!';
+  }
+
+  return {
+    active: true,
+    kind,
+    direction,
+    thrustAvailable,
+    hudText: text,
+    coachText: text,
+  };
+}
+
+export function lessonAircraftOverrides(spec, params) {
+  const changes = {};
+  if (spec.tailType && params.tailType !== spec.tailType) changes.tailType = spec.tailType;
+  if (spec.twin && params.motorCount !== 2) changes.motorLayout = 'twin_wing';
+  if (spec.weather) {
+    Object.assign(changes, spec.weather);
+    if (params.gearType === 'belly_handlaunch') {
+      changes.gearType = 'tricycle';
+      if (params.aeroMode === 'manual') changes.gearHeightM = GEAR_TYPES.tricycle.gearHeightM;
+    }
+    if (params.aeroMode === 'manual') {
+      changes.aeroMode = 'manual';
+      changes.rho = computeIsaAtmosphere(spec.weather.fieldElevationM, spec.weather.airTempC).rho;
+    }
+  }
+  return changes;
+}
 
 /**
  * Deterministic C^inf closed evasive figure-8 racetrack with speed modulation and
@@ -69,13 +213,16 @@ function crossedGate(a, b, gate) {
 
 export class FlightLesson {
   constructor(id, state, bestGlideMs = state.velocity.airspeedMs, refCruiseMs = state.velocity.airspeedMs || 24) {
-    this.lesson = SCENARIOS.find(s => s.id === id);
+    this.lesson = SCENARIOS.find(s => s.id === id) || SCENARIOS[0];
     this.refCruiseMs = Number.isFinite(refCruiseMs) && refCruiseMs > 5 ? refCruiseMs : 24;
     this.gates = id === 'eight' ? figureEight() : [];
     if (id === 'level') {
       this.gates = [50, 100, 150].map((north, i) => ({north, east: 0, up: 60, yawDeg: 0, radiusM: 5, active: i === 0, passed: false}));
     }
     this.startUp = state.pose.up;
+    this.stallMinUp = state.pose.up;
+    this.outcome = '';
+    this.passed = false;
     this.bestGlideMs = bestGlideMs;
     this.glideTime = this.glideInBand = 0;
     if (id === 'single_engine_circuit') {
@@ -87,6 +234,7 @@ export class FlightLesson {
     this.gate = 0;
     this.stallSeen = false;
     this.hold = 0;
+    if (id === 'short_field_rto') this.takeoffPhase = 'roll';
     this.combatTimeS = 0;
     this.lockProgressS = 0;
     this.lockGraceS = 0;
@@ -122,7 +270,7 @@ export class FlightLesson {
         },
       };
     }
-    const threshold = ['landing', 'dead_stick', 'single_engine_circuit'].includes(this.lesson.id) ? { north: -100, east: 0, up: 0 } : null;
+    const threshold = ['landing', 'dead_stick', 'single_engine_circuit', 'single_engine_approach'].includes(this.lesson.id) ? { north: -100, east: 0, up: 0 } : null;
     return { gates: this.gates, targetPoint: this.gates[this.gate] ?? threshold };
   }
 
@@ -173,6 +321,28 @@ export class FlightLesson {
       this.hold = recovered ? this.hold + dt : 0;
       this.score = this.stallSeen ? Math.min(95, 40 + Math.floor(20 * this.hold)) : 0;
       if (this.hold >= 3) this.finish('T-kuyrukta kontrollü uçuş geri kazanıldı', 100, s);
+    } else if (id === 'single_engine_approach') {
+      if (s.damage.motorL !== 'prop_strike' || s.damage.motorR !== 'ok' || s.propulsion.motorCount !== 2 || s.aero.tailType !== 'v_tail') {
+        this.finish('Tek motorlu V-kuyruk yaklaşması sürdürülemedi', 0, s);
+        return;
+      }
+      if (!event) {
+        const trackError = Math.abs((velocity.groundTrackDeg + 540) % 360 - 180);
+        const stable = !status.onGround && !status.stalled && pose.up < 35 && Math.abs(pose.east) < 18 &&
+          Math.abs(pose.rollDeg) < 12 && trackError < 10 && Math.abs(velocity.sideslipDeg) < 6 &&
+          velocity.verticalSpeedMs < 0 && velocity.verticalSpeedMs > -4 && performance.stallMarginMs > 1 &&
+          Math.abs(s.surfaces.yawTrim) >= 0.01 && s.surfaces.motor2ThrustN > 0.5;
+        this.hold = stable ? this.hold + dt : 0;
+        this.trimmedApproach ||= this.hold >= 2;
+        this.coach = this.trimmedApproach ? 'Trim dengeli · Pist orta çizgisine teker koyun.' :
+          'Yön trimini sağ motora doğru ayarlayın · Kayma ' + velocity.sideslipDeg.toFixed(1) + '° · 35 m altında 2 sn dengeli alçalın.';
+      } else {
+        const ok = this.trimmedApproach && event.onRunway;
+        this.finish(ok ? 'Tek motorla dengeli yaklaşma ve iniş tamamlandı' :
+          (event.onRunway ? 'İnişten önce dengeli trim kurulamadı' : 'Pist dışına iniş'), ok ? (event.grade === 'soft' ? 100 : 80) : 0, s);
+      }
+    } else if (id === 'short_field_rto') {
+      this.stepShortField(s);
     } else if (id === 'single_engine_circuit') {
       const gate = this.gates[this.gate];
       if (gate && !status.onGround && !status.stalled && Math.abs(pose.rollDeg) < 35 &&
@@ -193,7 +363,49 @@ export class FlightLesson {
     }
   }
 
+  stepShortField(s) {
+    const { pose, velocity, status, surfaces } = s;
+    const remaining = RUNWAY_SPEC.departureNorth - pose.north;
+    const rotation = 1.15 * status.stallSpeed1gMs;
+    const airborne = !status.onGround && pose.up > this.startUp + 0.5;
+    if (this.takeoffPhase !== 'climb' && (!status.onRunway || pose.north < shortRunwayStart - 1)) {
+      this.finish('Kısa pist sınırı aşıldı', 0, s);
+      return;
+    }
+    if (this.takeoffPhase === 'roll') {
+      this.rollStarted ||= velocity.groundspeedMs >= 5 && surfaces.throttle > 0.2;
+      if ((this.rollStarted && surfaces.throttle < 0.08) || (remaining <= 40 && velocity.airspeedMs < 0.8 * rotation)) {
+        this.takeoffPhase = 'abort';
+      } else if (airborne) {
+        if (velocity.airspeedMs < rotation || status.stalled) {
+          this.finish('Kalkış hızı kazanılmadan yerden kesilme', 0, s);
+          return;
+        }
+        this.takeoffPhase = 'climb';
+      }
+    }
+    if (this.takeoffPhase === 'abort') {
+      this.coach = 'Kalkışı iptal edin · Gazı kesin ve frenleyin · Kalan pist ' + Math.round(remaining) + ' m';
+      if (airborne) this.finish('İptal kararından sonra yerden kesilme', 0, s);
+      else if (status.onGround && velocity.groundspeedMs < 0.5 && surfaces.throttle < 0.08) {
+        this.finish('Kalkış iptal edildi · Pist içinde duruldu', 100, s);
+      }
+    } else if (this.takeoffPhase === 'climb') {
+      this.coach = 'Pist doğrultusunu koruyup 15 metreye tırmanın.';
+      if (status.onGround || status.landingEvent || status.stalled) this.finish('Güvenli tırmanış kesildi', 0, s);
+      else if (pose.up >= 15 && velocity.verticalSpeedMs > 0 && Math.abs(pose.rollDeg) < 15 &&
+        Math.abs(pose.east) < 18 && s.performance.stallMarginMs > 1) this.finish('Kısa pist kalkışı tamamlandı', 100, s);
+    } else if (!s.fc.armed && !this.rollStarted) {
+      this.coach = this.lesson.brief;
+    } else {
+      this.coach = 'Kalan pist ' + Math.round(remaining) + ' m · Kalkış hızı ' + rotation.toFixed(1) +
+        ' m/s · Yarı pistte ' + (0.8 * rotation).toFixed(1) + ' m/s altında iptal edin.';
+    }
+  }
+
   step(s, dt) {
+    const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    dt = dtSafe;
     if (s.status.impact?.kind === 'building') {
       if (!this.buildingCrashScored) {
         this.peak = Math.max(this.peak, s.pose.up);
@@ -220,6 +432,8 @@ export class FlightLesson {
       return;
     }
     if (status.crashed) {
+      this.outcome = 'failed';
+      this.passed = false;
       this.finish(status.crashReason || 'KIRIM', 0, s);
       return;
     }
@@ -243,12 +457,49 @@ export class FlightLesson {
         this.finish('Güvenli tırmanış tamamlandı', 100 - Math.min(25, Math.abs(pose.east)), s);
       }
     } else if (id === 'stall') {
+      this.stallMinUp = Math.min(this.stallMinUp, pose.up);
+      if (status.crashed || status.onGround || event) {
+        this.outcome = 'failed';
+        this.passed = false;
+        this.finish(
+          status.crashed
+            ? 'Stall kurtarması başarısız · KIRIM'
+            : 'Stall kurtarması başarısız · Yer teması',
+          0,
+          s
+        );
+        return;
+      }
       this.stallSeen ||= status.stalled;
       if (this.stallSeen) {
-        this.score = 40;
-        this.coach = 'CH5 SELF_LEVELLED seçin ve hız marjını geri kazanın.';
-        if (!status.stalled && s.fc.state === 2 && performance.stallMarginMs > 3 && velocity.verticalSpeedMs >= 0) {
-          this.finish('Stall kurtarması tamamlandı', 100 - Math.max(0, 120 - pose.up) / 3, s);
+        const c = STALL_RECOVERY_CRITERIA;
+        const recoveredNow = !status.onGround && !status.crashed && !status.stalled &&
+          s.fc.state === c.requiredFcState &&
+          performance.stallMarginMs > c.minStallMarginMs &&
+          velocity.verticalSpeedMs > c.minVerticalSpeedMs &&
+          Math.abs(pose.rollDeg) < c.maxBankDeg;
+        this.hold = recoveredNow ? this.hold + dt : 0;
+        this.score = Math.min(79, 40 + Math.floor(25 * Math.min(1, this.hold / c.holdSeconds)));
+        this.coach = recoveredNow
+          ? 'Kurtarma kararlılığı doğrulanıyor · ' + this.hold.toFixed(1) + ' / ' + c.holdSeconds.toFixed(1) + ' sn · Kanatları düz ve tırmanışı pozitif tutun.'
+          : 'CH5 SELF_LEVELLED seçin, kanatları düzeltin (|yatış|<20°), hız marjı >3 m/s ve pozitif tırmanış kurun.';
+        if (this.hold >= c.holdSeconds - 1e-9) {
+          const altLossM = Math.max(0, this.startUp - Math.min(pose.up, this.stallMinUp));
+          const rawScore = Math.max(0, Math.min(100, Math.round(100 - altLossM / 3)));
+          const meetsRubric = altLossM < c.maxTrainingAltLossM && rawScore >= c.minTrainingPassScore;
+          if (meetsRubric) {
+            this.outcome = 'passed';
+            this.passed = true;
+            this.finish('Stall kurtarması başarılı ✓ · İrtifa kaybı ' + altLossM.toFixed(1) + ' m (< 60 m)', rawScore, s);
+          } else {
+            this.outcome = 'recovered_below_rubric';
+            this.passed = false;
+            this.finish(
+              'Fiziksel toparlanma sağlandı · Eğitim hedefi sağlanamadı (irtifa kaybı ' + altLossM.toFixed(1) + ' m ≥ 60 m)',
+              rawScore,
+              s
+            );
+          }
         }
       }
     } else if (id === 'level') {
@@ -319,8 +570,8 @@ export class FlightLesson {
     }
     this.previous = pose;
     if (this.summary) return;
-    if (status.stalled && id === 'dead_stick') this.coach = 'STALL · Burnu indirin ve süzülüş hızını geri kazanın.';
-    else if (status.stalled) this.coach = 'STALL UYARISI — BURNU İNDİR + GAZ VER!';
+    const stallWarn = evaluateStallWarning(s, { scenarioId: id });
+    if (stallWarn.active) this.coach = stallWarn.coachText;
     else if (!status.onGround && performance.stallMarginMs < 2) this.coach = 'HIZ DÜŞÜK · ' + this.coach;
     else if (status.headingTowardPilot && !status.onGround) this.coach = 'TERS GELİŞ (UÇAK SANA DÖNÜK) · ' + this.coach;
   }

@@ -1,0 +1,4 @@
+# Local development & E2E verification dependencies for SuperNova v2.0.
+# Civil simulator runtime (sim_server.py) requires zero pip packages.
+-r requirements-gcs.txt
+playwright==1.65.2

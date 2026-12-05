@@ -51,3 +51,39 @@ class FieldLauncherTests(unittest.TestCase):
         _, errors = ukb_config.validate_ukb_config({'model_type': 'UNKNOWN_MODEL'})
         self.assertTrue(errors)
         self.assertEqual(ukb_config.validate_ukb_config({})[0]['model_type'], 'PLANE_FULL_HOUSE_V_TAIL')
+
+    def test_startup_timeout_terminates_server_and_missing_localappdata_falls_back(self):
+        class FakeProc:
+            def __init__(self):
+                self.terminated = False
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+        proc = FakeProc()
+        with (patch.object(sys, 'argv', ['sim_rtx.py', '--url', 'http://127.0.0.1:8922']),
+              patch.object(sim_rtx, 'network_info', return_value=None),
+              patch.object(sim_rtx, 'find_browser', return_value=Path('test-chrome')),
+              patch.object(sim_rtx.time, 'sleep', return_value=None),
+              patch.object(sim_rtx.subprocess, 'Popen', return_value=proc),
+              self.assertRaises(SystemExit)):
+            sim_rtx.main()
+        self.assertTrue(proc.terminated)
+
+        info = dict(port=8765, lan_enabled=True, allow_lan_ukb=False, lan_ips=[])
+        clean_env = {k: v for k, v in os.environ.items() if k.upper() != 'LOCALAPPDATA'}
+        with (patch.object(sys, 'argv', ['sim_rtx.py']),
+              patch.object(sim_rtx, 'network_info', return_value=info),
+              patch.object(sim_rtx, 'find_browser', return_value=Path('test-chrome')),
+              patch.dict(os.environ, clean_env, clear=True),
+              patch.object(sim_rtx.subprocess, 'Popen') as popen,
+              contextlib.redirect_stdout(io.StringIO())):
+            sim_rtx.main()
+        self.assertEqual(len(popen.call_args_list), 1)
+        self.assertTrue(any(str(Path.home()) in str(arg) for arg in popen.call_args_list[0].args[0]))

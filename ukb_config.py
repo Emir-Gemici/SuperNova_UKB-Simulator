@@ -8,9 +8,14 @@ assignments independently from simulator training controls. Mirrors exact fixed-
 from __future__ import annotations
 
 import json
+import math
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
+
+_CONFIG_LOCK = threading.RLock()
 
 ALLOWED_AUX_CHANNELS = ("AUX1", "AUX2", "AUX3", "AUX4")
 ALLOWED_OPTIONAL_CHANNELS = ("NONE",) + ALLOWED_AUX_CHANNELS
@@ -173,8 +178,15 @@ def validate_ukb_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
         "tx_deadband_norm": (0, 50),
     }
     for key, (lo, hi) in int_bounds.items():
+        raw_val = raw.get(key, DEFAULT_UKB_CONFIG[key])
+        if isinstance(raw_val, bool):
+            errors.append(f"{key} sayısal bir değer olmalıdır.")
+            continue
         try:
-            v = int(round(float(raw.get(key, DEFAULT_UKB_CONFIG[key]))))
+            fval = float(raw_val)
+            if not math.isfinite(fval):
+                raise ValueError("non-finite")
+            v = int(round(fval))
         except (TypeError, ValueError, OverflowError):
             errors.append(f"{key} sayısal bir değer olmalıdır.")
             continue
@@ -186,11 +198,18 @@ def validate_ukb_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
     if cfg["mode_low_us"] >= cfg["mode_high_us"] - 100:
         errors.append("mode_low_us, mode_high_us değerinden en az 100 us küçük olmalıdır.")
 
-    try:
-        acro_rate = float(raw.get("acro_trainer_level_rate", DEFAULT_UKB_CONFIG["acro_trainer_level_rate"]))
-    except (TypeError, ValueError):
+    raw_acro = raw.get("acro_trainer_level_rate", DEFAULT_UKB_CONFIG["acro_trainer_level_rate"])
+    if isinstance(raw_acro, bool):
         errors.append("acro_trainer_level_rate sayısal bir değer olmalıdır.")
         acro_rate = float(DEFAULT_UKB_CONFIG["acro_trainer_level_rate"])
+    else:
+        try:
+            acro_rate = float(raw_acro)
+            if not math.isfinite(acro_rate):
+                raise ValueError("non-finite")
+        except (TypeError, ValueError, OverflowError):
+            errors.append("acro_trainer_level_rate sayısal bir değer olmalıdır.")
+            acro_rate = float(DEFAULT_UKB_CONFIG["acro_trainer_level_rate"])
     if not 30.0 <= acro_rate <= 180.0:
         errors.append("acro_trainer_level_rate [30..180] deg/s aralığında olmalıdır.")
     else:
@@ -244,25 +263,45 @@ def validate_ukb_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
 def load_ukb_config() -> dict[str, Any]:
     """Load persisted UKB configuration from runtime storage, or factory defaults."""
     path = get_config_path()
-    try:
-        if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            cfg, errs = validate_ukb_config(raw)
-            if not errs:
-                return cfg
-    except Exception:
-        pass
+    with _CONFIG_LOCK:
+        try:
+            if path.is_file():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                cfg, errs = validate_ukb_config(raw)
+                if not errs:
+                    return cfg
+        except Exception:
+            pass
     return dict(DEFAULT_UKB_CONFIG)
 
 
 def save_ukb_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Persist validated UKB configuration outside repository."""
+    """Persist validated UKB configuration atomically outside repository."""
     clean, errs = validate_ukb_config(cfg)
     if errs:
         raise ValueError("; ".join(errs))
     path = get_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
+    payload = json.dumps(clean, indent=2, ensure_ascii=False)
+    with _CONFIG_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(path.parent),
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(payload)
+                tmp.flush()
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
     return clean
 
 
@@ -276,7 +315,7 @@ def generate_config_hpp_snippet(cfg: dict[str, Any]) -> str:
     clean, _ = validate_ukb_config(cfg)
     cpp_bool = lambda v: "true" if v else "false"
     lines = [
-        "// SuperNova UKB v1.2 - PlainFlightController Config.hpp Onerilen Ayarlar",
+        "// SuperNova UKB v2.0 - PlainFlightController Config.hpp Onerilen Ayarlar",
         "// Asagidaki Section 5, 7 ve 9 sabitlerini plainFlightController/PlainFlightController/Config.hpp",
         "// dosyasindaki ilgili bolumlere aktarip ESP32-S3 kartina yukleyebilirsiniz.",
         "",

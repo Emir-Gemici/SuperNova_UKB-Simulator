@@ -1,8 +1,8 @@
 """Browser WebGL2 & Full GCS Integration E2E Suite (Python unittest + Playwright).
 
 Covers:
-  - Tier 1 (21 tests): T1-F2-05, T1-F3-01..05, T1-F8-01/04/05, T1-F9-01/02/03/05,
-                       T1-F10-05/06, T1-F11-02/03/04, T1-F12-03/04/05
+  - Tier 1 (23 tests): T1-F2-05, T1-F3-01..05, T1-F8-01/04/05/06, T1-F9-01/02/03/05,
+                       T1-F10-05(x2)/06, T1-F11-02/03/04, T1-F12-03/04/05
   - Tier 2 (19 tests): T2-F2-03..05, T2-F3-01..04, T2-F8-01..05, T2-F9-03..05,
                        T2-F10-04/05, T2-F12-04/05
   - Tier 3 (6 tests):  T3-02, T3-07, T3-08, T3-10, T3-11, T3-14
@@ -289,14 +289,16 @@ class SimPage:
 
     def wait_readout(self, selector: str, text: str) -> None:
         self.page.wait_for_function(
-            "([selector, text]) => document.querySelector(selector).textContent.includes(text)",
+            "([selector, text]) => (document.querySelector(selector)?.textContent || '').includes(text)",
             arg=[selector, text], timeout=6000,
         )
 
     def wait_metric(self, field: str, minimum: float, maximum: float = float("inf"), timeout: int = 12000) -> None:
         self.page.wait_for_function(
             """([field, low, high]) => {
-                const value = Number(document.getElementById(field).textContent);
+                const el = document.getElementById(field);
+                if (!el) return false;
+                const value = Number(el.textContent);
                 return Number.isFinite(value) && value >= low && (high === null || value <= high);
             }""",
             arg=[field, minimum, None if maximum == float("inf") else maximum], timeout=timeout,
@@ -324,40 +326,42 @@ class TestBrowserE2E(unittest.TestCase):
             raise unittest.SkipTest("Playwright Python package unavailable")
 
         ext_url = os.environ.get("SUPERNOVA_BASE_URL", "").strip()
-        if ext_url:
-            cls.base_url = ext_url.rstrip("/")
-        else:
-            cls.server_ctx = e2e_lib.IsolatedImuServer()
-            cls.server_ctx.__enter__()
-            cls.base_url = cls.server_ctx.base_url
-
-        headed = os.environ.get("SUPERNOVA_HEADED", "0").strip() == "1"
-        cls.playwright_mgr = sync_playwright().start()
         try:
-            cls.browser = cls.playwright_mgr.chromium.launch(
-                headless=not headed,
-                args=e2e_lib.PLAYWRIGHT_CHROMIUM_ARGS,
+            if ext_url:
+                cls.base_url = ext_url.rstrip("/")
+            else:
+                cls.server_ctx = e2e_lib.IsolatedImuServer()
+                cls.server_ctx.__enter__()
+                cls.base_url = cls.server_ctx.base_url
+
+            headed = os.environ.get("SUPERNOVA_HEADED", "0").strip() == "1"
+            cls.playwright_mgr = sync_playwright().start()
+            cls.browser, cls._browser_channel, cls._gpu_info = e2e_lib.launch_playwright_browser(
+                cls.playwright_mgr,
+                headed=headed,
                 timeout=20000,
             )
         except Exception:
-            cls.browser = cls.playwright_mgr.chromium.launch(
-                headless=not headed,
-                channel="msedge",
-                args=e2e_lib.PLAYWRIGHT_CHROMIUM_ARGS,
-                timeout=20000,
-            )
+            cls.tearDownClass()
+            raise
 
     @classmethod
     def tearDownClass(cls) -> None:
         if cls.browser is not None:
-            cls.browser.close()
-            cls.browser = None
+            try:
+                cls.browser.close()
+            finally:
+                cls.browser = None
         if cls.playwright_mgr is not None:
-            cls.playwright_mgr.stop()
-            cls.playwright_mgr = None
+            try:
+                cls.playwright_mgr.stop()
+            finally:
+                cls.playwright_mgr = None
         if cls.server_ctx is not None:
-            cls.server_ctx.__exit__(None, None, None)
-            cls.server_ctx = None
+            try:
+                cls.server_ctx.__exit__(None, None, None)
+            finally:
+                cls.server_ctx = None
 
     def setUp(self) -> None:
         assert self.browser is not None
@@ -429,7 +433,7 @@ class TestBrowserE2E(unittest.TestCase):
         return pkt
 
     # ------------------------------------------------------------------
-    # TIER 1 — Feature Coverage (21 Tests)
+    # TIER 1 — Feature Coverage (23 Tests)
     # ------------------------------------------------------------------
 
     def test_T1_F2_05_supernova_sim_on_telemetry_updates_ui(self) -> None:
@@ -571,9 +575,24 @@ class TestBrowserE2E(unittest.TestCase):
         map_sel = self.page.locator("#simMap")
         gfx_sel = self.page.locator("#simGraphics")
         realism_chk = self.page.locator("#simRealism")
+        failures_chk = self.page.locator("#simFailures")
+        hangar_hint = self.page.locator("#simHangarHint")
         self.assertEqual(map_sel.input_value(), "modern")
         self.assertEqual(gfx_sel.input_value(), "advanced")
         self.assertTrue(realism_chk.is_checked())
+        self.assertFalse(failures_chk.is_checked(), "#simFailures must default to unchecked")
+        self.assertFalse(hangar_hint.is_visible(), "#simHangarHint must be hidden outside Hangar camera")
+
+        # Verify Hangar hint bar toggles cleanly between Hangar (4) and LOS/Chase/FPV (1/2/3)
+        self.assertEqual(hangar_hint.evaluate("el => getComputedStyle(el).display"), "none")
+        self.page.keyboard.press("4")
+        hangar_hint.wait_for(state="visible", timeout=2000)
+        self.assertTrue(hangar_hint.is_visible(), "#simHangarHint must show in Hangar camera")
+        for key, cam_label in (("1", "LOS"), ("2", "Chase"), ("3", "FPV")):
+            self.page.keyboard.press(key)
+            hangar_hint.wait_for(state="hidden", timeout=2000)
+            self.assertFalse(hangar_hint.is_visible(), f"#simHangarHint must hide in {cam_label} camera")
+
         for target_gfx in ("simple", "advanced"):
             gfx_sel.select_option(target_gfx)
             for target_map in ("marmara_kulliye", "classic", "valley", "modern"):
@@ -584,13 +603,65 @@ class TestBrowserE2E(unittest.TestCase):
         map_sel.select_option("marmara_kulliye")
         gfx_sel.select_option("simple")
         realism_chk.uncheck()
+        failures_chk.check()
+        self.assertEqual(self.page.evaluate("() => localStorage.getItem('supernova_failures_enabled_v1')"), "1")
         self.sim.reload_home()
         self.sim.open_sim_tab()
         self.assertEqual(self.page.locator("#simMap").input_value(), "marmara_kulliye")
         self.assertEqual(self.page.locator("#simGraphics").input_value(), "simple")
         self.assertFalse(self.page.locator("#simRealism").is_checked())
+        self.assertTrue(self.page.locator("#simFailures").is_checked())
+        self.assertFalse(self.page.locator("#simHangarHint").is_visible())
         gl_c = [c for c in self.sim.discover_canvases()["canvases"] if c["kind"] == "webgl2"][0]
         self.assertEqual(gl_c["glErr"], 0)
+        self.sim.assert_clean()
+
+    def test_T1_F10_05_emergency_lessons_restore_profile_and_reset_trim(self) -> None:
+        self.sim.goto_home()
+        self.sim.open_sim_tab()
+        result = self.page.evaluate("""async () => {
+            const {VTailFlightSim} = await import('/sim/sim_physics.js');
+            const original = VTailFlightSim.prototype.reset;
+            let aircraft, resets = 0;
+            VTailFlightSim.prototype.reset = function(...args) {
+                original.apply(this, args);
+                aircraft = this;
+                resets++;
+            };
+            const select = id => {
+                const menu = document.querySelector('#simLesson');
+                menu.value = id;
+                menu.dispatchEvent(new Event('change'));
+                return aircraft.getAircraftParams();
+            };
+            try {
+                const normal = select('free');
+                const stored = localStorage.getItem('supernova_vtail_profiles_v1');
+                select('single_engine_approach');
+                const damage = aircraft.getState().damage;
+                const trim = document.querySelector('#simYawTrim');
+                const visible = !trim.closest('label').hidden;
+                trim.value = '18';
+                trim.dispatchEvent(new Event('input'));
+                const readout = document.querySelector('#simYawTrimValue').textContent;
+                const hot = select('short_field_rto');
+                const before = resets;
+                document.querySelector('#simRealism').click();
+                document.querySelector('#simRealism').click();
+                const uninterrupted = resets === before && aircraft.getAircraftParams().fieldElevationM === 1800;
+                const hidden = trim.closest('label').hidden;
+                const startNorth = aircraft.getState().pose.north;
+                const restored = select('free');
+                return {left: damage.motorL, right: damage.motorR, visible, readout, hidden, uninterrupted,
+                        trim: trim.value, hot: [hot.fieldElevationM, hot.airTempC], lowerDensity: hot.rho < normal.rho,
+                        startNorth, restored: JSON.stringify(normal) === JSON.stringify(restored),
+                        repaired: aircraft.getState().damage.motorL === 'ok',
+                        saved: stored === localStorage.getItem('supernova_vtail_profiles_v1')};
+            } finally { VTailFlightSim.prototype.reset = original; }
+        }""")
+        self.assertEqual(result, dict(left="prop_strike", right="ok", visible=True, readout="18",
+                                     hidden=True, uninterrupted=True, trim="0", hot=[1800, 35], lowerDensity=True,
+                                     startNorth=40, restored=True, repaired=True, saved=True))
         self.sim.assert_clean()
 
     def test_T1_F9_01_hotkey_1_selects_los_camera(self) -> None:
@@ -1162,6 +1233,8 @@ class TestBrowserE2E(unittest.TestCase):
         before = float(self.page.locator("#flightTime").text_content())
         pacing = self.page.evaluate("""() => new Promise(resolve => {
             const gl = document.querySelector('#simGlCanvas').getContext('webgl2');
+            const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+            const unmaskedRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : String(gl.getParameter(gl.RENDERER) || '');
             const ts = [], samples = [];
             function tick(t) {
                 ts.push(t);
@@ -1174,16 +1247,23 @@ class TestBrowserE2E(unittest.TestCase):
                 if (samples.length < 2) { requestAnimationFrame(tick); return; }
                 const gaps = ts.slice(1).map((end, i) => end - ts[i]);
                 resolve({fps: 1000 * gaps.length / (t-ts[0]), maxGap: Math.max(...gaps),
-                         changed: samples[0].some((v,i) => v !== samples[1][i]), glError: gl.getError()});
+                         changed: samples[0].some((v,i) => v !== samples[1][i]), glError: gl.getError(),
+                         unmaskedRenderer});
             }
             requestAnimationFrame(tick);
         })""")
-        self.assertGreaterEqual(pacing["fps"], 20.0, pacing)
+        unmasked = str(pacing.get("unmaskedRenderer") or "").lower()
+        self.assertTrue(unmasked, f"Missing WebGL2 renderer string: {pacing}")
+        is_software = any(tok in unmasked for tok in ("swiftshader", "llvmpipe", "softpipe", "basic render driver"))
+        if os.environ.get("SUPERNOVA_E2E_GPU", "auto").strip().lower() == "hardware":
+            self.assertFalse(is_software, f"Expected hardware GPU renderer under --gpu hardware, got: {pacing}")
+        min_fps = 20.0 if is_software else 45.0
+        self.assertGreaterEqual(pacing["fps"], min_fps, pacing)
         self.assertLess(pacing["maxGap"], 500.0, pacing)
         self.assertEqual(pacing["glError"], 0)
         self.assertTrue(pacing["changed"], "The scene pixels did not change during flight")
         self.assertGreater(float(self.page.locator("#flightTime").text_content()), before + 1)
-        print(f"WebGL2 RAF {pacing['fps']:.1f} FPS, max gap {pacing['maxGap']:.1f} ms", flush=True)
+        print(f"WebGL2 RAF {pacing['fps']:.1f} FPS, max gap {pacing['maxGap']:.1f} ms | {pacing.get('unmaskedRenderer')}", flush=True)
         self.sim.assert_clean()
 
     def test_T4_04_los_figure8_and_reverse_approach_coaching(self) -> None:

@@ -1,0 +1,4 @@
+# Optional runtime dependency for the reference hardware GCS server (imu_web.py).
+# Note: The device-less civil simulator (sim_server.py / sim_rtx.py --sim-only)
+# uses Python 3 standard library only and requires ZERO pip packages.
+pyserial==3.5

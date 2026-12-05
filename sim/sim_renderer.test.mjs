@@ -1123,3 +1123,101 @@ test('Selectable maps preserve classic map intact, switch to modern/marmara_kull
   assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
   assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
 });
+
+test('T14: Prototype-property guards, gForce wingtip/touchdown FX, FPV HUD non-overlap, and Shadow FBO dispose', () => {
+  const canvas = makeMockWebGL2Canvas(845, 368);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  let bufferSubDataCalls = 0;
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.NEAREST = 0x2600;
+  gl.DYNAMIC_DRAW = 0x88E8;
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.framebufferTexture2D = () => {};
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+  gl.colorMask = () => {};
+  gl.bufferSubData = () => { bufferSubDataCalls++; };
+
+  const hud = makeHudCanvasSpy(845, 368);
+  const rectCalls = [];
+  hud.getContext('2d').rect = (x, y, w, h) => { rectCalls.push([x, y, w, h]); };
+  const renderer = new VTailRenderer(canvas, hud);
+
+  // Prototype-property keys must be rejected by setMap & setGraphicsQuality
+  for (const bad of ['toString', 'constructor', 'valueOf', '__proto__']) {
+    assert.equal(renderer.setMap(bad), false);
+    assert.equal(renderer.setGraphicsQuality(bad), false);
+  }
+  assert.equal(renderer.getMap(), 'classic');
+  assert.equal(renderer.getGraphicsQuality(), 'advanced');
+
+  // Switch to modern advanced and verify wingtip vortex spawns via velocity.gForce > 1.8 & touchdown puff spawns
+  assert.equal(renderer.setMap('modern'), true);
+  renderer.setCameraMode(CAMERA_MODES.CHASE);
+  const highGState = makeSampleSimState({
+    pose: { north: 0, east: 0, up: 45, webglPos: [0, 45, 0] },
+    velocity: { airspeedMs: 28, aoaDeg: 3.0, gForce: 2.4, stallProximity: 0.1 },
+    status: { onGround: false },
+  });
+  for (let i = 0; i < 4; i++) renderer.render(highGState, 0.02);
+  assert.ok(bufferSubDataCalls >= 1, `Expected high-G wingtip vortex bufferSubData upload, got ${bufferSubDataCalls}`);
+
+  const beforeTouchdown = bufferSubDataCalls;
+  const touchdownState = makeSampleSimState({
+    pose: { north: 10, east: 0, up: 0.18, webglPos: [0, 0.18, -10] },
+    velocity: { airspeedMs: 16, aoaDeg: 2.0, gForce: 1.0, stallProximity: 0 },
+    status: { onGround: true },
+  });
+  renderer.render(touchdownState, 1 / 60);
+  assert.ok(bufferSubDataCalls > beforeTouchdown, 'Expected touchdown puff particle upload');
+  assert.deepEqual(canvas._stats.nonFiniteUniforms, []);
+
+  // FPV HUD clip bounds at 845x368: pitch ladder strictly below bank roll arc & above AoA bar (h - 84 = 284)
+  rectCalls.length = 0;
+  hud._calls.length = 0;
+  renderer.setCameraMode(CAMERA_MODES.FPV);
+  renderer.render(highGState, 1 / 60);
+  assert.ok(rectCalls.length >= 2, 'Expected pitch ladder + FPV clip rects');
+  const [ladderRect, fpvRect] = rectCalls;
+  const cy = 368 * 0.5 + 8;
+  const arcR = 368 * 0.31;
+  assert.ok(ladderRect[1] >= Math.round(cy - arcR + 24), `Pitch ladder clip top (${ladderRect[1]}) must clear bank roll arc`);
+  assert.ok(ladderRect[1] + ladderRect[3] <= 368 - 84 - 4, 'Pitch ladder clip bottom must stay above AoA bar');
+  assert.ok(fpvRect[1] >= 72, 'FPV vector clip top must clear PİST pill');
+  assert.ok(fpvRect[1] + fpvRect[3] <= 368 - 84 - 4, 'FPV vector clip bottom must stay above AoA bar');
+
+  // Verify zero bottom-badge overlap at w=500 (compact) and w=530 (non-compact)
+  for (const testW of [500, 530]) {
+    const cW = makeMockWebGL2Canvas(testW, 368);
+    const hW = makeHudCanvasSpy(testW, 368);
+    const rW = new VTailRenderer(cW, hW);
+    rW.setCameraMode(CAMERA_MODES.FPV);
+    rW.render(makeSampleSimState({ velocity: { windSpeedMs: 7.0, headwindMs: 2.0, crosswindMs: 6.5 } }), 1 / 60);
+    const bottomBadges = hW._calls
+      .filter((c) => c[0] === 'fillRect' && c[2] >= 368 - 65 && c[3] >= 120 && c[4] >= 20)
+      .map((c) => ({ x: c[1], y: c[2], w: c[3], h: c[4] }));
+    assert.equal(bottomBadges.length, 2, `Expected 2 bottom FPV badges at w=${testW}, got ${bottomBadges.length}`);
+    const [a, b] = bottomBadges;
+    const ox = a.x < b.x + b.w && a.x + a.w > b.x;
+    const oy = a.y < b.y + b.h && a.y + a.h > b.y;
+    assert.equal(ox && oy, false, `Bottom FPV badges must not overlap at w=${testW}`);
+    rW.dispose();
+  }
+
+  // Verify 100% WebGL2 resource cleanup including Shadow FBO and shaders
+  renderer.dispose();
+  assert.ok(fbosCreated >= 1, 'Expected Shadow FBO creation');
+  assert.equal(fbosDeleted, fbosCreated);
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});

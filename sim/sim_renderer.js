@@ -10,7 +10,8 @@
  *   Aircraft local frame: +X = right wing, +Y = dorsal up, -Z = nose (forward), +Z = tail (aft)
  */
 
-import { AIRFIELD_BUILDINGS } from './sim_airfield.js';
+import { AIRFIELD_BUILDINGS, RUNWAY_SPEC } from './sim_airfield.js';
+import { evaluateStallWarning } from './sim_scenarios.js';
 
 export const CAMERA_MODES = Object.freeze({
   LOS: 'los',
@@ -81,14 +82,7 @@ export const LOS_PILOT_POS = Object.freeze({
   webglPos: Object.freeze([-28, 1.7, 110]),
 });
 
-export const RUNWAY_SPEC = Object.freeze({
-  northMin: -120,
-  northMax: 120,
-  lengthM: 240,
-  widthM: 18,
-  thresholdNorth: -120,
-  departureNorth: 120,
-});
+export { RUNWAY_SPEC };
 
 export const VTAIL_GEOMETRY = Object.freeze({
   wingspanM: 1.4,
@@ -255,17 +249,30 @@ void main() {
   vec3 N = normalize(vNormal);
   vec3 L = normalize(uSunDir);
   vec3 V = normalize(uCamPos - vWorldPos);
-  vec3 H = normalize(L + V);
+  vec3 LV = L + V;
+  vec3 H = length(LV) > 1e-4 ? normalize(LV) : N;
 
   float ndotl = max(dot(N, L), 0.0);
   float hemi = 0.5 + 0.5 * N.y;
 
   vec3 base = vColor * uTint.rgb;
   if (uRunwayMaterial > 0.5) {
-    vec2 texel = vWorldPos.xz * 22.0;
-    float grain = fract(sin(dot(floor(texel), vec2(12.9898, 78.233))) * 43758.5453);
+    vec2 texel = vWorldPos.xz * (uModernShading > 0.5 ? 12.0 : 22.0);
+    vec2 iuv = floor(texel);
+    float grain;
+    if (uModernShading > 0.5) {
+      vec2 fuv = fract(texel);
+      vec2 u = fuv * fuv * (3.0 - 2.0 * fuv);
+      float a = fract(sin(dot(iuv, vec2(12.9898, 78.233))) * 43758.5453);
+      float b = fract(sin(dot(iuv + vec2(1.0, 0.0), vec2(12.9898, 78.233))) * 43758.5453);
+      float c = fract(sin(dot(iuv + vec2(0.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
+      float d = fract(sin(dot(iuv + vec2(1.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
+      grain = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    } else {
+      grain = fract(sin(dot(iuv, vec2(12.9898, 78.233))) * 43758.5453);
+    }
     float detail = 1.0 - smoothstep(0.25, 1.0, max(fwidth(texel.x), fwidth(texel.y)));
-    base *= 1.0 + (grain - 0.5) * detail * 0.24;
+    base *= 1.0 + (grain - 0.5) * detail * (uModernShading > 0.5 ? 0.08 : 0.24);
   }
   float texAlpha = 1.0;
   if (uUseTexture > 0.5) {
@@ -295,9 +302,13 @@ void main() {
     float ndoth = max(dot(N, H), 0.0);
     float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
     float ggxD = a2 / max(3.14159265 * denom * denom, 1e-4);
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+    float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 4.0);
     vec3 specCol = vec3(1.0, 0.96, 0.88) * (ggxD * 0.085 * uSpecStrength * ndotl * sunVis);
-    vec3 rimCol = uFogColor * (fresnel * uFresnelStrength * (0.35 + 0.65 * hemi));
+    vec3 reflDir = reflect(-V, N);
+    float reflSky = smoothstep(-0.08, 0.22, reflDir.y);
+    vec3 envRefl = mix(vec3(0.09, 0.14, 0.09), pow(uFogColor, vec3(2.2)) * 1.25, reflSky);
+    envRefl = mix(envRefl, vec3(0.16, 0.38, 0.82), clamp(reflDir.y, 0.0, 1.0));
+    vec3 rimCol = envRefl * (fresnel * uFresnelStrength * (0.45 + 0.55 * hemi));
 
     vec3 sunCol = vec3(1.65, 1.54, 1.38) * (ndotl * sunVis);
     vec3 litLin = albedoLin * (skyAmb * 0.85 + sunCol) + specCol + rimCol + uEmissive * 1.15;
@@ -346,6 +357,7 @@ uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform float uMapStyle;
 uniform float uGraphicsQuality;
+uniform float uTime;
 uniform float uUseShadowMap;
 uniform float uShadowTexel;
 uniform sampler2D uShadowMap;
@@ -402,7 +414,9 @@ void main() {
   float dist = length(uCamPos - vWorldPos);
 
   vec2 patchCell = floor(xz / 25.0);
-  float patchTone = mix(hash21(patchCell), valueNoise(xz * 0.032), 0.78);
+  float patchTone = (uGraphicsQuality > 0.5 && uMapStyle > 0.5)
+    ? (0.68 * valueNoise(xz * 0.032) + 0.32 * valueNoise(xz * 0.011 + vec2(3.1, 1.7)))
+    : mix(hash21(patchCell), valueNoise(xz * 0.032), 0.78);
   vec3 grassA = (uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(0.20, 0.35, 0.16)
               : (uMapStyle > 2.5 ? vec3(0.21, 0.38, 0.18) : vec3(0.22, 0.39, 0.13));
   vec3 grassB = (uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(0.32, 0.44, 0.19)
@@ -411,8 +425,8 @@ void main() {
 
   if (uGraphicsQuality > 0.5 && uMapStyle > 0.5) {
     // Richer organic soil/meadow patches on enhanced maps
-    float macroNoise = valueNoise(xz * 0.009 + vec2(4.2, 9.1));
-    col = mix(col, vec3(0.24, 0.42, 0.15), macroNoise * 0.25);
+    float macroNoise = valueNoise(xz * 0.0085 + vec2(4.2, 9.1));
+    col = mix(col, vec3(0.23, 0.41, 0.15), macroNoise * 0.28);
     if (uMapStyle > 1.5 && uMapStyle < 2.5) {
       float scree = smoothstep(220.0, 480.0, length(xz * vec2(1.1, 0.65)));
       col = mix(col, vec3(0.34, 0.35, 0.28), scree * 0.45);
@@ -420,7 +434,7 @@ void main() {
   }
 
   float strip = 0.5 + 0.5 * sin(xz.x * 1.256637);
-  col = mix(col, col * vec3(1.06, 1.08, 1.02), strip * 0.22);
+  col = mix(col, col * vec3(1.06, 1.08, 1.02), strip * ((uGraphicsQuality > 0.5 && uMapStyle > 0.5) ? 0.12 : 0.22));
 
   float micro = valueNoise(xz * 0.75);
   float microFade = 1.0 - smoothstep(25.0, 120.0, dist);
@@ -428,8 +442,9 @@ void main() {
 
   float g5 = gridLine(xz, 5.0, 1.25) * (1.0 - smoothstep(45.0, 170.0, dist));
   float g25 = gridLine(xz, 25.0, 1.35) * (1.0 - smoothstep(140.0, 460.0, dist));
-  col = mix(col, vec3(0.35, 0.56, 0.20), g5 * ((uGraphicsQuality > 0.5 && uMapStyle > 0.5) ? 0.14 : 0.22));
-  col = mix(col, vec3(0.42, 0.63, 0.24), g25 * ((uGraphicsQuality > 0.5 && uMapStyle > 0.5) ? 0.18 : 0.28));
+  float gridVis = (uGraphicsQuality > 0.5 && uMapStyle > 0.5) ? 0.0 : 1.0;
+  col = mix(col, vec3(0.35, 0.56, 0.20), g5 * 0.22 * gridVis);
+  col = mix(col, vec3(0.42, 0.63, 0.24), g25 * 0.28 * gridVis);
 
   float dx = max(abs(xz.x) - 9.0, 0.0);
   float dz = max(abs(xz.y) - 120.0, 0.0);
@@ -437,16 +452,63 @@ void main() {
   float shoulder = 1.0 - smoothstep(0.5, 4.5, rwyDist);
   col = mix(col, vec3(0.27, 0.31, 0.25), shoulder * 0.55);
 
+  vec3 extraSpecLin = vec3(0.0);
   if (uMapStyle > 2.5) {
-    // Maltepe-Marmara coastline & Marmara Sea south of Başıbüyük campus (z > 290)
-    float coastWave = valueNoise(xz * 0.015) * 18.0;
-    float shoreMask = smoothstep(275.0, 292.0, xz.y + coastWave);
-    float seaMask = smoothstep(292.0, 315.0, xz.y + coastWave);
-    vec3 promenadeCol = vec3(0.66, 0.64, 0.58);
-    float ripple = valueNoise(xz * 0.14 + vec2(3.1, 7.4));
-    vec3 seaCol = mix(vec3(0.06, 0.23, 0.42), vec3(0.11, 0.36, 0.58), ripple);
-    col = mix(col, promenadeCol, shoreMask * (1.0 - seaMask) * 0.72);
-    col = mix(col, seaCol, seaMask);
+    // Maltepe-Marmara coastline & Marmara Sea south of Başıbüyük campus
+    vec3 promenadeCol = vec3(0.68, 0.66, 0.60);
+    if (uGraphicsQuality > 0.5) {
+      float coastZ = 286.0 + 7.5 * sin(xz.x * 0.0045) + 3.5 * cos(xz.x * 0.011);
+      float shoreMask = smoothstep(coastZ - 11.0, coastZ, xz.y);
+      float seaMask = smoothstep(coastZ, coastZ + 6.0, xz.y);
+      float surge = 0.7 * sin(xz.x * 0.09 + uTime * 1.4) + 0.4 * cos(xz.x * 0.21 - uTime * 1.1);
+      float foamBand = smoothstep(coastZ - 1.2 + surge, coastZ + 1.4 + surge, xz.y)
+                     * (1.0 - smoothstep(coastZ + 1.4 + surge, coastZ + 5.8 + surge, xz.y));
+      float roadZ = coastZ - 17.5;
+      float road = 1.0 - smoothstep(3.4, 4.1, abs(xz.y - roadZ));
+      float roadDash = (1.0 - smoothstep(0.08, 0.18, abs(xz.y - roadZ))) * step(0.55, fract(xz.x / 9.0));
+      float walk = 1.0 - smoothstep(1.5, 2.0, abs(xz.y - (coastZ - 7.5)));
+      float connector = (1.0 - smoothstep(1.7, 2.3, abs(xz.x + 54.5))) * step(70.0, xz.y) * step(xz.y, roadZ - 3.6);
+      col = mix(col, promenadeCol, max(shoreMask * (1.0 - seaMask) * 0.72, max(walk, connector)));
+      col = mix(col, vec3(0.22, 0.24, 0.27), road);
+      col = mix(col, vec3(0.88, 0.86, 0.74), roadDash);
+
+      // Multi-directional analytic swell + capillary wave derivatives (smooth, zero lattice blotches)
+      float detailFade = 1.0 - smoothstep(90.0, 560.0, dist);
+      float swellFade = 1.0 - smoothstep(260.0, 960.0, dist);
+      float p1 = dot(xz, vec2(0.18, 0.29)) + uTime * 1.15;
+      float p2 = dot(xz, vec2(-0.27, 0.19)) - uTime * 0.92;
+      float p3 = dot(xz, vec2(0.54, 0.41)) + uTime * 1.65;
+      float p4 = dot(xz, vec2(-0.48, 0.63)) - uTime * 1.42;
+      vec2 slope = vec2(0.0);
+      slope += vec2(0.18, 0.29) * cos(p1) * (0.16 * swellFade);
+      slope += vec2(-0.27, 0.19) * cos(p2) * (0.13 * swellFade);
+      slope += vec2(0.54, 0.41) * cos(p3) * (0.075 * detailFade);
+      slope += vec2(-0.48, 0.63) * cos(p4) * (0.065 * detailFade);
+      vec3 waveN = normalize(vec3(-slope.x, 1.0, -slope.y));
+      vec3 viewW = normalize(uCamPos - vWorldPos);
+      float waterFresnel = pow(clamp(1.0 - max(dot(waveN, viewW), 0.0), 0.0, 1.0), 4.0);
+      vec3 sunN = normalize(uSunDir);
+      vec3 waterHalf = normalize(sunN + viewW);
+      float waterSpec = pow(max(dot(waveN, waterHalf), 0.0), 140.0) * 0.95
+                      + pow(max(dot(waveN, waterHalf), 0.0), 28.0) * 0.12;
+      float depthTint = smoothstep(coastZ, coastZ + 95.0, xz.y);
+      float waveCrest = clamp(0.5 + 0.35 * sin(p1) + 0.25 * sin(p2), 0.0, 1.0);
+      vec3 shallowWater = vec3(0.09, 0.37, 0.52);
+      vec3 deepWater = mix(vec3(0.05, 0.22, 0.40), vec3(0.08, 0.30, 0.50), waveCrest);
+      vec3 baseSea = mix(shallowWater, deepWater, depthTint);
+      vec3 seaCol = mix(baseSea, uFogColor * 0.90, clamp(waterFresnel * 0.68, 0.0, 0.68));
+      seaCol = mix(seaCol, vec3(0.86, 0.91, 0.95), foamBand * 0.62);
+      col = mix(col, seaCol, seaMask);
+      extraSpecLin = vec3(1.0, 0.94, 0.80) * (waterSpec * seaMask * (1.0 - foamBand * 0.7));
+    } else {
+      float coastWave = valueNoise(xz * 0.015) * 18.0;
+      float shoreMask = smoothstep(275.0, 292.0, xz.y + coastWave);
+      float seaMask = smoothstep(292.0, 315.0, xz.y + coastWave);
+      float ripple = valueNoise(xz * 0.14 + vec2(3.1, 7.4));
+      vec3 seaCol = mix(vec3(0.06, 0.23, 0.42), vec3(0.11, 0.36, 0.58), ripple);
+      col = mix(col, promenadeCol, shoreMask * (1.0 - seaMask) * 0.72);
+      col = mix(col, seaCol, seaMask);
+    }
   }
 
   float ndotl = max(uSunDir.y, 0.0);
@@ -473,7 +535,7 @@ void main() {
     vec3 sunTint = (uMapStyle > 1.5 && uMapStyle < 2.5)
       ? vec3(1.62, 1.38, 1.08)
       : vec3(1.50, 1.44, 1.32);
-    vec3 litLin = colLin * (vec3(0.24, 0.30, 0.26) + sunTint * (ndotl * (1.0 - shadow)));
+    vec3 litLin = colLin * (vec3(0.24, 0.30, 0.26) + sunTint * (ndotl * (1.0 - shadow))) + extraSpecLin * (1.0 - shadow);
     float fogFactor = clamp(1.0 - exp(-uFogDensity * dist * dist), 0.0, 1.0);
     vec3 fogLin = pow(uFogColor, vec3(2.2));
     finalRgb = pow(acesGround(mix(litLin, fogLin, fogFactor)), vec3(1.0 / 2.2));
@@ -570,10 +632,16 @@ void main() {
     float cloudMask = smoothstep(0.50, 0.76, c) * smoothstep(0.03, 0.20, dir.y);
     vec3 cloudCol = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.98, 0.92), pow(sunCos, 4.0) * 0.5);
     if (uGraphicsQuality > 0.5 && uMapStyle > 0.5) {
+      vec2 sunOffset = normalize(vec2(uSunDir.x, uSunDir.z) + vec2(1e-4)) * 0.12;
+      float cLit = fbm(cloudUv + sunOffset);
       float cHigh = fbm(cloudUv * 2.1 - vec2(uTime * 0.002, 0.0));
-      float highMask = smoothstep(0.56, 0.82, cHigh) * smoothstep(0.08, 0.35, dir.y) * 0.32;
-      cloudCol = mix((uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(0.86, 0.84, 0.82) : vec3(0.84, 0.89, 0.96), vec3(1.0, 0.95, 0.86), pow(sunCos, 3.0) * 0.65);
-      skyCol = mix(skyCol, cloudCol, clamp(cloudMask * 0.72 + highMask, 0.0, 0.85));
+      float highMask = smoothstep(0.56, 0.82, cHigh) * smoothstep(0.08, 0.35, dir.y) * 0.28;
+      float rimLit = clamp((c - cLit) * 2.2 + 0.55, 0.0, 1.0);
+      vec3 shadowTint = (uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(0.74, 0.74, 0.76) : vec3(0.74, 0.81, 0.91);
+      vec3 highlightTint = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.84), pow(sunCos, 3.0) * 0.7);
+      cloudCol = mix(shadowTint, highlightTint, rimLit);
+      float hgGlow = pow(sunCos, 6.0) * 0.22 * (1.0 - smoothstep(0.15, 0.8, c));
+      skyCol = mix(skyCol, cloudCol + vec3(1.0, 0.92, 0.76) * hgGlow, clamp(cloudMask * 0.78 + highMask, 0.0, 0.88));
     } else {
       skyCol = mix(skyCol, cloudCol, cloudMask * 0.65);
     }
@@ -1472,7 +1540,8 @@ export function computeHudTelemetryModel(simState, scenarioObjects = null, camer
   const headingTowardPilot = Boolean(status.headingTowardPilot);
 
   const showStallOverlay = uiOptions?.showStallOverlay !== false;
-  const stallWarningText = stalled && showStallOverlay ? 'STALL UYARISI — BURNU İNDİR + GAZ VER!' : '';
+  const stallWarn = evaluateStallWarning(simState, { scenarioId: uiOptions?.scenarioId });
+  const stallWarningText = stallWarn.active && showStallOverlay ? stallWarn.hudText : '';
   const reverseCueText = mode === CAMERA_MODES.LOS && headingTowardPilot
     ? '⇄ TERS GELİŞ (Uçak Size Doğru)'
     : '';
@@ -1483,6 +1552,12 @@ export function computeHudTelemetryModel(simState, scenarioObjects = null, camer
   m.altitudeAglM = altAglM;
   m.verticalSpeedMs = verticalSpeedMs;
   m.aoaDeg = aoaDeg;
+  m.sideslipDeg = finiteOr(vel.sideslipDeg, 0);
+  m.flightPathPitchDeg = finiteOr(vel.flightPathPitchDeg, pitchDeg);
+  m.flightPathDriftDeg = finiteOr(vel.flightPathDriftDeg, 0);
+  m.headwindMs = finiteOr(vel.headwindMs, 0);
+  m.crosswindMs = finiteOr(vel.crosswindMs, 0);
+  m.stallProximity = clamp(finiteOr(vel.stallProximity, 0), 0, 1);
   m.rollDeg = rollDeg;
   m.pitchDeg = pitchDeg;
   m.yawDeg = yawDeg;
@@ -1494,6 +1569,9 @@ export function computeHudTelemetryModel(simState, scenarioObjects = null, camer
   m.stallSpeed1gMs = finiteOr(status.stallSpeed1gMs, 14.64);
   m.lowSpeed = lowSpeed;
   m.stallWarningText = stallWarningText;
+  m.stallDirection = stallWarn.direction;
+  m.stallThrustAvailable = stallWarn.thrustAvailable;
+  m.stallWarningKind = stallWarn.kind;
   m.targetBearingDeg = targetBearingDeg;
   m.targetRelBearingDeg = targetRelBearingDeg;
   m.targetDistanceM = targetDistanceM;
@@ -1815,6 +1893,48 @@ function pushSphere(b, cx, cy, cz, r, latSegs, lonSegs, col) {
       const a = start + lat * stride + lon;
       const c = a + stride;
       b.idx.push(a, c, a + 1, a + 1, c, c + 1);
+    }
+  }
+}
+
+function pushConeY(b, cx, cy0, cy1, cz, r0, r1, segs, colBot, colTop = colBot) {
+  const ring0 = [];
+  const ring1 = [];
+  const dy = cy1 - cy0;
+  const dr = r0 - r1;
+  const nyTilt = dr / Math.max(1e-4, Math.hypot(dy, dr));
+  const horizTilt = Math.sqrt(Math.max(0, 1 - nyTilt * nyTilt));
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    ring0.push([cx + ca * r0, cy0, cz + sa * r0, ca * horizTilt, nyTilt, sa * horizTilt]);
+    ring1.push([cx + ca * r1, cy1, cz + sa * r1, ca * horizTilt, nyTilt, sa * horizTilt]);
+  }
+  for (let i = 0; i < segs; i++) {
+    const j = (i + 1) % segs;
+    const a0 = ring0[i], a1 = ring0[j], b1 = ring1[j], b0 = ring1[i];
+    const i0 = pushVertex(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], colBot[0], colBot[1], colBot[2]);
+    const i1 = pushVertex(b, a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], colBot[0], colBot[1], colBot[2]);
+    const i2 = pushVertex(b, b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], colTop[0], colTop[1], colTop[2]);
+    const i3 = pushVertex(b, b0[0], b0[1], b0[2], b0[3], b0[4], b0[5], colTop[0], colTop[1], colTop[2]);
+    b.idx.push(i0, i1, i2, i0, i2, i3);
+  }
+  if (r0 > 1e-4) {
+    const cIdx = pushVertex(b, cx, cy0, cz, 0, -1, 0, colBot[0], colBot[1], colBot[2]);
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const v0 = pushVertex(b, ring0[j][0], cy0, ring0[j][2], 0, -1, 0, colBot[0], colBot[1], colBot[2]);
+      const v1 = pushVertex(b, ring0[i][0], cy0, ring0[i][2], 0, -1, 0, colBot[0], colBot[1], colBot[2]);
+      b.idx.push(cIdx, v0, v1);
+    }
+  }
+  if (r1 > 1e-4) {
+    const cIdx = pushVertex(b, cx, cy1, cz, 0, 1, 0, colTop[0], colTop[1], colTop[2]);
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const v0 = pushVertex(b, ring1[i][0], cy1, ring1[i][2], 0, 1, 0, colTop[0], colTop[1], colTop[2]);
+      const v1 = pushVertex(b, ring1[j][0], cy1, ring1[j][2], 0, 1, 0, colTop[0], colTop[1], colTop[2]);
+      b.idx.push(cIdx, v0, v1);
     }
   }
 }
@@ -2403,9 +2523,10 @@ function buildRadarDishData() {
 
 function buildPerimeterTreesData(valley = false) {
   const b = createMeshBuilder();
-  const trunkCol = [0.34, 0.22, 0.14];
-  const foliageA = valley ? [0.11, 0.26, 0.14] : [0.15, 0.34, 0.15];
-  const foliageB = valley ? [0.16, 0.33, 0.17] : [0.22, 0.43, 0.19];
+  const trunkCol = [0.32, 0.20, 0.12];
+  const foliageDark = valley ? [0.09, 0.22, 0.12] : [0.12, 0.28, 0.13];
+  const foliageA = valley ? [0.12, 0.28, 0.14] : [0.16, 0.36, 0.16];
+  const foliageB = valley ? [0.18, 0.36, 0.18] : [0.23, 0.46, 0.20];
   let seed = valley ? 0x91827364 : 0x13572468;
   const rnd = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
@@ -2422,16 +2543,15 @@ function buildPerimeterTreesData(valley = false) {
     for (let i = 0; i < count; i++) {
       const tx = cx + (rnd() - 0.5) * 2 * rx;
       const tz = cz + (rnd() - 0.5) * 2 * rz;
-      // Keep well clear of runway, buildings & approach/LOS corridors
       if (Math.abs(tx) < 72 && Math.abs(tz) < 185) continue;
       if (tx > 55 && tx < 120 && tz > -65 && tz < -15) continue;
-      const h = (valley ? 6.5 : 5.2) + rnd() * 5.0;
-      const rCanopy = 1.6 + rnd() * 1.3;
+      const h = (valley ? 6.8 : 5.4) + rnd() * 5.2;
+      const rCanopy = 1.7 + rnd() * 1.3;
       const fCol = rnd() > 0.5 ? foliageA : foliageB;
-      pushBox(b, tx, h * 0.22, tz, 0.28, h * 0.22, 0.28, trunkCol);
-      // 2-tier layered pine crown
-      pushBox(b, tx, h * 0.55, tz, rCanopy, h * 0.22, rCanopy, fCol);
-      pushBox(b, tx, h * 0.85, tz, rCanopy * 0.62, h * 0.22, rCanopy * 0.62, fCol);
+      pushConeY(b, tx, 0, h * 0.40, tz, 0.26, 0.20, 6, trunkCol);
+      pushConeY(b, tx, h * 0.26, h * 0.62, tz, rCanopy, rCanopy * 0.42, 6, foliageDark, fCol);
+      pushConeY(b, tx, h * 0.50, h * 0.82, tz, rCanopy * 0.78, rCanopy * 0.28, 6, foliageDark, fCol);
+      pushConeY(b, tx, h * 0.70, h * 1.04, tz, rCanopy * 0.48, 0.04, 6, fCol);
     }
   }
   return b;
@@ -2439,49 +2559,73 @@ function buildPerimeterTreesData(valley = false) {
 
 function buildAlpineMountainsData(valley = false) {
   const b = createMeshBuilder();
-  const segs = 56;
-  const rings = valley ? [520, 780, 1180] : [760, 980, 1240];
-  const baseCol = valley ? [0.18, 0.29, 0.18] : [0.22, 0.35, 0.23];
-  const rockCol = valley ? [0.40, 0.40, 0.42] : [0.36, 0.40, 0.42];
-  const snowCol = [0.90, 0.93, 0.96];
+  const segs = 64;
+  const radii = valley ? [500, 650, 820, 1020, 1240, 1440] : [700, 860, 1040, 1220, 1380];
+  const nr = radii.length;
+  const ringProfile = valley ? [0.0, 0.48, 0.96, 1.0, 0.62, 0.0] : [0.0, 0.55, 1.0, 0.68, 0.0];
+  const baseCol = valley ? [0.16, 0.28, 0.17] : [0.20, 0.34, 0.22];
+  const slopeCol = valley ? [0.27, 0.33, 0.24] : [0.28, 0.38, 0.28];
+  const rockCol = valley ? [0.43, 0.43, 0.46] : [0.40, 0.44, 0.47];
+  const snowCol = [0.92, 0.95, 0.98];
 
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2;
-    const a1 = ((i + 1) / segs) * Math.PI * 2;
-    const am = 0.5 * (a0 + a1);
-    const dirFactor = valley ? (0.45 + 0.95 * Math.pow(Math.abs(Math.cos(am)), 1.6)) : 1.0;
-    const hPeak = (valley ? 75 : 32) * dirFactor + (valley ? 55 : 28) * Math.abs(Math.sin(am * 3.0 + 0.5)) + (valley ? 35 : 16) * Math.max(0, Math.cos(am * 7.0 - 1.1));
-    const snowMix = clamp((hPeak - (valley ? 75 : 42)) / 38, 0, 1);
-    const pCol = [
-      lerp(rockCol[0], snowCol[0], snowMix),
-      lerp(rockCol[1], snowCol[1], snowMix),
-      lerp(rockCol[2], snowCol[2], snowMix),
-    ];
+  const ridgeH = (a, ri) => {
+    const prof = ringProfile[ri];
+    if (prof <= 0) return 0;
+    const baseAmp = valley ? (0.45 + 0.90 * Math.pow(Math.abs(Math.cos(a)), 1.5)) : 1.0;
+    const n1 = Math.sin(a * 3.0 + 0.6) * 0.5 + 0.5;
+    const n2 = Math.sin(a * 7.0 - 1.3 + ri * 0.5) * 0.5 + 0.5;
+    const n3 = Math.cos(a * 13.0 + 2.1 - ri * 0.4) * 0.5 + 0.5;
+    const peak = (valley ? 115 : 58) * baseAmp * (0.40 + 0.36 * n1 + 0.16 * n2 + 0.08 * n3);
+    return peak * prof;
+  };
 
-    const p0 = [Math.cos(a0) * rings[0], 0, Math.sin(a0) * rings[0]];
-    const p1 = [Math.cos(a1) * rings[0], 0, Math.sin(a1) * rings[0]];
-    const pm = [Math.cos(am) * rings[1], hPeak, Math.sin(am) * rings[1]];
-    const o0 = [Math.cos(a0) * rings[2], 0, Math.sin(a0) * rings[2]];
-    const o1 = [Math.cos(a1) * rings[2], 0, Math.sin(a1) * rings[2]];
-
-    const i0 = pushVertex(b, p0[0], p0[1], p0[2], -Math.cos(am), 0.38, -Math.sin(am), baseCol[0], baseCol[1], baseCol[2]);
-    const i1 = pushVertex(b, p1[0], p1[1], p1[2], -Math.cos(am), 0.38, -Math.sin(am), baseCol[0], baseCol[1], baseCol[2]);
-    const im = pushVertex(b, pm[0], pm[1], pm[2], -Math.cos(am), 0.72, -Math.sin(am), pCol[0], pCol[1], pCol[2]);
-    b.idx.push(i0, im, i1);
-
-    const k0 = pushVertex(b, o0[0], o0[1], o0[2], Math.cos(am), 0.38, Math.sin(am), baseCol[0], baseCol[1], baseCol[2]);
-    const k1 = pushVertex(b, o1[0], o1[1], o1[2], Math.cos(am), 0.38, Math.sin(am), baseCol[0], baseCol[1], baseCol[2]);
-    b.idx.push(k1, im, k0);
+  const verts = [];
+  for (let ri = 0; ri < nr; ri++) {
+    const r = radii[ri];
+    const row = [];
+    for (let si = 0; si <= segs; si++) {
+      const a = (si / segs) * Math.PI * 2;
+      const y = ridgeH(a, ri);
+      const da = 0.03;
+      const dHda = (ridgeH(a + da, ri) - ridgeH(a - da, ri)) / (2 * da * r);
+      const rPrev = radii[Math.max(0, ri - 1)];
+      const rNext = radii[Math.min(nr - 1, ri + 1)];
+      const dHdr = (ridgeH(a, Math.min(nr - 1, ri + 1)) - ridgeH(a, Math.max(0, ri - 1))) / Math.max(1, rNext - rPrev);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const nxRaw = -dHdr * ca + dHda * sa;
+      const nyRaw = 1.0;
+      const nzRaw = -dHdr * sa - dHda * ca;
+      const invLen = 1 / Math.hypot(nxRaw, nyRaw, nzRaw);
+      const elev = clamp(y / (valley ? 110 : 54), 0, 1);
+      const col = elev < 0.35
+        ? baseCol.map((c, k) => lerp(c, slopeCol[k], elev / 0.35))
+        : elev < 0.72
+          ? slopeCol.map((c, k) => lerp(c, rockCol[k], (elev - 0.35) / 0.37))
+          : rockCol.map((c, k) => lerp(c, snowCol[k], (elev - 0.72) / 0.28));
+      const yPos = ringProfile[ri] <= 0 ? -0.5 : y;
+      row.push(pushVertex(b, ca * r, yPos, sa * r, nxRaw * invLen, nyRaw * invLen, nzRaw * invLen, col[0], col[1], col[2]));
+    }
+    verts.push(row);
+  }
+  for (let ri = 0; ri < nr - 1; ri++) {
+    for (let si = 0; si < segs; si++) {
+      const a0 = verts[ri][si];
+      const a1 = verts[ri][si + 1];
+      const b0 = verts[ri + 1][si];
+      const b1 = verts[ri + 1][si + 1];
+      b.idx.push(a0, b0, a1, a1, b0, b1);
+    }
   }
   return b;
 }
 
 function buildPapiHousingData() {
   const b = createMeshBuilder();
-  const metal = [0.22, 0.25, 0.30];
+  const metal = [0.18, 0.21, 0.26];
+  const hood = [0.11, 0.13, 0.17];
   for (let i = 0; i < 4; i++) {
     const x = -16.8 + i * 1.25;
-    pushBox(b, x, 0.28, 82.0, 0.42, 0.26, 0.45, metal);
+    pushBox(b, x, 0.28, 82.0, 0.46, 0.28, 0.45, hood, metal);
     pushBox(b, x, 0.14, 82.0, 0.08, 0.14, 0.08, [0.45, 0.48, 0.52]);
   }
   return b;
@@ -2489,7 +2633,39 @@ function buildPapiHousingData() {
 
 function buildPapiLampData() {
   const b = createMeshBuilder();
-  pushBox(b, 0, 0, 0, 0.26, 0.15, 0.05, [1, 1, 1]);
+  pushBox(b, 0, 0, 0, 0.30, 0.16, 0.05, [1, 1, 1]);
+  return b;
+}
+
+function buildMarmaraAlsHardwareData() {
+  const b = createMeshBuilder();
+  const pole = [0.34, 0.38, 0.44];
+  const hood = [0.14, 0.16, 0.20];
+  // Low-profile centerline approach stanchions & dark glare hoods leading in from +Z south
+  for (let i = 1; i <= 7; i++) {
+    const z = -RUNWAY_SPEC.thresholdNorth + 9 * i;
+    const halfBar = i === 4 ? 3 : 0;
+    for (let j = -halfBar; j <= halfBar; j++) {
+      const lx = j * 1.6;
+      pushBox(b, lx, 0.14, z, 0.04, 0.14, 0.04, pole);
+      pushBox(b, lx, 0.29, z - 0.03, 0.22, 0.12, 0.08, hood);
+    }
+  }
+  return b;
+}
+
+function buildMarmaraAlsLampsData() {
+  const b = createMeshBuilder();
+  const lamp = [1, 0.97, 0.88];
+  // Forward-facing (+Z) warm white approach lamp lenses (separate from hardware so hoods stay dark)
+  for (let i = 1; i <= 7; i++) {
+    const z = -RUNWAY_SPEC.thresholdNorth + 9 * i;
+    const halfBar = i === 4 ? 3 : 0;
+    for (let j = -halfBar; j <= halfBar; j++) {
+      const lx = j * 1.6;
+      pushBox(b, lx, 0.29, z + 0.06, 0.18, 0.09, 0.03, lamp);
+    }
+  }
   return b;
 }
 
@@ -2580,27 +2756,26 @@ function buildMarmaraCampusData() {
   pushBox(b, -42, 6.5, -104, 0.10, 6.5, 0.10, white);
   pushBox(b, -40.7, 12.1, -104, 1.3, 0.85, 0.05, marmaraNavy); // Marmara Flag
 
-  // Külliye Camii (Campus Mosque: x = -114, z = -88) — Ana Kubbe + 4 Köşe Kubbesi + Çift Minare
+  // Külliye Camii (Campus Mosque: x = -114, z = -88) — Ana Kubbe + 4 Köşe Kubbesi + Çift Silindirik Minare
   const mx = -114, mz = -88;
   pushQuad(b, [mx - 18, 0.02, mz + 18], [mx + 18, 0.02, mz + 18], [mx + 18, 0.02, mz - 18], [mx - 18, 0.02, mz - 18], plazaStone[0], plazaStone[1], plazaStone[2]);
   pushBox(b, mx, 5.5, mz, 11.5, 5.5, 11.5, stoneWarm);
-  pushBox(b, mx, 11.8, mz, 8.8, 1.4, 8.8, stoneTrim); // Octagonal drum base
-  pushSphere(b, mx, 13.0, mz, 7.8, 8, 14, domeLead); // Main central lead dome
-  pushBox(b, mx, 21.6, mz, 0.20, 1.1, 0.20, goldCol); // Golden finial (alem)
+  pushBox(b, mx, 11.8, mz, 8.8, 1.4, 8.8, stoneTrim);
+  pushSphere(b, mx, 13.0, mz, 7.8, 10, 18, domeLead);
+  pushBox(b, mx, 21.6, mz, 0.20, 1.1, 0.20, goldCol);
   for (const sx of [-7.8, 7.8]) {
     for (const sz of [-7.8, 7.8]) {
-      pushSphere(b, mx + sx, 11.4, mz + sz, 2.7, 6, 10, domeLead);
+      pushSphere(b, mx + sx, 11.4, mz + sz, 2.7, 7, 12, domeLead);
     }
   }
-  // Twin minarets with şerefe balconies & conical spires
   for (const sz of [-13.2, 13.2]) {
     const mnx = mx + 11.5, mnz = mz + sz;
     pushBox(b, mnx, 2.5, mnz, 1.45, 2.5, 1.45, stoneTrim);
-    pushBox(b, mnx, 15.0, mnz, 0.92, 10.5, 0.92, stoneWarm);
-    pushBox(b, mnx, 22.0, mnz, 1.38, 0.45, 1.38, stoneTrim); // Şerefe 1
-    pushBox(b, mnx, 26.5, mnz, 1.25, 0.42, 1.25, stoneTrim); // Şerefe 2
-    pushBox(b, mnx, 29.8, mnz, 0.65, 3.2, 0.65, domeLead);
-    pushBox(b, mnx, 33.4, mnz, 0.14, 0.85, 0.14, goldCol);
+    pushConeY(b, mnx, 5.0, 26.8, mnz, 1.05, 0.90, 10, stoneWarm);
+    pushConeY(b, mnx, 21.6, 22.4, mnz, 1.48, 1.48, 10, stoneTrim);
+    pushConeY(b, mnx, 26.1, 26.8, mnz, 1.32, 1.32, 10, stoneTrim);
+    pushConeY(b, mnx, 26.8, 33.2, mnz, 0.95, 0.05, 10, domeLead);
+    pushBox(b, mnx, 33.8, mnz, 0.12, 0.75, 0.12, goldCol);
   }
 
   // Kampüs Spor Kompleksi (x = +38, z = +48..+92, cleanly east of runway & south of East Towers)
@@ -2631,19 +2806,19 @@ function buildMarmaraCampusData() {
 
 function buildMarmaraTreesData() {
   const b = createMeshBuilder();
-  const trunkCol = [0.34, 0.22, 0.14];
-  const cypress = [0.09, 0.25, 0.13];
-  const pine = [0.16, 0.36, 0.16];
+  const trunkCol = [0.32, 0.20, 0.12];
+  const cypressDark = [0.08, 0.21, 0.11];
+  const cypress = [0.11, 0.28, 0.14];
+  const pine = [0.16, 0.37, 0.16];
   let seed = 0x557799BB;
   const rnd = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
-  // Tall Mediterranean cypresses lining campus avenues + Başıbüyük green belt
   for (let z = -110; z <= 65; z += 18) {
     for (const x of [-62, -110]) {
-      pushBox(b, x, 1.4, z, 0.24, 1.4, 0.24, trunkCol);
-      pushBox(b, x, 4.8, z, 0.95, 2.8, 0.95, cypress);
+      pushConeY(b, x, 0, 2.6, z, 0.22, 0.16, 6, trunkCol);
+      pushConeY(b, x, 1.8, 7.6, z, 1.05, 0.08, 6, cypressDark, cypress);
     }
   }
   const clusters = [
@@ -2660,9 +2835,9 @@ function buildMarmaraTreesData() {
       const h = 5.5 + rnd() * 4.5;
       const rCanopy = 1.6 + rnd() * 1.1;
       const col = rnd() > 0.35 ? pine : cypress;
-      pushBox(b, tx, h * 0.22, tz, 0.26, h * 0.22, 0.26, trunkCol);
-      pushBox(b, tx, h * 0.58, tz, rCanopy, h * 0.24, rCanopy, col);
-      pushBox(b, tx, h * 0.86, tz, rCanopy * 0.58, h * 0.20, rCanopy * 0.58, col);
+      pushConeY(b, tx, 0, h * 0.38, tz, 0.24, 0.18, 6, trunkCol);
+      pushConeY(b, tx, h * 0.26, h * 0.64, tz, rCanopy, rCanopy * 0.40, 6, cypressDark, col);
+      pushConeY(b, tx, h * 0.52, h * 1.02, tz, rCanopy * 0.72, 0.06, 6, cypressDark, col);
     }
   }
   return b;
@@ -2670,41 +2845,74 @@ function buildMarmaraTreesData() {
 
 function buildMarmaraHorizonData() {
   const b = createMeshBuilder();
-  const segs = 56;
-  const aydosBase = [0.19, 0.33, 0.18];
-  const aydosPeak = [0.29, 0.42, 0.27];
-  const adalarCol = [0.22, 0.32, 0.30];
-  const adalarPeak = [0.36, 0.44, 0.40];
+  const segs = 64;
+  const radii = [660, 820, 1000, 1200, 1420];
+  const nr = radii.length;
+  const ringProfile = [0.0, 0.52, 1.0, 0.65, 0.0];
+  const aydosBase = [0.18, 0.32, 0.17];
+  const aydosPeak = [0.30, 0.43, 0.28];
+  const adalarCol = [0.22, 0.31, 0.32];
+  const adalarPeak = [0.36, 0.44, 0.44];
 
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2;
-    const a1 = ((i + 1) / segs) * Math.PI * 2;
-    const am = 0.5 * (a0 + a1);
-    const isSouthSea = Math.sin(am) > 0.30; // +Z south = Marmara Sea & Prens Adaları
-    const r0 = isSouthSea ? 820 : 680;
-    const rm = isSouthSea ? 980 : 880;
-    const r1 = isSouthSea ? 1160 : 1140;
-    const hPeak = isSouthSea
-      ? 24 * Math.max(0, Math.sin(am * 6.0 + 0.4)) + 10 * Math.max(0, Math.cos(am * 11.0))
-      : 38 + 30 * Math.abs(Math.sin(am * 3.0 - 0.6)) + 14 * Math.max(0, Math.cos(am * 6.0));
-    if (hPeak < 6) continue;
-    const cBase = isSouthSea ? adalarCol : aydosBase;
-    const cPeak = isSouthSea ? adalarPeak : aydosPeak;
+  const ridgeH = (a, ri) => {
+    const prof = ringProfile[ri];
+    if (prof <= 0) return 0;
+    const seaBlend = smoothstep(0.08, 0.38, Math.sin(a));
+    const hill = 0.48 + 0.32 * (Math.sin(a * 3.0 - 0.6) * 0.5 + 0.5) + 0.20 * (Math.cos(a * 6.0 + 0.4) * 0.5 + 0.5);
+    const landH = 64 * hill * prof;
+    // Sculpted Princes' Islands silhouette rising smoothly across distant southern horizon
+    const island = Math.max(0, Math.sin((a - 0.35) * 5.2)) * (0.65 + 0.35 * Math.cos(a * 9.0));
+    const seaH = 28 * island * prof;
+    return lerp(landH, seaH, seaBlend);
+  };
 
-    const p0 = [Math.cos(a0) * r0, 0, Math.sin(a0) * r0];
-    const p1 = [Math.cos(a1) * r0, 0, Math.sin(a1) * r0];
-    const pm = [Math.cos(am) * rm, hPeak, Math.sin(am) * rm];
-    const o0 = [Math.cos(a0) * r1, 0, Math.sin(a0) * r1];
-    const o1 = [Math.cos(a1) * r1, 0, Math.sin(a1) * r1];
-
-    const i0 = pushVertex(b, p0[0], p0[1], p0[2], -Math.cos(am), 0.38, -Math.sin(am), cBase[0], cBase[1], cBase[2]);
-    const i1 = pushVertex(b, p1[0], p1[1], p1[2], -Math.cos(am), 0.38, -Math.sin(am), cBase[0], cBase[1], cBase[2]);
-    const im = pushVertex(b, pm[0], pm[1], pm[2], -Math.cos(am), 0.72, -Math.sin(am), cPeak[0], cPeak[1], cPeak[2]);
-    b.idx.push(i0, im, i1);
-
-    const k0 = pushVertex(b, o0[0], o0[1], o0[2], Math.cos(am), 0.38, Math.sin(am), cBase[0], cBase[1], cBase[2]);
-    const k1 = pushVertex(b, o1[0], o1[1], o1[2], Math.cos(am), 0.38, Math.sin(am), cBase[0], cBase[1], cBase[2]);
-    b.idx.push(k1, im, k0);
+  const verts = [];
+  const heights = [];
+  for (let ri = 0; ri < nr; ri++) {
+    const r = radii[ri];
+    const row = [];
+    const hRow = [];
+    for (let si = 0; si <= segs; si++) {
+      const a = (si / segs) * Math.PI * 2;
+      const y = ridgeH(a, ri);
+      const da = 0.03;
+      const dHda = (ridgeH(a + da, ri) - ridgeH(a - da, ri)) / (2 * da * r);
+      const rPrev = radii[Math.max(0, ri - 1)];
+      const rNext = radii[Math.min(nr - 1, ri + 1)];
+      const dHdr = (ridgeH(a, Math.min(nr - 1, ri + 1)) - ridgeH(a, Math.max(0, ri - 1))) / Math.max(1, rNext - rPrev);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const nxRaw = -dHdr * ca + dHda * sa;
+      const nyRaw = 1.0;
+      const nzRaw = -dHdr * sa - dHda * ca;
+      const invLen = 1 / Math.hypot(nxRaw, nyRaw, nzRaw);
+      const seaBlend = smoothstep(0.08, 0.38, sa);
+      const cBase = aydosBase.map((c, k) => lerp(c, adalarCol[k], seaBlend));
+      const cPeak = aydosPeak.map((c, k) => lerp(c, adalarPeak[k], seaBlend));
+      const t = clamp(y / lerp(60, 26, seaBlend), 0, 1);
+      const col = cBase.map((c, k) => lerp(c, cPeak[k], t));
+      const yPos = y < 0.25 ? -0.8 : y;
+      hRow.push(y);
+      row.push(pushVertex(b, ca * r, yPos, sa * r, nxRaw * invLen, nyRaw * invLen, nzRaw * invLen, col[0], col[1], col[2]));
+    }
+    verts.push(row);
+    heights.push(hRow);
+  }
+  for (let ri = 0; ri < nr - 1; ri++) {
+    for (let si = 0; si < segs; si++) {
+      if (
+        heights[ri][si] < 0.25 &&
+        heights[ri][si + 1] < 0.25 &&
+        heights[ri + 1][si] < 0.25 &&
+        heights[ri + 1][si + 1] < 0.25
+      ) {
+        continue;
+      }
+      const a0 = verts[ri][si];
+      const a1 = verts[ri][si + 1];
+      const b0 = verts[ri + 1][si];
+      const b1 = verts[ri + 1][si + 1];
+      b.idx.push(a0, b0, a1, a1, b0, b1);
+    }
   }
   return b;
 }
@@ -2942,6 +3150,17 @@ export class VTailRenderer {
     this._propAngleRad = 0;
     this._propAngleL = 0;
     this._propAngleR = 0;
+    this._wasOnGroundFx = true;
+    this._fxMax = 64;
+    this._fxCursor = 0;
+    this._fxTrailTimer = 0;
+    this._fxSlots = Array.from({ length: 64 }, () => ({
+      active: false, kind: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 1, size: 0.2,
+    }));
+    this._fxVerts = new Float32Array(64 * 4 * 11);
+    this._camEyeScratch = [0, 0, 0];
+    this._camTargetScratch = [0, 0, 0];
+    this._vec3Scratch = [0, 0, 0];
 
     // Pre-allocated scratch matrices/vectors/state (zero per-frame GC churn)
     this._mProj = mat4Identity();
@@ -3075,6 +3294,7 @@ export class VTailRenderer {
         useShadowMap: gl.getUniformLocation(this._progGround, 'uUseShadowMap'),
         shadowTexel: gl.getUniformLocation(this._progGround, 'uShadowTexel'),
         shadowMap: gl.getUniformLocation(this._progGround, 'uShadowMap'),
+        time: gl.getUniformLocation(this._progGround, 'uTime'),
       };
       if (this._uGround.shadowMap !== null && this._uGround.shadowMap !== undefined) {
         gl.uniform1i(this._uGround.shadowMap, 1);
@@ -3122,6 +3342,10 @@ export class VTailRenderer {
       this._meshMarmaraCampus = this._uploadMesh(gl, buildMarmaraCampusData());
       this._meshMarmaraTrees = this._uploadMesh(gl, buildMarmaraTreesData());
       this._meshMarmaraHorizon = this._uploadMesh(gl, buildMarmaraHorizonData());
+      this._meshMarmaraAlsHardware = this._uploadMesh(gl, buildMarmaraAlsHardwareData());
+      this._meshMarmaraAlsLamps = this._uploadMesh(gl, buildMarmaraAlsLampsData());
+      this._fxSmokeTex = this._createSmokeTexture(gl);
+      this._effectsMesh = this._createEffectsMesh(gl);
       this._meshWindsockMast = this._uploadMesh(gl, buildWindsockMastData());
       this._meshWindsockSegs = [
         this._uploadMesh(gl, buildWindsockSegmentData(0.18, 0.158, 0.34, [0.98, 0.45, 0.09])),
@@ -3325,6 +3549,71 @@ export class VTailRenderer {
     return tex;
   }
 
+  _createSmokeTexture(gl) {
+    const tex = gl.createTexture();
+    this._textures.push(tex);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const size = 32;
+    const pixels = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      const ny = (y + 0.5) / size * 2 - 1;
+      for (let x = 0; x < size; x++) {
+        const nx = (x + 0.5) / size * 2 - 1;
+        const r2 = nx * nx + ny * ny;
+        const falloff = r2 >= 1 ? 0 : (1 - r2) * (1 - r2);
+        const idx = (y * size + x) * 4;
+        pixels[idx] = 255;
+        pixels[idx + 1] = 255;
+        pixels[idx + 2] = 255;
+        pixels[idx + 3] = Math.round(falloff * 240);
+      }
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
+  _createEffectsMesh(gl) {
+    const vao = gl.createVertexArray();
+    this._vaos.push(vao);
+    gl.bindVertexArray(vao);
+
+    const vbo = gl.createBuffer();
+    this._buffers.push(vbo);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._fxVerts.byteLength, gl.DYNAMIC_DRAW ?? gl.STATIC_DRAW);
+    const sizes = [3, 3, 3, 2];
+    const offsets = [0, 12, 24, 36];
+    for (let loc = 0; loc < 4; loc++) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, sizes[loc], gl.FLOAT, false, 44, offsets[loc]);
+    }
+
+    const ebo = gl.createBuffer();
+    this._buffers.push(ebo);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    const indices = new Uint16Array(this._fxMax * 6);
+    for (let q = 0; q < this._fxMax; q++) {
+      const b = q * 4;
+      const o = q * 6;
+      indices[o] = b; indices[o + 1] = b + 1; indices[o + 2] = b + 2;
+      indices[o + 3] = b; indices[o + 4] = b + 2; indices[o + 5] = b + 3;
+    }
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+
+    return {
+      vbo,
+      meshView: { vao, count: 0, indexType: gl.UNSIGNED_SHORT },
+    };
+  }
+
   _createModernRunwayTexture(gl) {
     const tex = gl.createTexture();
     this._textures.push(tex);
@@ -3334,26 +3623,37 @@ export class VTailRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
+    const applyAniso = () => {
+      const aniso = gl.getExtension?.('EXT_texture_filter_anisotropic');
+      if (aniso && aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT && aniso.TEXTURE_MAX_ANISOTROPY_EXT) {
+        const maxA = Number(gl.getParameter?.(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 4;
+        gl.texParameterf?.(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxA));
+      }
+    };
+
     const doc = globalThis.document;
     if (doc && typeof doc.createElement === 'function') {
       const c = doc.createElement('canvas');
-      c.width = 512;
-      c.height = 1024;
+      c.width = 1024;
+      c.height = 2048;
       const ctx = c.getContext?.('2d');
       if (ctx) {
-        // Textured brushed asphalt surface
+        // Textured brushed asphalt surface (1024x2048 crisp aggregate + scaled ICAO markings)
         ctx.fillStyle = '#232830';
-        ctx.fillRect(0, 0, 512, 1024);
+        ctx.fillRect(0, 0, 1024, 2048);
         let seed = 0x41F29A1B;
-        for (let i = 0; i < 4000; i++) {
+        for (let i = 0; i < 9000; i++) {
           seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-          const x = (seed % 512);
+          const x = (seed % 1024);
           seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-          const y = (seed % 1024);
+          const y = (seed % 2048);
           const v = 30 + (seed & 31);
           ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-          ctx.fillRect(x, y, 2, 3);
+          ctx.fillRect(x, y, 1, 2);
         }
+
+        ctx.save();
+        ctx.scale(2, 2);
         // Subtle longitudinal tire skid marks in touchdown zones
         const drawSkids = (yStart, yEnd) => {
           const grad = ctx.createLinearGradient(0, yStart, 0, yEnd);
@@ -3398,9 +3698,11 @@ export class VTailRenderer {
         ctx.rotate(Math.PI);
         ctx.fillText('18', 0, 0);
         ctx.restore();
+        ctx.restore();
 
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
         gl.generateMipmap(gl.TEXTURE_2D);
+        applyAniso();
         gl.bindTexture(gl.TEXTURE_2D, null);
         return tex;
       }
@@ -3409,6 +3711,7 @@ export class VTailRenderer {
     const fallback = new Uint8Array([38, 42, 48, 255, 38, 42, 48, 255, 38, 42, 48, 255, 38, 42, 48, 255]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, fallback);
     gl.generateMipmap(gl.TEXTURE_2D);
+    applyAniso();
     gl.bindTexture(gl.TEXTURE_2D, null);
     return tex;
   }
@@ -3556,7 +3859,7 @@ export class VTailRenderer {
   }
 
   setMap(mapId) {
-    if (!AIRFIELD_MAPS[mapId]) return false;
+    if (typeof mapId !== 'string' || !Object.hasOwn(AIRFIELD_MAPS, mapId)) return false;
     this.mapId = mapId;
     return true;
   }
@@ -3566,7 +3869,7 @@ export class VTailRenderer {
   }
 
   setGraphicsQuality(quality) {
-    if (!GRAPHICS_QUALITIES[quality]) return false;
+    if (typeof quality !== 'string' || !Object.hasOwn(GRAPHICS_QUALITIES, quality)) return false;
     this.graphicsQuality = quality;
     return true;
   }
@@ -3772,18 +4075,56 @@ export class VTailRenderer {
 
     const gl = this.gl;
     const aspect = this.cssWidth / Math.max(1, this.cssHeight);
-    const mapCfg = AIRFIELD_MAPS[this.mapId] || AIRFIELD_MAPS.classic;
+    const mapCfg = Object.hasOwn(AIRFIELD_MAPS, this.mapId) ? AIRFIELD_MAPS[this.mapId] : AIRFIELD_MAPS.classic;
     this._vSunDir[0] = mapCfg.sunDir[0]; this._vSunDir[1] = mapCfg.sunDir[1]; this._vSunDir[2] = mapCfg.sunDir[2];
     this._vFogColor[0] = mapCfg.fogColor[0]; this._vFogColor[1] = mapCfg.fogColor[1]; this._vFogColor[2] = mapCfg.fogColor[2];
     gl.clearColor(this._vFogColor[0], this._vFogColor[1], this._vFogColor[2], 1.0);
 
-    mat4Perspective(this._camState.fovDeg * DEG2RAD, aspect, this._camState.near, this._camState.far, this._mProj);
-    mat4LookAt(this._camState.eye, this._camState.target, this._camState.up, this._mView);
+    const vel = simState?.velocity;
+    const rawTas = Number(vel?.airspeedMs);
+    const tas = Number.isFinite(rawTas) ? clamp(rawTas, 0, 120) : 0;
+    const rawStallProx = Number(vel?.stallProximity);
+    const stallProx = Number.isFinite(rawStallProx) ? clamp(rawStallProx, 0, 1) : 0;
+    const onGroundFx = Boolean(simState?.status?.onGround);
+    const isChaseOrFpv = this.cameraMode === CAMERA_MODES.CHASE || this.cameraMode === CAMERA_MODES.FPV;
+
+    const speedFov = isChaseOrFpv ? clamp((tas - 22) * (3.6 / 23), 0, 3.8) : 0;
+    const effFovDeg = clamp((Number.isFinite(this._camState.fovDeg) ? this._camState.fovDeg : 54) + speedFov, 8, 78);
+
+    this._camEyeScratch[0] = this._camState.eye[0];
+    this._camEyeScratch[1] = this._camState.eye[1];
+    this._camEyeScratch[2] = this._camState.eye[2];
+    this._camTargetScratch[0] = this._camState.target[0];
+    this._camTargetScratch[1] = this._camState.target[1];
+    this._camTargetScratch[2] = this._camState.target[2];
+
+    if (isChaseOrFpv && !impact && tas > 2) {
+      let shakeX = 0;
+      let shakeY = 0;
+      if (onGroundFx) {
+        const rollAmp = 0.010 * clamp((tas - 2) / 18, 0, 1);
+        shakeY = rollAmp * (Math.sin(this._timeS * 145) + 0.5 * Math.sin(this._timeS * 231));
+      } else if (stallProx > 0.55) {
+        const stAmp = 0.020 * clamp((stallProx - 0.55) / 0.45, 0, 1) * clamp(tas / 16, 0, 1);
+        shakeY = stAmp * Math.sin(this._timeS * 62);
+        shakeX = stAmp * 0.65 * Math.cos(this._timeS * 89);
+      }
+      if (shakeX !== 0 || shakeY !== 0) {
+        const tgtFactor = this.cameraMode === CAMERA_MODES.FPV ? 1.0 : 0.35;
+        this._camEyeScratch[0] += shakeX;
+        this._camEyeScratch[1] += shakeY;
+        this._camTargetScratch[0] += shakeX * tgtFactor;
+        this._camTargetScratch[1] += shakeY * tgtFactor;
+      }
+    }
+
+    mat4Perspective(effFovDeg * DEG2RAD, aspect, this._camState.near, this._camState.far, this._mProj);
+    mat4LookAt(this._camEyeScratch, this._camTargetScratch, this._camState.up, this._mView);
     mat4Multiply(this._mProj, this._mView, this._mViewProj);
 
-    this._vCamPos[0] = this._camState.eye[0];
-    this._vCamPos[1] = this._camState.eye[1];
-    this._vCamPos[2] = this._camState.eye[2];
+    this._vCamPos[0] = this._camEyeScratch[0];
+    this._vCamPos[1] = this._camEyeScratch[1];
+    this._vCamPos[2] = this._camEyeScratch[2];
 
     const useModernLighting = Boolean(this.graphicsQuality === 'advanced' && mapCfg.modernShading > 0.5);
     const useShadowMap = Boolean(this._hasShadowFbo && useModernLighting);
@@ -3803,7 +4144,7 @@ export class VTailRenderer {
     gl.useProgram(this._progSky);
     gl.depthMask(false);
     mat4Identity(this._mModel);
-    mat4Translate(this._mModel, this._camState.eye, this._mModel);
+    mat4Translate(this._mModel, this._camEyeScratch, this._mModel);
     gl.uniformMatrix4fv(this._uSky.viewProj, false, this._mViewProj);
     gl.uniformMatrix4fv(this._uSky.model, false, this._mModel);
     gl.uniform3fv(this._uSky.sunDir, this._vSunDir);
@@ -3840,6 +4181,9 @@ export class VTailRenderer {
     if (this._uGround.useShadowMap !== null && this._uGround.useShadowMap !== undefined) {
       gl.uniform1f(this._uGround.useShadowMap, useShadowMap ? 1.0 : 0.0);
       gl.uniform1f(this._uGround.shadowTexel, 1.0 / this._shadowSize);
+    }
+    if (this._uGround.time !== null && this._uGround.time !== undefined) {
+      gl.uniform1f(this._uGround.time, this._timeS);
     }
     gl.bindVertexArray(this._meshGround.vao);
     gl.drawElements(gl.TRIANGLES, this._meshGround.count, this._meshGround.indexType, 0);
@@ -3889,6 +4233,8 @@ export class VTailRenderer {
       this._drawMainMesh(gl, this._meshMarmaraCampus, this._mModel, WHITE_TINT, ZERO_EMISSIVE, useModernLighting ? 32 : 20, useModernLighting ? 0.24 : 0.14, false, useModernLighting ? 0.18 : 0.0);
       if (useModernLighting) {
         this._drawMainMesh(gl, this._meshMarmaraTrees, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 6, 0.04, false);
+        this._drawMainMesh(gl, this._meshMarmaraAlsHardware, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 18, 0.22, false);
+        this._drawMainMesh(gl, this._meshMarmaraAlsLamps, this._mModel, WHITE_TINT, this._papiWhiteEmissive, 12, 0.08, false);
       }
 
       mat4Identity(this._mModel);
@@ -3896,7 +4242,8 @@ export class VTailRenderer {
       const papiStates = computePapiLights(simState?.pose);
       for (let i = 0; i < 4; i++) {
         const isWhite = papiStates[i];
-        mat4Translate(this._mModel, [-16.8 + i * 1.25, 0.28, 82.46], this._mPart);
+        this._vec3Scratch[0] = -16.8 + i * 1.25; this._vec3Scratch[1] = 0.28; this._vec3Scratch[2] = 82.46;
+        mat4Translate(this._mModel, this._vec3Scratch, this._mPart);
         this._drawMainMesh(
           gl,
           this._meshPapiLamp,
@@ -3932,7 +4279,8 @@ export class VTailRenderer {
       }
 
       // Rotating ATC radar atop tower at [-44, 14.85, 12]
-      mat4Translate(this._mModel, [-44, 14.85, 12], this._mPart);
+      this._vec3Scratch[0] = -44; this._vec3Scratch[1] = 14.85; this._vec3Scratch[2] = 12;
+      mat4Translate(this._mModel, this._vec3Scratch, this._mPart);
       mat4RotateY(this._mPart, (this._timeS * 0.9) % (Math.PI * 2), this._mPart);
       this._drawMainMesh(gl, this._meshModernRadar, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.45, false, 0.20);
 
@@ -3942,7 +4290,8 @@ export class VTailRenderer {
       const papiStates = computePapiLights(simState?.pose);
       for (let i = 0; i < 4; i++) {
         const isWhite = papiStates[i];
-        mat4Translate(this._mModel, [-16.8 + i * 1.25, 0.28, 82.46], this._mPart);
+        this._vec3Scratch[0] = -16.8 + i * 1.25; this._vec3Scratch[1] = 0.28; this._vec3Scratch[2] = 82.46;
+        mat4Translate(this._mModel, this._vec3Scratch, this._mPart);
         this._drawMainMesh(
           gl,
           this._meshPapiLamp,
@@ -4327,7 +4676,8 @@ export class VTailRenderer {
       this._drawMainMesh(gl, this._meshPropBlades, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
     }
 
-    // 7. Scenario Gates & Target Beacon (transparent blended pass)
+    // 7. Atmospheric Effects, Scenario Gates & Target Beacon (transparent blended pass)
+    this._stepAndRenderEffects(gl, simState, dt, useModernLighting);
     this._renderScenarioObjects(gl);
     if (impact) this._drawCrashEffect(gl, impact, this._timeS - this._impactStart);
 
@@ -4335,27 +4685,30 @@ export class VTailRenderer {
     const hudModel = computeHudTelemetryModel(
       simState,
       this.scenarioObjects,
-      this.getCameraInfo(),
+      this._camState,
       uiOptions,
       this._hudModel
     );
 
     let lockInfoInput = this.scenarioObjects.lockInfo;
-    if (lockInfoInput && lockInfoInput.active && lockInfoInput.distanceM === null && targetUav) {
-      const pPos = isFiniteVec3(simState?.pose?.webglPos)
-        ? simState.pose.webglPos
-        : aerospaceToWebgl(simState?.pose);
-      const tPos = targetUav.webglPos;
-      const dist = Math.hypot(tPos[0] - pPos[0], tPos[1] - pPos[1], tPos[2] - pPos[2]);
-      lockInfoInput = { ...lockInfoInput, distanceM: dist };
+    let lockModel = null;
+    if (lockInfoInput && lockInfoInput.active) {
+      if (lockInfoInput.distanceM === null && targetUav) {
+        const pPos = isFiniteVec3(simState?.pose?.webglPos)
+          ? simState.pose.webglPos
+          : aerospaceToWebgl(simState?.pose);
+        const tPos = targetUav.webglPos;
+        const dist = Math.hypot(tPos[0] - pPos[0], tPos[1] - pPos[1], tPos[2] - pPos[2]);
+        lockInfoInput = { ...lockInfoInput, distanceM: dist };
+      }
+      lockModel = computeLockHudModel(
+        lockInfoInput,
+        targetUav,
+        this._mViewProj,
+        this.cssWidth,
+        this.cssHeight
+      );
     }
-    const lockModel = computeLockHudModel(
-      lockInfoInput,
-      targetUav,
-      this._mViewProj,
-      this.cssWidth,
-      this.cssHeight
-    );
     this._drawHudOverlay(hudModel, lockModel);
     if (impact && this.hudCtx) {
       const ctx = this.hudCtx, w = this.cssWidth, h = this.cssHeight;
@@ -4373,6 +4726,136 @@ export class VTailRenderer {
       ctx.fillText(simState.status.crashReason + ' · Uçuşu Sıfırla', w / 2, h * 0.66 + 22, w - 12);
       ctx.restore();
     }
+  }
+
+  _spawnFx(kind, x, y, z, vx, vy, vz, maxAge, size) {
+    const s = this._fxSlots[this._fxCursor];
+    this._fxCursor = (this._fxCursor + 1) % this._fxMax;
+    s.active = true;
+    s.kind = kind;
+    s.x = x; s.y = y; s.z = z;
+    s.vx = vx; s.vy = vy; s.vz = vz;
+    s.age = 0;
+    s.maxAge = maxAge;
+    s.size = size;
+  }
+
+  _stepAndRenderEffects(gl, simState, dt, useModernLighting) {
+    const onGround = Boolean(simState?.status?.onGround);
+    const prevGround = this._wasOnGroundFx;
+    this._wasOnGroundFx = onGround;
+
+    if (!useModernLighting || !this._effectsMesh || !this._fxSmokeTex || typeof gl.bufferSubData !== 'function') {
+      return;
+    }
+
+    const impact = Boolean(simState?.status?.impact || simState?.status?.crashed);
+    const rawTas = Number(simState?.velocity?.airspeedMs);
+    const tas = Number.isFinite(rawTas) ? clamp(rawTas, 0, 120) : 0;
+    const rawAoa = Number(simState?.velocity?.aoaDeg);
+    const aoa = Number.isFinite(rawAoa) ? Math.abs(rawAoa) : 0;
+    const rawLoadG = Number(simState?.velocity?.gForce ?? simState?.velocity?.loadFactorG);
+    const loadG = Number.isFinite(rawLoadG) ? Math.abs(rawLoadG) : 1;
+    const rawStall = Number(simState?.velocity?.stallProximity);
+    const stallProx = Number.isFinite(rawStall) ? clamp(rawStall, 0, 1) : 0;
+
+    if (simState?.pose) {
+      buildAircraftBasisMatrix(simState.pose, this._mTmpA);
+      const px = this._mTmpA[12], py = this._mTmpA[13], pz = this._mTmpA[14];
+      if (Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)) {
+        if (!prevGround && onGround && !impact && tas > 6) {
+          const count = 6;
+          for (let i = 0; i < count; i++) {
+            const ang = (i / count) * Math.PI * 2;
+            this._spawnFx(1, px + 0.16 * Math.cos(ang), Math.max(0.08, py - 0.12), pz + 0.16 * Math.sin(ang),
+              0.75 * Math.cos(ang), 0.35 + (i % 3) * 0.12, 0.75 * Math.sin(ang), 0.65, 0.32);
+          }
+        }
+        const highLoad = !onGround && !impact && tas > 20 && (aoa > 6.5 || loadG > 1.8 || stallProx > 0.48);
+        this._fxTrailTimer += dt;
+        if (highLoad && this._fxTrailTimer >= 0.035) {
+          this._fxTrailTimer = 0;
+          const halfSpan = this._geom.wingspanM * 0.5;
+          const mountY = this._geom.wingMount === 'high' ? 0.040 : this._geom.wingMount === 'low' ? -0.032 : 0.0;
+          const rx = this._mTmpA[0], ry = this._mTmpA[1], rz = this._mTmpA[2];
+          const ux = this._mTmpA[4], uy = this._mTmpA[5], uz = this._mTmpA[6];
+          this._spawnFx(0, px - rx * halfSpan + ux * mountY, py - ry * halfSpan + uy * mountY, pz - rz * halfSpan + uz * mountY,
+            0, 0.08, 0, 0.42, 0.14);
+          this._spawnFx(0, px + rx * halfSpan + ux * mountY, py + ry * halfSpan + uy * mountY, pz + rz * halfSpan + uz * mountY,
+            0, 0.08, 0, 0.42, 0.14);
+        } else if (!highLoad) {
+          this._fxTrailTimer = 0;
+        }
+      }
+    }
+
+    const crx = this._mView[0], cry = this._mView[4], crz = this._mView[8];
+    const cux = this._mView[1], cuy = this._mView[5], cuz = this._mView[9];
+    let activeCount = 0;
+    let o = 0;
+    const verts = this._fxVerts;
+
+    for (let i = 0; i < this._fxMax; i++) {
+      const s = this._fxSlots[i];
+      if (!s.active) continue;
+      s.age += dt;
+      if (s.age >= s.maxAge) {
+        s.active = false;
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.z += s.vz * dt;
+      const frac = s.age / s.maxAge;
+      const rad = s.size * (0.45 + 1.15 * Math.sin(Math.PI * frac));
+      const r = s.kind === 1 ? 0.86 : 0.94;
+      const g = s.kind === 1 ? 0.87 : 0.96;
+      const b = s.kind === 1 ? 0.88 : 1.00;
+      const dxR = crx * rad, dyR = cry * rad, dzR = crz * rad;
+      const dxU = cux * rad, dyU = cuy * rad, dzU = cuz * rad;
+
+      // v0 (-R, -U)
+      verts[o++] = s.x - dxR - dxU; verts[o++] = s.y - dyR - dyU; verts[o++] = s.z - dzR - dzU;
+      verts[o++] = 0; verts[o++] = 1; verts[o++] = 0;
+      verts[o++] = r; verts[o++] = g; verts[o++] = b;
+      verts[o++] = 0; verts[o++] = 0;
+      // v1 (+R, -U)
+      verts[o++] = s.x + dxR - dxU; verts[o++] = s.y + dyR - dyU; verts[o++] = s.z + dzR - dzU;
+      verts[o++] = 0; verts[o++] = 1; verts[o++] = 0;
+      verts[o++] = r; verts[o++] = g; verts[o++] = b;
+      verts[o++] = 1; verts[o++] = 0;
+      // v2 (+R, +U)
+      verts[o++] = s.x + dxR + dxU; verts[o++] = s.y + dyR + dyU; verts[o++] = s.z + dzR + dzU;
+      verts[o++] = 0; verts[o++] = 1; verts[o++] = 0;
+      verts[o++] = r; verts[o++] = g; verts[o++] = b;
+      verts[o++] = 1; verts[o++] = 1;
+      // v3 (-R, +U)
+      verts[o++] = s.x - dxR + dxU; verts[o++] = s.y - dyR + dyU; verts[o++] = s.z - dzR + dzU;
+      verts[o++] = 0; verts[o++] = 1; verts[o++] = 0;
+      verts[o++] = r; verts[o++] = g; verts[o++] = b;
+      verts[o++] = 0; verts[o++] = 1;
+
+      activeCount++;
+    }
+
+    if (activeCount === 0) return;
+
+    const tex0 = typeof gl.TEXTURE0 === 'number' ? gl.TEXTURE0 : 0x84C0;
+    gl.useProgram(this._progMain);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.activeTexture(tex0);
+    gl.bindTexture(gl.TEXTURE_2D, this._fxSmokeTex);
+    gl.uniform1i(this._uMain.tex, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._effectsMesh.vbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts.subarray(0, activeCount * 44));
+    mat4Identity(this._mModel);
+    this._tintScratch[0] = 1; this._tintScratch[1] = 1; this._tintScratch[2] = 1; this._tintScratch[3] = 0.36;
+    this._effectsMesh.meshView.count = activeCount * 6;
+    this._drawMainMesh(gl, this._effectsMesh.meshView, this._mModel, this._tintScratch, ZERO_EMISSIVE, 2, 0.0, true, 0.0);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
   _drawCrashEffect(gl, impact, age) {
@@ -4420,7 +4903,7 @@ export class VTailRenderer {
     this._lightEyeScratch[1] = Math.max(20, mapCfg.sunDir[1] * 140);
     this._lightEyeScratch[2] = pz + mapCfg.sunDir[2] * 140;
 
-    mat4Ortho(-95, 95, -95, 95, 10, 340, this._mLightProj);
+    mat4Ortho(-75, 75, -75, 75, 10, 320, this._mLightProj);
     mat4LookAt(this._lightEyeScratch, this._lightTargetScratch, DEFAULT_UNIT_AXIS_Y, this._mLightView);
     mat4Multiply(this._mLightProj, this._mLightView, this._mLightViewProj);
 
@@ -4704,6 +5187,33 @@ export class VTailRenderer {
     ctx.restore();
   }
 
+  _drawSlipBall(ctx, cx, y, sideslipDeg, compact = false) {
+    const bw = compact ? 92 : 114;
+    const bh = 14;
+    const bx = cx - bw * 0.5;
+    ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
+    ctx.fillRect(bx, y, bw, bh);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, y, bw, bh);
+
+    // Center coordination brackets
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, y + 1); ctx.lineTo(cx - 7, y + bh - 1);
+    ctx.moveTo(cx + 7, y + 1); ctx.lineTo(cx + 7, y + bh - 1);
+    ctx.stroke();
+
+    const beta = clamp(Number.isFinite(sideslipDeg) ? sideslipDeg : 0, -18, 18);
+    const ballX = cx + (beta / 18) * (bw * 0.5 - 8);
+    const ballY = y + bh * 0.5;
+    ctx.fillStyle = Math.abs(beta) > 6 ? '#facc15' : '#f8fafc';
+    ctx.beginPath();
+    ctx.arc(ballX, ballY, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   _drawMinimalHud(ctx, w, h, m) {
     const modeLabel = m.cameraMode === CAMERA_MODES.LOS
       ? 'YER GÖZLEMCİSİ (LOS)'
@@ -4758,7 +5268,9 @@ export class VTailRenderer {
     }
 
     if (m.stallWarningText) {
-      const stallW = Math.min(390, Math.max(160, w - 24));
+      ctx.font = 'bold 13px Consolas, monospace';
+      const measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(m.stallWarningText).width : m.stallWarningText.length * 8;
+      const stallW = Math.min(w - 24, Math.max(390, Math.ceil(measuredW) + 28));
       const stallY = compact ? (m.reverseCueText ? 110 : 76) : (w < 860 && m.reverseCueText ? 82 : 52);
       ctx.fillStyle = 'rgba(127, 29, 29, 0.82)';
       ctx.fillRect(w * 0.5 - stallW * 0.5, stallY, stallW, 30);
@@ -4766,7 +5278,6 @@ export class VTailRenderer {
       ctx.strokeRect(w * 0.5 - stallW * 0.5, stallY, stallW, 30);
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fecaca';
-      ctx.font = 'bold 13px Consolas, monospace';
       ctx.fillText(m.stallWarningText, w * 0.5, stallY + 15);
     }
 
@@ -4782,6 +5293,13 @@ export class VTailRenderer {
       ctx.fillStyle = isCrit ? '#fecaca' : '#fde68a';
       ctx.font = 'bold 12px Consolas, monospace';
       ctx.fillText(m.damageWarningText, w * 0.5, dmgY + 14);
+    }
+
+    if (!compact && h >= 320 && !m.crashed) {
+      let slipY = h - 30;
+      if (m.bannerText) slipY = Math.min(slipY, h - 62);
+      if (m.damageWarningText) slipY = Math.min(slipY, (m.bannerText ? h - 96 : h - 64));
+      this._drawSlipBall(ctx, w * 0.5, slipY, m.sideslipDeg, false);
     }
 
     if (m.bannerText) {
@@ -4801,15 +5319,19 @@ export class VTailRenderer {
     const cx = w * 0.5;
     const cy = h * 0.5 + 8;
     const pxPerDeg = 3.2;
-
-    // 1. Clipped Artificial Horizon Pitch Ladder
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(w * 0.16, 44, w * 0.68, h - 96);
-    ctx.clip();
-
+    const compact = w < 530;
+    const arcR = Math.min(w, h) * 0.31;
+    const barY = compact ? h - 86 : h - 84;
+    const ladderTop = Math.max(76, Math.round(cy - arcR + 26));
+    const ladderBot = Math.max(ladderTop + 40, barY - 6);
     const rollRad = -m.rollDeg * DEG2RAD;
     const pitchShift = clamp(m.pitchDeg * pxPerDeg, -240, 240);
+
+    // 1. Clipped Artificial Horizon Pitch Ladder (bounded strictly between Bank Roll Arc and AoA Bar)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(w * 0.16, ladderTop, w * 0.68, ladderBot - ladderTop);
+    ctx.clip();
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -4864,8 +5386,40 @@ export class VTailRenderer {
     ctx.restore();
     ctx.restore();
 
+    // 1b. Flight Path Vector (─o─) in wider central clip below target pill & above AoA bar
+    if (m.airspeedMs > 2.5) {
+      const fpvTop = 74;
+      const fpvH = Math.max(40, barY - 6 - fpvTop);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(w * 0.16, fpvTop, w * 0.68, fpvH);
+      ctx.clip();
+      ctx.translate(cx, cy);
+      ctx.rotate(rollRad);
+
+      const fpx = clamp(m.flightPathDriftDeg || 0, -35, 35) * pxPerDeg;
+      const fpy = clamp(pitchShift - (m.flightPathPitchDeg || 0) * pxPerDeg, -240, 240);
+      ctx.strokeStyle = 'rgba(10, 16, 25, 0.85)';
+      ctx.lineWidth = 3.8;
+      ctx.beginPath();
+      ctx.arc(fpx, fpy, 6.5, 0, Math.PI * 2);
+      ctx.moveTo(fpx - 17, fpy); ctx.lineTo(fpx - 6.5, fpy);
+      ctx.moveTo(fpx + 6.5, fpy); ctx.lineTo(fpx + 17, fpy);
+      ctx.moveTo(fpx, fpy - 6.5); ctx.lineTo(fpx, fpy - 13);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(fpx, fpy, 6.5, 0, Math.PI * 2);
+      ctx.moveTo(fpx - 17, fpy); ctx.lineTo(fpx - 6.5, fpy);
+      ctx.moveTo(fpx + 6.5, fpy); ctx.lineTo(fpx + 17, fpy);
+      ctx.moveTo(fpx, fpy - 6.5); ctx.lineTo(fpx, fpy - 13);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 2. Semicircular Bank Roll Arc (with ±55° SELF_LEVELLED markers)
-    const arcR = Math.min(w, h) * 0.31;
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
@@ -4915,6 +5469,37 @@ export class VTailRenderer {
     ctx.lineTo(cx, cy + 12); ctx.lineTo(cx + 18, cy);
     ctx.lineTo(cx + 56, cy);
     ctx.stroke();
+
+    // 3b. Naval-style AoA Indexer Chevrons (left of waterline when airborne/moving)
+    if (m.airspeedMs > 4) {
+      const ix = cx - 76;
+      const aoaRatio = m.aoaDeg / Math.max(1, m.stallAlphaDeg || 13);
+      const isFast = aoaRatio < 0.55;
+      const isOnSpeed = aoaRatio >= 0.55 && aoaRatio <= 0.78;
+      const isSlow = aoaRatio > 0.78;
+      ctx.fillStyle = 'rgba(10, 16, 25, 0.62)';
+      ctx.fillRect(ix - 8, cy - 22, 16, 44);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ix - 8, cy - 22, 16, 44);
+      // Top down-chevron (fast / trim nose-up)
+      ctx.fillStyle = isFast ? '#fbbf24' : 'rgba(148, 163, 184, 0.30)';
+      ctx.beginPath();
+      ctx.moveTo(ix - 4, cy - 17); ctx.lineTo(ix + 4, cy - 17); ctx.lineTo(ix, cy - 9);
+      ctx.closePath();
+      ctx.fill();
+      // Center donut/dot (on-speed)
+      ctx.fillStyle = isOnSpeed ? '#4ade80' : 'rgba(148, 163, 184, 0.30)';
+      ctx.beginPath();
+      ctx.arc(ix, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      // Bottom up-chevron (slow / pre-stall)
+      ctx.fillStyle = isSlow ? '#ef4444' : 'rgba(148, 163, 184, 0.30)';
+      ctx.beginPath();
+      ctx.moveTo(ix - 4, cy + 17); ctx.lineTo(ix + 4, cy + 17); ctx.lineTo(ix, cy + 9);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // 4. Top Heading Ribbon & Runway/Target Arrow
     ctx.fillStyle = 'rgba(10, 16, 25, 0.72)';
@@ -4977,7 +5562,6 @@ export class VTailRenderer {
     ctx.font = 'bold 11px Consolas, monospace';
     ctx.fillText(`${m.targetLabel} ${arrowDir} ${m.targetDistanceM.toFixed(0)} m`, cx, 59);
 
-    const compact = w < 500;
     const tapeH = compact ? Math.max(80, h - 134) : Math.max(80, h - 122);
 
     // 5. Left Airspeed Tape (m/s + km/h + Stall Band)
@@ -4995,10 +5579,9 @@ export class VTailRenderer {
       null
     );
 
-    // 7. AoA & Stall Bar + Stall Banner
+    // 7. AoA & Stall Bar + Slip Ball + Stall Banner
     const barW = compact ? Math.min(196, Math.max(120, w - 208)) : 196;
     const barX = cx - barW * 0.5;
-    const barY = compact ? h - 86 : h - 74;
     ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
     ctx.fillRect(barX, barY, barW, 24);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
@@ -5013,8 +5596,12 @@ export class VTailRenderer {
     ctx.textAlign = 'center';
     ctx.fillText(`AoA ${m.aoaDeg.toFixed(1)}° / ${m.stallAlphaDeg}° • GAZ %${m.throttlePct}`, cx, barY + 9);
 
+    if (!compact) {
+      this._drawSlipBall(ctx, cx, h - 56, m.sideslipDeg, false);
+    }
+
       const dmgW = Math.min(380, Math.max(160, w - 24));
-      const dmgY = compact ? h - 116 : h - 106;
+      const dmgY = compact ? h - 116 : h - 114;
       if (m.damageWarningText && !m.crashed) {
         const isCrit = m.damageSeverity === 'crit';
         ctx.fillStyle = isCrit ? 'rgba(127, 29, 29, 0.85)' : 'rgba(120, 53, 15, 0.85)';
@@ -5029,21 +5616,27 @@ export class VTailRenderer {
       }
 
       if (m.stallWarningText) {
-      const stallW = Math.min(410, Math.max(160, w - 24));
+      ctx.font = compact ? 'bold 12px Consolas, monospace' : 'bold 14px Consolas, monospace';
+      const measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(m.stallWarningText).width : m.stallWarningText.length * 8.4;
+      const stallW = Math.min(w - 24, Math.max(410, Math.ceil(measuredW) + 28));
       ctx.fillStyle = 'rgba(127, 29, 29, 0.85)';
       ctx.fillRect(cx - stallW * 0.5, 78, stallW, 32);
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 2;
       ctx.strokeRect(cx - stallW * 0.5, 78, stallW, 32);
       ctx.fillStyle = '#fecaca';
-      ctx.font = compact ? 'bold 12px Consolas, monospace' : 'bold 14px Consolas, monospace';
       ctx.fillText(m.stallWarningText, cx, 94);
     }
 
     // 8. Bottom Telemetry Badges (stack cleanly when w < 500 to prevent overlap)
     const geTag = m.inGroundEffect ? ' • YER ETKİSİ' : '';
     const leftText = `${m.fcStateName} • ${m.fcModeName}`;
-    const rightText = `FPV • RÜZGAR ${m.windSpeedMs.toFixed(1)} m/s${geTag}`;
+    const windTag = m.windSpeedMs > 0.4
+      ? ` ${m.windSpeedMs.toFixed(1)} (${m.headwindMs >= 0 ? 'K' : 'A'}${Math.abs(m.headwindMs).toFixed(0)} Y${Math.abs(m.crosswindMs).toFixed(0)})`
+      : ` ${m.windSpeedMs.toFixed(1)} m/s`;
+    const rightText = compact
+      ? `FPV • RÜZGAR ${m.windSpeedMs.toFixed(1)} m/s${geTag}`
+      : `FPV • RÜZ${windTag}${geTag}`;
 
     if (compact) {
       const badgeH = 22;
@@ -5070,11 +5663,11 @@ export class VTailRenderer {
     } else {
       ctx.fillStyle = 'rgba(10, 16, 25, 0.78)';
       ctx.fillRect(12, h - 38, 224, 28);
-      ctx.fillRect(w - 246, h - 38, 234, 28);
+      ctx.fillRect(w - 274, h - 38, 262, 28);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
       ctx.lineWidth = 1;
       ctx.strokeRect(12, h - 38, 224, 28);
-      ctx.strokeRect(w - 246, h - 38, 234, 28);
+      ctx.strokeRect(w - 274, h - 38, 262, 28);
 
       ctx.font = 'bold 11px Consolas, monospace';
       ctx.textAlign = 'left';

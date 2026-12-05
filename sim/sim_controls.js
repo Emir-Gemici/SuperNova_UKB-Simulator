@@ -109,8 +109,10 @@ export function cloneDefaultControls() {
   return structuredClone(DEFAULT_SIM_CONTROLS);
 }
 
+const VALID_KEY_CODE_RE = /^[A-Za-z][A-Za-z0-9]{0,23}$/;
+
 function validCode(code, fallback) {
-  return typeof code === 'string' && code.length > 0 && code.length <= 24 ? code : fallback;
+  return typeof code === 'string' && VALID_KEY_CODE_RE.test(code) ? code : fallback;
 }
 
 function validIdx(n, lo, hi, fallback) {
@@ -279,7 +281,7 @@ export function mapRcChannelsForSim(rawCh, rcCfg = DEFAULT_SIM_CONTROLS.rc) {
 }
 
 export function formatKeyCode(code) {
-  if (!code) return 'Atanmamış';
+  if (typeof code !== 'string' || !code) return 'Atanmamış';
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
   const names = {
@@ -293,5 +295,5 @@ export function formatKeyCode(code) {
     ControlRight: 'Sağ Ctrl',
     Space: 'Boşluk',
   };
-  return names[code] || code;
+  return Object.hasOwn(names, code) ? names[code] : code;
 }

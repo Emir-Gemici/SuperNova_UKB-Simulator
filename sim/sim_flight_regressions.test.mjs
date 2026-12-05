@@ -753,6 +753,22 @@ test('Flying-wing pitch stays symmetric with differential roll; source disarm co
   assert.deepEqual(sim.getBlackbox(), log);
 });
 
+test('A source handover discards pending failsafe frames before the new transmitter arms', () => {
+  const sim = new VTailFlightSim('runway', {realismMode: 'pilot'});
+  sim.setInput({failsafe: true, lostComms: true, armedSwitch: false});
+  sim.step(0.01);
+  sim.disarm();
+  sim.setInput({armedSwitch: true, modePos: 1, throttle: 0});
+  for (let i = 0; i < 8; i++) {
+    sim.step(0.005);
+    assert.ok(['DISARMED', 'RATE'].includes(sim.getState().fc.stateName));
+  }
+  assert.equal(sim.getState().fc.stateName, 'RATE');
+  sim.setInput({failsafe: true});
+  sim.step(0.03);
+  assert.equal(sim.getState().fc.stateName, 'FAILSAFE');
+});
+
 test('Building contact uses only the installed motors and empennage', () => {
   const p = {wingspanM: 1.4, meanChordM: 0.25, gearHeightM: 0.08, gearType: 'belly_handlaunch', vTailDihedralDeg: 45};
   function hit(east, up, bankSign, motorLayout, tailType, extra = {}) {

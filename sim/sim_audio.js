@@ -1,4 +1,9 @@
 // Local Web Audio synthesis. Zero external assets; creates AudioContext lazily on user gesture.
+function finiteOr(v, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export class FlightAudio {
   constructor(createContext = () => new (globalThis.AudioContext || globalThis.webkitAudioContext)()) {
     this.createContext = createContext;
@@ -8,6 +13,7 @@ export class FlightAudio {
     this.volume = 1.0;
     this.lastArmed = null;
     this.burst = null;
+    this.wasOnGround = null;
   }
 
   build() {
@@ -122,6 +128,7 @@ export class FlightAudio {
     this.silence();
     this.crashed = false;
     this.lastArmed = null;
+    this.wasOnGround = null;
   }
 
   playCue(freqs, stepS = 0.065) {
@@ -169,11 +176,37 @@ export class FlightAudio {
     burst.stop(t + 0.8);
   }
 
+  playTouchdown(sinkMs = 1.0) {
+    if (!this.ctx || !this.master || !this.noise || this.ctx.state !== 'running') return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const sink = Math.abs(finiteOr(sinkMs, 1.0));
+    const intensity = Math.min(1, Math.max(0.25, sink / 3.0));
+    const burst = ctx.createBufferSource();
+    const filter = ctx.createBiquadFilter(), envelope = ctx.createGain();
+    burst.buffer = this.noise;
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1400 + 1200 * intensity, t);
+    filter.frequency.exponentialRampToValueAtTime(180, t + 0.14);
+    envelope.gain.setValueAtTime(0.001, t);
+    envelope.gain.exponentialRampToValueAtTime(0.75 * intensity, t + 0.012);
+    envelope.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    burst.connect(filter).connect(envelope).connect(this.master);
+    burst.onended = () => {
+      burst.disconnect(); filter.disconnect(); envelope.disconnect();
+    };
+    burst.start(t);
+    try { burst.stop?.(t + 0.18); } catch {}
+  }
+
   update(state) {
     const crashed = Boolean(state.status?.crashed);
     const firstImpact = crashed && !this.crashed;
     this.crashed = crashed;
     const armed = state.fc?.armed;
+    const hasOnGround = state.status?.onGround !== undefined && state.status?.onGround !== null;
+    const onGround = hasOnGround ? Boolean(state.status.onGround) : null;
+    const prevGround = this.wasOnGround;
+    if (hasOnGround) this.wasOnGround = onGround;
     if (!this.enabled || !this.active || this.ctx?.state !== 'running') {
       if (armed !== undefined) this.lastArmed = Boolean(armed);
       return;
@@ -190,20 +223,28 @@ export class FlightAudio {
       return;
     }
     const t = this.ctx.currentTime;
-    const rpm = Math.max(0, Number(state.surfaces?.propRpm) || 0);
-    const airspeed = Math.max(0, Number(state.velocity?.airspeedMs) || 0);
-    const maxRpm = Math.max(500, Number(state.propulsion?.propMaxRpm) || 9500);
-    const blades = Math.max(2, Number(state.propulsion?.propBlades) || 2);
+    const rpm = Math.max(0, finiteOr(state.surfaces?.propRpm, 0));
+    const airspeed = Math.max(0, finiteOr(state.velocity?.airspeedMs, 0));
+    if (prevGround === false && onGround === true && airspeed > 4) {
+      const eventSink = state.status?.landingEvent?.verticalSpeedMs;
+      const sinkMs = Number.isFinite(eventSink) ? Math.abs(eventSink) : Math.abs(finiteOr(state.velocity?.verticalSpeedMs, 1.2));
+      this.playTouchdown(sinkMs);
+    }
+    const maxRpm = Math.max(500, finiteOr(state.propulsion?.propMaxRpm, 9500));
+    const blades = Math.max(2, finiteOr(state.propulsion?.propBlades, 2));
     const power = Math.min(1, rpm / maxRpm);
     const speed = Math.min(1, airspeed / 50);
+    const stallProx = (hasOnGround && onGround) ? 0 : Math.min(1, Math.max(0, finiteOr(state.velocity?.stallProximity, 0)));
+    const preStallBuffet = stallProx > 0.45 ? (stallProx - 0.45) / 0.55 : 0;
     const bladeHz = Math.max(25, blades * rpm / 60);
     for (const osc of this.props) osc.frequency.setTargetAtTime(bladeHz, t, 0.03);
     this.propFilter.frequency.setTargetAtTime(550 + 3600 * power, t, 0.04);
     this.motor.gain.setTargetAtTime(rpm > 10 ? 0.18 + 0.72 * power ** 0.85 : 0, t, 0.03);
     this.whine.frequency.setTargetAtTime(Math.max(75, 3 * bladeHz), t, 0.03);
     this.whineGain.gain.setTargetAtTime(rpm > 10 ? 0.24 * power : 0, t, 0.03);
-    this.windFilter.frequency.setTargetAtTime(600 + 3800 * speed, t, 0.1);
-    this.wind.gain.setTargetAtTime(airspeed > 0.5 ? 1.15 * speed ** 1.2 : 0, t, 0.1);
+    this.windFilter.frequency.setTargetAtTime(Math.max(150, 600 + 3800 * speed - preStallBuffet * 900), t, 0.1);
+    const baseWindGain = airspeed > 0.5 ? 1.15 * speed ** 1.2 : 0;
+    this.wind.gain.setTargetAtTime(baseWindGain + preStallBuffet * 0.35 * (0.5 + 0.5 * Math.sin(t * 28)), t, 0.08);
     const stalled = Boolean(state.status?.stalled);
     const beepOn = stalled && (Math.floor(t * 6) % 2 === 0);
     this.stallGain.gain.setTargetAtTime(beepOn ? 0.45 : 0, t, 0.01);

@@ -14,10 +14,12 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import queue
 import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -26,13 +28,33 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT_DIR = Path(r"O:\SuperNova")
-SIM_DIR = ROOT_DIR / "sim"
 TESTS_DIR = Path(__file__).resolve().parent
+ROOT_DIR = TESTS_DIR.parent
+SIM_DIR = ROOT_DIR / "sim"
 PFC_DIR = ROOT_DIR / "plainFlightController"
 IMU_WEB_PATH = ROOT_DIR / "imu_web.py"
 
-PLAYWRIGHT_CHROMIUM_ARGS = [
+PLAYWRIGHT_GPU_HARDWARE_ARGS = (
+    [
+        "--no-sandbox",
+        "--disable-gpu-sandbox",
+        "--use-gl=angle",
+        "--use-angle=d3d11",
+        "--force_high_performance_gpu",
+        "--enable-webgl",
+        "--ignore-gpu-blocklist",
+    ]
+    if sys.platform.startswith("win")
+    else [
+        "--no-sandbox",
+        "--disable-gpu-sandbox",
+        "--use-gl=angle",
+        "--enable-webgl",
+        "--ignore-gpu-blocklist",
+    ]
+)
+
+PLAYWRIGHT_GPU_SWIFTSHADER_ARGS = [
     "--no-sandbox",
     "--disable-gpu-sandbox",
     "--use-gl=angle",
@@ -40,6 +62,16 @@ PLAYWRIGHT_CHROMIUM_ARGS = [
     "--enable-webgl",
     "--ignore-gpu-blocklist",
 ]
+
+
+def get_playwright_chromium_args(gpu_mode: str | None = None) -> list[str]:
+    mode = (gpu_mode or os.environ.get("SUPERNOVA_E2E_GPU", "auto") or "auto").strip().lower()
+    if mode == "swiftshader":
+        return list(PLAYWRIGHT_GPU_SWIFTSHADER_ARGS)
+    return list(PLAYWRIGHT_GPU_HARDWARE_ARGS)
+
+
+PLAYWRIGHT_CHROMIUM_ARGS = get_playwright_chromium_args()
 
 # Exact 28 JSON keys returned by GET /data and all 8 POST endpoints in imu_web.py
 EXPECTED_DATA_KEYS = frozenset({
@@ -73,15 +105,34 @@ EXPECTED_DATA_KEYS = frozenset({
     "throttle_high",
 })
 
-# Bootstrap executed in a child process to host imu_web.py cleanly on port=0
+# Bootstrap executed in a child process to host imu_web.py cleanly on loopback 127.0.0.1:0
 _SERVER_BOOTSTRAP = r"""
-import json, sys, threading
-sys.path.insert(0, r"O:\SuperNova")
+import json, os, sys, threading
+
+root_dir = os.path.abspath(sys.argv[1])
+sys.path = [root_dir] + [p for p in sys.path if p and os.path.abspath(p) != root_dir]
+
 import imu_web
+import ukb_config
+
+_serial_open_count = 0
+
+
+class _ForbiddenSerial:
+    def __init__(self, *args, **kwargs):
+        global _serial_open_count
+        _serial_open_count += 1
+        raise OSError("Real serial port access is forbidden in IsolatedImuServer")
+
+
+if getattr(imu_web, "serial", None) is not None:
+    imu_web.serial.Serial = _ForbiddenSerial
 
 imu_web.PORT = "__TEST_DISCONNECTED_COM__"
-server = imu_web.ReusableThreadingHTTPServer((imu_web.HOST, 0), imu_web.ImuHandler)
-port = server.server_port
+imu_web.HOST = "127.0.0.1"
+imu_web.discover_lan_ipv4s = lambda: []
+server = imu_web.ReusableThreadingHTTPServer(("127.0.0.1", 0), imu_web.ImuHandler)
+bind_host, port = server.socket.getsockname()[:2]
 
 def _stdin_loop():
     for raw in sys.stdin:
@@ -104,6 +155,20 @@ def _stdin_loop():
                             imu_web.state[k] = v
 
 threading.Thread(target=_stdin_loop, daemon=True).start()
+_thread_names = [t.name for t in threading.enumerate()]
+_ready_meta = {
+    "bind_host": str(bind_host),
+    "port": int(port),
+    "root_dir": root_dir,
+    "imu_web_file": os.path.abspath(getattr(imu_web, "__file__", "")),
+    "ukb_config_file": os.path.abspath(getattr(ukb_config, "__file__", "")),
+    "sim_dir": os.path.abspath(str(getattr(imu_web, "SIM_DIR", ""))),
+    "ukb_config_path": os.path.abspath(str(ukb_config.get_config_path())),
+    "serial_open_count": _serial_open_count,
+    "threads": _thread_names,
+    "serial_reader_loop_active": any("serial_reader_loop" in name for name in _thread_names),
+}
+print(f"READY_META={json.dumps(_ready_meta)}", flush=True)
 print(f"READY_PORT={port}", flush=True)
 try:
     server.serve_forever()
@@ -113,42 +178,137 @@ finally:
 
 
 class IsolatedImuServer:
-    """Context manager launching an isolated `imu_web.py` server on an ephemeral port."""
+    """Context manager launching an isolated `imu_web.py` server on loopback 127.0.0.1:0."""
 
-    def __init__(self, startup_timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        startup_timeout: float = 10.0,
+        root_dir: Path | str | None = None,
+        ukb_config_path: Path | str | None = None,
+    ) -> None:
         self.startup_timeout = startup_timeout
+        self.root_dir: Path = Path(root_dir).resolve() if root_dir is not None else ROOT_DIR
+        self._explicit_ukb_config_path: Path | None = (
+            Path(ukb_config_path).resolve() if ukb_config_path is not None else None
+        )
+        self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self.ukb_config_path: Path | None = None
         self.proc: subprocess.Popen[str] | None = None
+        self.bind_host: str = "127.0.0.1"
         self.port: int = 0
         self.base_url: str = ""
+        self.child_meta: dict[str, Any] = {}
+        self._stdout_queue: queue.Queue[str | None] = queue.Queue()
+        self._stderr_lines: list[str] = []
+
+    def _drain_stream(
+        self,
+        stream: Any,
+        ready_queue: queue.Queue[str | None] | None = None,
+        sink: list[str] | None = None,
+    ) -> None:
+        forward = ready_queue is not None
+        try:
+            for line in iter(stream.readline, ""):
+                if forward and ready_queue is not None:
+                    ready_queue.put(line)
+                    if line.startswith("READY_PORT="):
+                        forward = False
+                if sink is not None:
+                    sink.append(line)
+                    if len(sink) > 100:
+                        del sink[:-100]
+        except Exception:
+            pass
+        finally:
+            if forward and ready_queue is not None:
+                ready_queue.put(None)
 
     def __enter__(self) -> "IsolatedImuServer":
+        if self._explicit_ukb_config_path is not None:
+            self._temp_dir = None
+            self.ukb_config_path = self._explicit_ukb_config_path
+        else:
+            self._temp_dir = tempfile.TemporaryDirectory(prefix="supernova_e2e_ukb_")
+            self.ukb_config_path = Path(self._temp_dir.name).resolve() / "ukb_flight_config.json"
+
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
-        self.proc = subprocess.Popen(
-            [sys.executable, "-u", "-c", _SERVER_BOOTSTRAP],
-            cwd=str(ROOT_DIR),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-        )
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["SUPERNOVA_UKB_CONFIG_PATH"] = str(self.ukb_config_path)
+        self._stdout_queue = queue.Queue()
+        self._stderr_lines = []
+        self.child_meta = {}
+        try:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-B", "-u", "-c", _SERVER_BOOTSTRAP, str(self.root_dir)],
+                cwd=str(self.root_dir),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+            )
+        except Exception:
+            self.stop()
+            raise
+        if self.proc.stdout:
+            threading.Thread(
+                target=self._drain_stream,
+                args=(self.proc.stdout, self._stdout_queue, None),
+                daemon=True,
+            ).start()
+        if self.proc.stderr:
+            threading.Thread(
+                target=self._drain_stream,
+                args=(self.proc.stderr, None, self._stderr_lines),
+                daemon=True,
+            ).start()
+
         deadline = time.monotonic() + self.startup_timeout
         ready_line = ""
-        while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
-                err = self.proc.stderr.read() if self.proc.stderr else ""
-                raise RuntimeError(f"Isolated imu_web server exited early ({self.proc.returncode}): {err}")
-            line = self.proc.stdout.readline() if self.proc.stdout else ""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                line = self._stdout_queue.get(timeout=min(0.25, remaining))
+            except queue.Empty:
+                if self.proc.poll() is not None:
+                    time.sleep(0.05)
+                    err = "".join(self._stderr_lines)
+                    rc = self.proc.returncode
+                    self.stop()
+                    raise RuntimeError(f"Isolated imu_web server exited early ({rc}): {err}")
+                continue
+            if line is None:
+                time.sleep(0.05)
+                err = "".join(self._stderr_lines)
+                rc = self.proc.poll()
+                self.stop()
+                raise RuntimeError(f"Isolated imu_web server exited early ({rc}): {err}")
+            if line.startswith("READY_META="):
+                try:
+                    meta = json.loads(line.split("=", 1)[1])
+                    if isinstance(meta, dict):
+                        self.child_meta = meta
+                except Exception:
+                    pass
+                continue
             if line.startswith("READY_PORT="):
                 ready_line = line.strip()
                 break
         if not ready_line:
+            err = "".join(self._stderr_lines)
             self.stop()
-            raise TimeoutError("Timed out waiting for READY_PORT from isolated imu_web server")
+            raise TimeoutError(f"Timed out waiting for READY_PORT from isolated imu_web server: {err}")
         self.port = int(ready_line.split("=", 1)[1])
+        self.bind_host = str(self.child_meta.get("bind_host") or "127.0.0.1")
+        if self.bind_host != "127.0.0.1":
+            self.stop()
+            raise RuntimeError(f"IsolatedImuServer must bind strictly to 127.0.0.1, got {self.bind_host!r}")
         self.base_url = f"http://127.0.0.1:{self.port}"
         return self
 
@@ -161,28 +321,39 @@ class IsolatedImuServer:
         time.sleep(0.02)
 
     def stop(self) -> None:
-        if self.proc is None:
-            return
         try:
-            if self.proc.poll() is None and self.proc.stdin:
-                self.proc.stdin.write(json.dumps({"__action": "shutdown"}) + "\n")
-                self.proc.stdin.flush()
-                self.proc.wait(timeout=3.0)
-        except Exception:
-            pass
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=2.0)
-            except Exception:
-                self.proc.kill()
-        for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
-            if pipe:
+            if self.proc is not None:
                 try:
-                    pipe.close()
+                    if self.proc.poll() is None and self.proc.stdin:
+                        self.proc.stdin.write(json.dumps({"__action": "shutdown"}) + "\n")
+                        self.proc.stdin.flush()
+                        self.proc.wait(timeout=3.0)
                 except Exception:
                     pass
-        self.proc = None
+                if self.proc.poll() is None:
+                    self.proc.terminate()
+                    try:
+                        self.proc.wait(timeout=2.0)
+                    except Exception:
+                        self.proc.kill()
+                        try:
+                            self.proc.wait(timeout=2.0)
+                        except Exception:
+                            pass
+                for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                    if pipe:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+                self.proc = None
+        finally:
+            if self._temp_dir is not None:
+                try:
+                    self._temp_dir.cleanup()
+                except Exception:
+                    pass
+                self._temp_dir = None
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.stop()
@@ -335,11 +506,16 @@ def check_plain_flight_controller_protection() -> dict[str, Any]:
         if st_res.returncode != 0:
             errors.append(f"git status failed: {st_res.stderr.strip()}")
         else:
+            dirty: list[str] = []
             for ln in st_res.stdout.splitlines():
                 if ln.startswith("??"):
                     untracked.append(ln)
+                elif ln.strip():
+                    dirty.append(ln)
             if untracked:
                 errors.append(f"Untracked files created inside plainFlightController: {untracked}")
+            if dirty:
+                errors.append(f"Tracked files modified inside plainFlightController: {dirty}")
     except Exception as exc:
         errors.append(f"git check failed: {exc}")
 
@@ -432,45 +608,137 @@ def probe_workspace_readiness() -> dict[str, Any]:
     }
 
 
-def check_playwright_webgl2() -> dict[str, Any]:
-    """Verify Playwright import, Chromium binary, and WebGL2 SwiftShader launch."""
+def _probe_browser_webgl2(browser) -> dict[str, Any]:
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    try:
+        return page.evaluate(
+            """() => {
+                const c = document.createElement('canvas');
+                const gl = c.getContext('webgl2', { powerPreference: 'high-performance' });
+                if (!gl) return { hasWebGL2: false };
+                const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                const unmaskedRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+                const unmaskedVendor = dbg ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || '') : '';
+                const renderer = String(gl.getParameter(gl.RENDERER) || '');
+                const combined = `${renderer} ${unmaskedRenderer}`.toLowerCase();
+                const isSoftware = (
+                    combined.includes('swiftshader') ||
+                    combined.includes('llvmpipe') ||
+                    combined.includes('softpipe') ||
+                    combined.includes('basic render driver')
+                );
+                return {
+                    hasWebGL2: true,
+                    version: gl.getParameter(gl.VERSION),
+                    renderer,
+                    unmaskedVendor,
+                    unmaskedRenderer,
+                    isSoftware,
+                };
+            }"""
+        )
+    finally:
+        page.close()
+
+
+def _try_launch_with_args(playwright_mgr, *, headed: bool, args: list[str], timeout: int):
+    last_exc = None
+    for channel in (None, "msedge"):
+        try:
+            kwargs: dict[str, Any] = {
+                "headless": not headed,
+                "args": args,
+                "timeout": timeout,
+            }
+            if channel:
+                kwargs["channel"] = channel
+            browser = playwright_mgr.chromium.launch(**kwargs)
+            return browser, (channel or "chromium")
+        except Exception as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
+
+
+def _launch_and_probe(
+    playwright_mgr,
+    *,
+    headed: bool,
+    args: list[str],
+    timeout: int,
+) -> tuple[Any, str, dict[str, Any]]:
+    browser, ch = _try_launch_with_args(playwright_mgr, headed=headed, args=args, timeout=timeout)
+    try:
+        info = _probe_browser_webgl2(browser)
+    except Exception:
+        try:
+            browser.close()
+        except Exception:
+            pass
+        raise
+    return browser, ch, info
+
+
+def launch_playwright_browser(
+    playwright_mgr,
+    *,
+    headed: bool = False,
+    gpu_mode: str | None = None,
+    timeout: int = 20000,
+) -> tuple[Any, str, dict[str, Any]]:
+    """Launch Playwright Chromium using hardware GPU (D3D11) or SwiftShader according to gpu_mode."""
+    mode = (gpu_mode or os.environ.get("SUPERNOVA_E2E_GPU", "auto") or "auto").strip().lower()
+    if mode not in {"auto", "hardware", "swiftshader"}:
+        raise ValueError(f"Unsupported SUPERNOVA_E2E_GPU mode: {mode!r}")
+
+    if mode == "swiftshader":
+        browser, ch, info = _launch_and_probe(
+            playwright_mgr, headed=headed, args=PLAYWRIGHT_GPU_SWIFTSHADER_ARGS, timeout=timeout
+        )
+        return browser, ch, {**info, "gpuMode": mode, "backend": "swiftshader"}
+
+    try:
+        browser, ch, info = _launch_and_probe(
+            playwright_mgr, headed=headed, args=PLAYWRIGHT_GPU_HARDWARE_ARGS, timeout=timeout
+        )
+        if mode == "hardware":
+            if not info.get("hasWebGL2") or info.get("isSoftware"):
+                browser.close()
+                raise RuntimeError(f"Hardware GPU requested (--gpu hardware), but WebGL2 reported: {info}")
+            return browser, ch, {**info, "gpuMode": mode, "backend": "hardware"}
+        if info.get("hasWebGL2"):
+            return browser, ch, {**info, "gpuMode": mode, "backend": "swiftshader" if info.get("isSoftware") else "hardware"}
+        browser.close()
+    except Exception:
+        if mode == "hardware":
+            raise
+
+    browser, ch, info = _launch_and_probe(
+        playwright_mgr, headed=headed, args=PLAYWRIGHT_GPU_SWIFTSHADER_ARGS, timeout=timeout
+    )
+    return browser, ch, {**info, "gpuMode": mode, "backend": "swiftshader"}
+
+
+def check_playwright_webgl2(gpu_mode: str | None = None) -> dict[str, Any]:
+    """Verify Playwright import, Chromium binary, and WebGL2 renderer (hardware D3D11 or SwiftShader)."""
     try:
         from playwright.sync_api import sync_playwright
     except Exception as exc:
         return {"ok": False, "error": f"Playwright import failed: {exc}"}
 
+    mode = (gpu_mode or os.environ.get("SUPERNOVA_E2E_GPU", "auto") or "auto").strip().lower()
     try:
         with sync_playwright() as p:
-            browser = None
-            channel_used = "chromium"
+            browser, channel_used, info = launch_playwright_browser(p, headed=False, gpu_mode=mode, timeout=15000)
             try:
-                browser = p.chromium.launch(headless=True, args=PLAYWRIGHT_CHROMIUM_ARGS, timeout=15000)
-            except Exception:
-                channel_used = "msedge"
-                browser = p.chromium.launch(
-                    headless=True, channel="msedge", args=PLAYWRIGHT_CHROMIUM_ARGS, timeout=15000
-                )
-            try:
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
-                info = page.evaluate(
-                    """() => {
-                        const c = document.createElement('canvas');
-                        const gl = c.getContext('webgl2');
-                        if (!gl) return { hasWebGL2: false };
-                        return {
-                            hasWebGL2: true,
-                            version: gl.getParameter(gl.VERSION),
-                            renderer: gl.getParameter(gl.RENDERER),
-                        };
-                    }"""
-                )
+                ok = bool(info.get("hasWebGL2")) and (mode != "hardware" or not info.get("isSoftware"))
                 return {
-                    "ok": bool(info.get("hasWebGL2")),
+                    "ok": ok,
                     "channel": channel_used,
+                    "gpuMode": mode,
                     "webgl2": info,
                 }
             finally:
-                if browser:
-                    browser.close()
+                browser.close()
     except Exception as exc:
-        return {"ok": False, "error": f"Playwright WebGL2 launch failed: {exc}"}
+        return {"ok": False, "gpuMode": mode, "error": f"Playwright WebGL2 launch failed: {exc}"}

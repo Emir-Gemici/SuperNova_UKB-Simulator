@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VTailFlightSim } from './sim_physics.js';
-import { FlightLesson, SCENARIOS } from './sim_scenarios.js';
+import { CIVIL_SCENARIOS, FlightLesson, SCENARIOS, STALL_RECOVERY_CRITERIA, evaluateStallWarning, getScenariosForScope } from './sim_scenarios.js';
+import { computeHudTelemetryModel } from './sim_renderer.js';
+import { AIRFRAME_TEMPLATES } from './sim_airframe_calc.js';
 
 function start(id) {
   const spec = SCENARIOS.find(s => s.id === id);
@@ -77,11 +79,12 @@ test('Kalkış puanı yerde tamamlanmaz ve tırmanışta fizik durumuyla doğrul
   assert.ok(sim.getState().pose.up >= 30);
 });
 
-test('Stall uyarısı, kurtarma modu ve pozitif hız marjı ayrı ayrı gereklidir', () => {
+test('Stall uyarısı, kurtarma modu, kararlı tutuş ve pozitif hız marjı ayrı ayrı gereklidir', () => {
   const { lesson, state } = start('stall');
   const s = structuredClone(state);
   s.performance.stallMarginMs = 8;
   s.velocity.verticalSpeedMs = 1;
+  s.pose.rollDeg = 4;
   s.fc.state = 2;
   lesson.step(s, 0.02);
   assert.equal(lesson.summary, '');
@@ -93,8 +96,77 @@ test('Stall uyarısı, kurtarma modu ve pozitif hız marjı ayrı ayrı gereklid
   lesson.step(s, 0.02);
   assert.equal(lesson.summary, '');
   s.fc.state = 2;
+  // Single tick must NOT complete recovery
   lesson.step(s, 0.02);
-  assert.match(lesson.summary, /kurtarması tamamlandı/);
+  assert.equal(lesson.summary, '');
+  // Sustained 1.5 s wings-level airborne positive climb passes training rubric
+  for (let i = 0; i < 80 && !lesson.summary; i++) lesson.step(s, 0.02);
+  assert.equal(lesson.passed, true);
+  assert.equal(lesson.outcome, 'passed');
+  assert.ok(lesson.score >= STALL_RECOVERY_CRITERIA.minTrainingPassScore);
+  assert.match(lesson.summary, /Stall kurtarması başarılı/);
+});
+
+test('S3: Stall grading rejects steep bank, zero climb, ground contact, crash, and separates high-loss recovery from training pass', () => {
+  const makePostStall = () => {
+    const { lesson, state } = start('stall');
+    const s = structuredClone(state);
+    s.status.stalled = true;
+    lesson.step(s, 1 / 60);
+    s.status.stalled = false;
+    s.fc.state = 2;
+    s.performance.stallMarginMs = 8;
+    s.velocity.verticalSpeedMs = 1.2;
+    s.pose.rollDeg = 3;
+    return { lesson, s };
+  };
+
+  // 1) Steep 82 deg bank must NOT pass even over 2 seconds
+  const steep = makePostStall();
+  steep.s.pose.rollDeg = 82;
+  for (let i = 0; i < 120; i++) steep.lesson.step(steep.s, 1 / 60);
+  assert.equal(steep.lesson.summary, '');
+  assert.equal(steep.lesson.passed, false);
+
+  // 2) Zero vertical speed (vz = 0) must NOT pass
+  const flat = makePostStall();
+  flat.s.velocity.verticalSpeedMs = 0;
+  for (let i = 0; i < 120; i++) flat.lesson.step(flat.s, 1 / 60);
+  assert.equal(flat.lesson.summary, '');
+  assert.equal(flat.lesson.passed, false);
+
+  // 3) Ground contact during stall drill fails immediately with 0/100
+  const ground = makePostStall();
+  ground.s.status.onGround = true;
+  ground.s.pose.up = 0.2;
+  ground.s.velocity.verticalSpeedMs = 0;
+  ground.lesson.step(ground.s, 1 / 60);
+  assert.equal(ground.lesson.score, 0);
+  assert.equal(ground.lesson.passed, false);
+  assert.equal(ground.lesson.outcome, 'failed');
+  assert.match(ground.lesson.summary, /Yer teması/);
+
+  // 4) Crash during stall drill fails immediately with 0/100
+  const crash = makePostStall();
+  crash.s.status.crashed = true;
+  crash.lesson.step(crash.s, 1 / 60);
+  assert.equal(crash.lesson.score, 0);
+  assert.equal(crash.lesson.passed, false);
+  assert.equal(crash.lesson.outcome, 'failed');
+  assert.match(crash.lesson.summary, /KIRIM/);
+
+  // 5) High altitude loss (120 m -> 18.23 m) separates physical recovery from training pass
+  const deepLoss = makePostStall();
+  deepLoss.s.pose.up = 18.23;
+  deepLoss.lesson.step(deepLoss.s, 1 / 60);
+  deepLoss.s.pose.up = 20.0;
+  deepLoss.s.velocity.verticalSpeedMs = 1.24;
+  for (let i = 0; i < 100 && !deepLoss.lesson.summary; i++) deepLoss.lesson.step(deepLoss.s, 1 / 60);
+  assert.equal(deepLoss.lesson.outcome, 'recovered_below_rubric');
+  assert.equal(deepLoss.lesson.passed, false);
+  assert.ok(deepLoss.lesson.score < 80);
+  assert.match(deepLoss.lesson.summary, /Eğitim hedefi sağlanamadı/);
+  assert.doesNotMatch(deepLoss.lesson.summary, /başarılı/);
 });
 
 test('İniş özeti darbe ve merkez sapmasını içerir, sonuç sonraki karelerde sabittir', () => {
@@ -152,4 +224,132 @@ test('Field landing crash grade always scores zero, including out-of-sync crash 
       assert.ok(lesson.summary.includes(lesson.lesson.label));
     }
   }
+});
+
+test('Civil scope exposes 12 civil pilotage lessons and excludes legacy combat scenario', () => {
+  assert.equal(SCENARIOS.length, 13);
+  assert.equal(CIVIL_SCENARIOS.length, 12);
+  assert.equal(CIVIL_SCENARIOS.some(s => s.id === 'combat'), false);
+  assert.ok(CIVIL_SCENARIOS.every(s => s.scope === 'civil'));
+  assert.equal(getScenariosForScope('civil'), CIVIL_SCENARIOS);
+  assert.equal(getScenariosForScope('all'), SCENARIOS);
+  assert.equal(SCENARIOS.find(s => s.id === 'combat')?.scope, 'legacy_competition');
+});
+
+test('S1+S2: Unified stall warning respects negative AoA, hysteresis, dead_stick unpowered, and T-tail deep stall in both coach and HUD', () => {
+  const snParams = {
+    ...AIRFRAME_TEMPLATES.supernova.params,
+    propulsionMode: 'hardware',
+    aeroMode: 'auto',
+    realismMode: 'pilot',
+    failuresEnabled: false,
+  };
+
+  // 1) Negative stall (push nose down, pitch=+1.0, throttle=0, PASS_THROUGH)
+  const negSim = new VTailFlightSim('stall_drill', snParams);
+  const negLesson = new FlightLesson('stall', negSim.getState());
+  let negEntry = null;
+  let negHysteresis = null;
+  let negExited = false;
+  for (let i = 0; i < 120; i++) {
+    const push = negEntry ? 0 : 1.0;
+    negSim.setInput({ armedSwitch: true, modePos: 0, throttle: 0, pitch: push, roll: 0, yaw: 0 });
+    negSim.step(1 / 60);
+    const s = negSim.getState();
+    negLesson.step(s, 1 / 60);
+    const hud = computeHudTelemetryModel(s, { mode: 'chase', fovDeg: 60, distanceM: 12 }, null, { scenarioId: 'stall', showStallOverlay: true });
+    if (s.status.stalled && !negEntry) {
+      negEntry = { aoaDeg: s.velocity.aoaDeg, stallDir: s.status.stallDir, coach: negLesson.coach, hudText: hud.stallWarningText, kind: hud.stallWarningKind };
+    } else if (negEntry && s.status.stalled && Math.abs(s.velocity.aoaDeg) < s.status.stallAlphaDeg && !negHysteresis) {
+      negHysteresis = { aoaDeg: s.velocity.aoaDeg, stallDir: s.status.stallDir, coach: negLesson.coach, hudText: hud.stallWarningText };
+    } else if (negEntry && !s.status.stalled) {
+      negExited = true;
+      assert.equal(s.status.stallDir, 0);
+      assert.equal(hud.stallWarningText, '');
+      break;
+    }
+  }
+  assert.ok(negEntry, 'Expected negative stall entry');
+  assert.ok(negEntry.aoaDeg < -15, `Expected negative AoA < -15 deg, got ${negEntry.aoaDeg}`);
+  assert.equal(negEntry.stallDir, -1);
+  assert.equal(negEntry.coach, negEntry.hudText);
+  assert.match(negEntry.coach, /NEGATİF STALL/);
+  assert.match(negEntry.coach, /İTİŞİ BIRAK|BURNU TOPLA/);
+  assert.doesNotMatch(negEntry.coach, /BURNU İNDİR/);
+  if (negHysteresis) {
+    assert.equal(negHysteresis.stallDir, -1);
+    assert.equal(negHysteresis.coach, negHysteresis.hudText);
+    assert.doesNotMatch(negHysteresis.coach, /BURNU İNDİR/);
+  }
+  assert.ok(negExited, 'Expected neutral stick to exit negative stall cleanly');
+
+  // 2) Positive stall (pull nose up, pitch=-0.8, throttle=0, PASS_THROUGH)
+  const posSim = new VTailFlightSim('stall_drill', snParams);
+  const posLesson = new FlightLesson('stall', posSim.getState());
+  let posEntry = null;
+  for (let i = 0; i < 120; i++) {
+    posSim.setInput({ armedSwitch: true, modePos: 0, throttle: 0, pitch: -0.8, roll: 0, yaw: 0 });
+    posSim.step(1 / 60);
+    const s = posSim.getState();
+    posLesson.step(s, 1 / 60);
+    if (s.status.stalled) {
+      const hud = computeHudTelemetryModel(s, { mode: 'chase', fovDeg: 60, distanceM: 12 }, null, { scenarioId: 'stall', showStallOverlay: true });
+      posEntry = { aoaDeg: s.velocity.aoaDeg, stallDir: s.status.stallDir, coach: posLesson.coach, hudText: hud.stallWarningText };
+      break;
+    }
+  }
+  assert.ok(posEntry);
+  assert.ok(posEntry.aoaDeg > 15);
+  assert.equal(posEntry.stallDir, 1);
+  assert.equal(posEntry.coach, posEntry.hudText);
+  assert.match(posEntry.coach, /STALL UYARISI — BURNU İNDİR \+ GAZ VER!/);
+
+  // 3) S2: Unpowered dead_stick stall -> HUD and coach MUST match and NEVER say GAZ VER
+  const dsSim = new VTailFlightSim('approach', snParams);
+  const dsLesson = new FlightLesson('dead_stick', dsSim.getState());
+  let dsEntry = null;
+  for (let i = 0; i < 240; i++) {
+    dsSim.setInput({ armedSwitch: true, modePos: 0, throttle: 0, pitch: -0.9, roll: 0, yaw: 0, motorFactors: [0, 0] });
+    dsSim.step(1 / 60);
+    const s = dsSim.getState();
+    dsLesson.step(s, 1 / 60);
+    if (s.status.stalled) {
+      const hud = computeHudTelemetryModel(s, { mode: 'chase', fovDeg: 60, distanceM: 12 }, null, { scenarioId: 'dead_stick', showStallOverlay: true });
+      dsEntry = { coach: dsLesson.coach, hudText: hud.stallWarningText, thrustAvailable: s.propulsion.thrustAvailable };
+      break;
+    }
+  }
+  assert.ok(dsEntry, 'Expected dead_stick stall entry');
+  assert.equal(dsEntry.thrustAvailable, false);
+  assert.equal(dsEntry.coach, dsEntry.hudText);
+  assert.match(dsEntry.coach, /MOTORSUZ/);
+  assert.match(dsEntry.coach, /SÜZÜLÜŞ/);
+  assert.doesNotMatch(dsEntry.coach, /GAZ VER/);
+
+  // 4) Negative unpowered + T-tail deep stall powered/unpowered + failsafe
+  const negUnpow = evaluateStallWarning({
+    status: { stalled: true, stallDir: -1, onGround: false, crashed: false },
+    velocity: { aoaDeg: -19 },
+    propulsion: { thrustAvailable: false },
+  });
+  assert.equal(negUnpow.kind, 'negative_unpowered');
+  assert.doesNotMatch(negUnpow.hudText, /BURNU İNDİR|GAZ VER/);
+
+  const deepPow = evaluateStallWarning({
+    status: { stalled: true, stallDir: 1, onGround: false, crashed: false },
+    velocity: { aoaDeg: 24 },
+    aero: { deepStallFactor: 0.6 },
+    propulsion: { thrustAvailable: true },
+  });
+  assert.equal(deepPow.kind, 'deep_stall');
+  assert.match(deepPow.hudText, /DERİN STALL \(T-KUYRUK\)/);
+
+  const deepUnpow = evaluateStallWarning({
+    status: { stalled: true, stallDir: 1, onGround: false, crashed: false },
+    velocity: { aoaDeg: 24 },
+    aero: { deepStallFactor: 0.6 },
+    fc: { failsafe: true, state: 10 },
+  });
+  assert.equal(deepUnpow.kind, 'deep_stall_unpowered');
+  assert.doesNotMatch(deepUnpow.hudText, /GAZ VER/);
 });

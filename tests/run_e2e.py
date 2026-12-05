@@ -28,6 +28,7 @@ import e2e_lib
 
 _MJS_TEST_RE = re.compile(r"""^\s*test\(\s*['"]\[(T\d)[^'"]*\]""", re.MULTILINE)
 _PY_TEST_RE = re.compile(r"""^\s*def\s+(test_(T\d)_[A-Za-z0-9_]+)\s*\(""", re.MULTILINE)
+_PERF_RE = re.compile(r"WebGL2 RAF\s+([\d.]+)\s+FPS,\s+max gap\s+([\d.]+)\s+ms(?:\s*\|\s*(.+))?")
 
 
 def discover_test_counts() -> dict[str, Any]:
@@ -66,10 +67,21 @@ def discover_test_counts() -> dict[str, Any]:
     return {"by_suite": by_suite, "totals": totals}
 
 
-def _run_py_unittest(script_name: str, tier: str, base_url: str | None, baseline_only: bool) -> dict[str, Any]:
+def _run_py_unittest(
+    script_name: str,
+    tier: str,
+    base_url: str | None,
+    baseline_only: bool,
+    gpu_mode: str | None = None,
+    headed: bool = False,
+) -> dict[str, Any]:
     env = os.environ.copy()
     env["SUPERNOVA_E2E_TIER"] = tier
     env["PYTHONIOENCODING"] = "utf-8"
+    if gpu_mode:
+        env["SUPERNOVA_E2E_GPU"] = gpu_mode
+    if headed:
+        env["SUPERNOVA_HEADED"] = "1"
     if base_url:
         env["SUPERNOVA_BASE_URL"] = base_url
     else:
@@ -80,7 +92,15 @@ def _run_py_unittest(script_name: str, tier: str, base_url: str | None, baseline
         env.pop("SUPERNOVA_BASELINE_ONLY", None)
 
     cmd = [sys.executable, str(TESTS_DIR / script_name), "-v"]
-    proc = subprocess.run(cmd, cwd=str(e2e_lib.ROOT_DIR), capture_output=True, encoding="utf-8", env=env, timeout=420)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(e2e_lib.ROOT_DIR),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=420,
+    )
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
     ran_m = re.search(r"Ran\s+(\d+)\s+test", combined)
@@ -93,7 +113,7 @@ def _run_py_unittest(script_name: str, tier: str, base_url: str | None, baseline
     errors = int(errors_m.group(1)) if errors_m else 0
     passed = max(0, ran - skipped - failures - errors)
 
-    return {
+    result: dict[str, Any] = {
         "suite": script_name,
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,
@@ -103,6 +123,14 @@ def _run_py_unittest(script_name: str, tier: str, base_url: str | None, baseline
         "failed": failures + errors,
         "output_tail": "\n".join(combined.strip().splitlines()[-25:]),
     }
+    perf_m = _PERF_RE.search(combined)
+    if perf_m:
+        result["perf"] = {
+            "webgl2_fps": float(perf_m.group(1)),
+            "max_frame_gap_ms": float(perf_m.group(2)),
+            "unmasked_renderer": (perf_m.group(3) or "").strip(),
+        }
+    return result
 
 
 def _run_node_suite(script_name: str, tier: str, exclude_scen_import: bool = False) -> dict[str, Any]:
@@ -156,7 +184,14 @@ def _run_static_checks() -> dict[str, Any]:
     if e2e_lib.SIM_DIR.is_dir():
         js_targets.extend(sorted(p for p in e2e_lib.SIM_DIR.iterdir() if p.suffix in {".js", ".mjs"}))
     for p in js_targets:
-        res = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True, timeout=15)
+        res = subprocess.run(
+            ["node", "--check", str(p)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
         if res.returncode != 0:
             errors.append(f"node --check failed for {p}: {res.stderr.strip()}")
 
@@ -189,18 +224,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["selfcheck", "full"], default="full")
     parser.add_argument("--json", dest="json_path", default=None, help="Write structured JSON report to path")
     parser.add_argument("--port", type=int, default=0, help="Target existing server port (>0) or 0 for isolated server")
+    parser.add_argument("--gpu", choices=["auto", "hardware", "swiftshader"], default="auto", help="WebGL2 GPU backend selection")
     parser.add_argument("--headed", action="store_true", help="Launch Chromium headed instead of headless")
     parser.add_argument("--keep-going", action="store_true", help="Run all eligible suites even after a failure")
     args = parser.parse_args(argv)
-
-    if args.headed:
-        os.environ["SUPERNOVA_HEADED"] = "1"
 
     base_url = f"http://127.0.0.1:{args.port}" if args.port > 0 else None
     readiness = e2e_lib.probe_workspace_readiness()
     discovered = discover_test_counts()
     static_res = _run_static_checks()
-    pw_probe = e2e_lib.check_playwright_webgl2()
+    pw_probe = e2e_lib.check_playwright_webgl2(gpu_mode=args.gpu)
 
     suites: list[dict[str, Any]] = []
     overall_ok = bool(static_res["ok"])
@@ -216,7 +249,14 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Server & API suite
     if run_server and (overall_ok or args.keep_going):
         baseline_only = args.mode == "selfcheck" and not readiness["m3"]["ready"]
-        res = _run_py_unittest("test_server_api.py", args.tier, base_url, baseline_only=baseline_only)
+        res = _run_py_unittest(
+            "test_server_api.py",
+            args.tier,
+            base_url,
+            baseline_only=baseline_only,
+            gpu_mode=args.gpu,
+            headed=args.headed,
+        )
         suites.append(res)
         if not res["ok"]:
             overall_ok = False
@@ -257,7 +297,14 @@ def main(argv: list[str] | None = None) -> int:
         overall_ok = False
     elif run_browser and (overall_ok or args.keep_going):
         if readiness["all_ready"]:
-            res = _run_py_unittest("test_browser_e2e.py", args.tier, base_url, baseline_only=False)
+            res = _run_py_unittest(
+                "test_browser_e2e.py",
+                args.tier,
+                base_url,
+                baseline_only=False,
+                gpu_mode=args.gpu,
+                headed=args.headed,
+            )
             suites.append(res)
             if not res["ok"]:
                 overall_ok = False
@@ -284,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "mode": args.mode,
         "tier": args.tier,
+        "gpu_mode": args.gpu,
         "exit_code": exit_code,
         "readiness": readiness,
         "static_checks": static_res,
@@ -314,11 +362,16 @@ def main(argv: list[str] | None = None) -> int:
     if static_res["errors"]:
         for err in static_res["errors"]:
             print(f"  [STATIC ERROR] {err}")
-    print(f"Playwright GL2  : ok={pw_probe.get('ok')} info={pw_probe.get('webgl2', pw_probe.get('error', 'child'))}")
+    gl_info = pw_probe.get("webgl2") or {}
+    unmasked = gl_info.get("unmaskedRenderer") or gl_info.get("renderer") or pw_probe.get("error", "child")
+    print(f"Playwright GL2  : ok={pw_probe.get('ok')} gpu={args.gpu} renderer={unmasked}")
     print("-" * 72)
     for s in suites:
         status_tag = s.get("status", "PASS" if s["ok"] else "FAIL")
         print(f"  {s['suite']:26s} | {status_tag:22s} | ran={s['ran']:3d} pass={s['passed']:3d} fail={s['failed']:2d} skip={s['skipped']:2d}")
+        if s.get("perf"):
+            p = s["perf"]
+            print(f"    WebGL2 RAF: {p['webgl2_fps']:.1f} FPS | max gap {p['max_frame_gap_ms']:.1f} ms | {p.get('unmasked_renderer', '')}")
         if not s["ok"] and s.get("output_tail"):
             print("    --- output tail ---")
             for ln in s["output_tail"].splitlines():

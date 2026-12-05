@@ -27,6 +27,35 @@ export const AIRFIELD_BUILDINGS = [
   building(2, 100, 10, [0.18, 0.35, 0.40]),
 ];
 
+export const RUNWAY_SPEC = Object.freeze({
+  northMin: -120, northMax: 120, lengthM: 240, widthM: 18,
+  thresholdNorth: -120, departureNorth: 120,
+});
+
+// Smooth, bounded training model. Each wake starts at the lee face, widens
+// downstream, and fades with distance, crosswind offset and height.
+export function addBuildingWake(windNed, north, east, up, timeS) {
+  const speed = Math.hypot(windNed[0], windNed[1]);
+  if (!(speed >= 0.1)) return;
+  const n = windNed[0] / speed, e = windNed[1] / speed;
+  for (const b of AIRFIELD_BUILDINGS) {
+    const dn = north - b.north, de = east - b.east;
+    const fetch = dn * n + de * e - Math.abs(n) * b.halfNorth - Math.abs(e) * b.halfEast;
+    if (fetch <= 0 || fetch >= 5 * b.height) continue;
+    const halfWidth = Math.abs(e) * b.halfNorth + Math.abs(n) * b.halfEast + 0.20 * fetch;
+    const cross = (de * n - dn * e) / halfWidth;
+    const vertical = (up - 0.55 * b.height) / (0.65 * b.height + 0.12 * fetch);
+    const edge = 1 - cross * cross - vertical * vertical;
+    if (edge <= 0) continue;
+    const strength = speed * 0.20 * edge * edge * Math.min(1, fetch / 4) * (1 - fetch / (5 * b.height));
+    const phase = (timeS * speed - fetch) / (0.25 * b.height) + b.id;
+    const lateral = strength * Math.sin(phase);
+    windNed[0] -= e * lateral;
+    windNed[1] += n * lateral;
+    windNed[2] += strength * (0.7 * Math.cos(phase) + 0.3 * Math.sin(1.7 * phase));
+  }
+}
+
 const worldAxes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];

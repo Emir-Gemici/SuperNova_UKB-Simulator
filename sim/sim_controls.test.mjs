@@ -5,6 +5,7 @@ import {
   SIM_CONTROLS_STORAGE_KEY,
   applyAxisCalibration,
   cloneDefaultControls,
+  formatKeyCode,
   loadSimControls,
   mapRcChannelsForSim,
   normalizeSimControls,
@@ -105,6 +106,23 @@ test('loadSimControls / saveSimControls guard corrupt storage gracefully', () =>
   const cfg = normalizeSimControls({ keyboard: { rollLeft: 'KeyJ' } });
   saveSimControls(mockStorage, cfg);
   assert.equal(loadSimControls(mockStorage).keyboard.rollLeft, 'KeyJ');
+
+  // F1 XSS & prototype-key hardening: HTML metacharacters are rejected and Object.prototype keys return plain text
+  const xssCfg = normalizeSimControls({
+    keyboard: {
+      rollLeft: '<img src=x>',
+      rollRight: 'KeyA" onclick=1',
+      pitchUp: '123Invalid',
+      yawLeft: 'ArrowLeft',
+    },
+  });
+  assert.equal(xssCfg.keyboard.rollLeft, DEFAULT_SIM_CONTROLS.keyboard.rollLeft);
+  assert.equal(xssCfg.keyboard.rollRight, DEFAULT_SIM_CONTROLS.keyboard.rollRight);
+  assert.equal(xssCfg.keyboard.pitchUp, DEFAULT_SIM_CONTROLS.keyboard.pitchUp);
+  assert.equal(xssCfg.keyboard.yawLeft, 'ArrowLeft');
+  assert.equal(formatKeyCode('toString'), 'toString');
+  assert.equal(formatKeyCode('constructor'), 'constructor');
+  assert.equal(formatKeyCode(123), 'Atanmamış');
 });
 
 test('RC throttle and arm midpoint survive remapping, missing and nonfinite inputs use the safe endpoints', () => {

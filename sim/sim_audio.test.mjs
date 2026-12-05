@@ -177,3 +177,44 @@ test('18,000 RPM three-blade profile changes blade passage frequency and power s
   assert.equal(audio.props[0].frequency.value, 900);
   assert.equal(audio.whineGain.gain.value, 0.24);
 });
+
+test('Audio plays touchdown thump on landing, clamps low-speed pre-stall buffet frequency >= 150 Hz, and guards non-finite telemetry', async () => {
+  const ctx = testContext();
+  const audio = new FlightAudio(() => ctx);
+  await audio.setActive(true);
+  await audio.setEnabled(true);
+
+  // Airborne low-speed deep stall: windFilter.frequency must stay >= 150 Hz (never negative)
+  ctx.currentTime = 0.25;
+  audio.update({
+    status: { crashed: false, stalled: true, onGround: false },
+    velocity: { airspeedMs: 1.5, verticalSpeedMs: -2.0, stallProximity: 1.0 },
+    surfaces: { propRpm: 0 },
+    fc: { armed: true },
+  });
+  assert.ok(audio.windFilter.frequency.value >= 150, `Expected positive windFilter freq >= 150 Hz, got ${audio.windFilter.frequency.value}`);
+  assert.ok(audio.wind.gain.value > 0, 'Pre-stall buffet should modulate wind gain');
+
+  // Touchdown transition triggers one burst source and uses landingEvent sink rate when present
+  const beforeSources = ctx.sources.length;
+  audio.update({
+    status: { crashed: false, stalled: false, onGround: true, landingEvent: { verticalSpeedMs: 2.1 } },
+    velocity: { airspeedMs: 16, verticalSpeedMs: 0.0, stallProximity: 0 },
+    surfaces: { propRpm: 1500 },
+    fc: { armed: true },
+  });
+  assert.equal(ctx.sources.length, beforeSources + 1);
+  assert.equal(ctx.sources.at(-1).started, true);
+
+  // Non-finite telemetry values must never pass Infinity/NaN to AudioParams
+  audio.update({
+    status: { crashed: false, stalled: false, onGround: false },
+    velocity: { airspeedMs: Infinity, verticalSpeedMs: NaN, stallProximity: Infinity },
+    surfaces: { propRpm: Infinity },
+    propulsion: { propMaxRpm: Infinity, propBlades: NaN },
+    fc: { armed: true },
+  });
+  assert.ok(Number.isFinite(audio.props[0].frequency.value));
+  assert.ok(Number.isFinite(audio.windFilter.frequency.value) && audio.windFilter.frequency.value >= 150);
+  assert.ok(Number.isFinite(audio.wind.gain.value));
+});

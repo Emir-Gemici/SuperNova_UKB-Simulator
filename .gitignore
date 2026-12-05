@@ -24,3 +24,6 @@ supernova-davet.ps1
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Local agent/audit prompt packs (kept local, excluded from git)
+docs/agent-prompts/

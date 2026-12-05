@@ -313,3 +313,159 @@ test('R11: Browser E2E parity in pilot realism mode — runway _take_off and sta
   }
   assert.equal(recovered, true, 'Pilot realism mode must recover cleanly from stall in SELF_LEVELLED');
 });
+
+test('R12: Pilot realism full-throttle cruise speed, zero false LVC, and failuresEnabled gating', () => {
+  // (a) Pilot realism even with failuresEnabled=true: smooth level dash >= 130 km/h, zero false LVC sag trip
+  const sim = makePilotSim('airborne', { failuresEnabled: true });
+  assert.equal(sim.getFailuresEnabled(), true);
+  sim.setWind('calm');
+  sim.setInput({ armedSwitch: true, modePos: 2, pitch: 0, roll: 0, yaw: 0, throttle: 1.0 });
+
+  let maxG = 0;
+  let minLvc = 1.0;
+  for (let i = 0; i < 600; i++) {
+    sim.step(1 / 60);
+    const st = sim.getState();
+    assert.ok(Number.isFinite(st.velocity.gForce));
+    assert.ok(Number.isFinite(st.realism.lvcThrottleScale));
+    if (st.velocity.gForce > maxG) maxG = st.velocity.gForce;
+    if (st.realism.lvcThrottleScale < minLvc) minLvc = st.realism.lvcThrottleScale;
+  }
+  const endState = sim.getState();
+  assert.ok(endState.velocity.airspeedMs >= 36.0, `Expected pilot dash speed >= 36 m/s (~130 km/h), got ${endState.velocity.airspeedMs.toFixed(2)} m/s`);
+  assert.equal(minLvc, 1.0, `Full 4S 8000mAh pack must not trigger false LVC under full throttle (minLvc=${minLvc})`);
+  assert.ok(maxG > 0.5 && maxG <= 2.5, `Pilot level dash must remain well-damped without violent pitch oscillations (maxG=${maxG.toFixed(2)})`);
+  assert.equal(endState.status.crashed, false);
+
+  // (b) When failuresEnabled=false (UI default), real >10g overload & thermal/LVC stress do not snap wings, burn motor/ESC, or latch LVC
+  const gSim = makePilotSim({ north: 0, east: 0, up: 180, airspeedMs: 65, pitchDeg: 0, armed: true, modePos: 0 }, { failuresEnabled: false });
+  assert.equal(gSim.getFailuresEnabled(), false);
+  gSim.setWind('calm');
+  gSim.setInput({ armedSwitch: true, modePos: 0, pitch: -1.0, roll: 0, yaw: 0, throttle: 1.0 });
+  let peakG = 0;
+  for (let i = 0; i < 60; i++) {
+    gSim.step(1 / 60);
+    const g = Math.abs(gSim.getState().velocity.gForce);
+    if (g > peakG) peakG = g;
+  }
+  const gEnd = gSim.getState();
+  assert.ok(peakG > 9.5, `Expected high-speed pull-up to exceed 9.5g EPS limit, got ${peakG.toFixed(2)}g`);
+  assert.equal(gEnd.damage.wingL, 'ok');
+  assert.equal(gEnd.damage.wingR, 'ok');
+
+  const thermSim = makePilotSim('runway', { massKg: 25, propDiameterIn: 14, escMaxCurrentA: 60, airTempC: 48, failuresEnabled: false });
+  thermSim.setInput({ armedSwitch: true, modePos: 0, throttle: 0, brake: 1 });
+  stepFor(thermSim, 0.05, 0.01);
+  thermSim.setInput({ throttle: 1.0, brake: 1 });
+  const thermEnd = stepFor(thermSim, 20, 0.05);
+  assert.equal(thermEnd.damage.motorL, 'ok');
+  assert.notEqual(thermEnd.damage.escStateL, 'thermal_cut');
+  assert.notEqual(thermEnd.damage.escStateL, 'burned');
+  assert.notEqual(thermEnd.damage.escStateR, 'thermal_cut');
+  assert.notEqual(thermEnd.damage.escStateR, 'burned');
+  assert.equal(thermEnd.damage.escScaleL, 1.0);
+  assert.ok(thermEnd.realism.motorTempMaxC <= 135.1);
+  assert.equal(thermEnd.realism.lvcThrottleScale, 1.0);
+  assert.equal(thermEnd.damage.battery, 'ok');
+
+  // (c) Explicit toggle setFailuresEnabled(true/false) switches gating deterministically
+  gSim.setFailuresEnabled(true);
+  assert.equal(gSim.getFailuresEnabled(), true);
+  gSim.setFailuresEnabled(false);
+  assert.equal(gSim.getFailuresEnabled(), false);
+});
+
+test('R13: Failures LVC latch reset, 60 Hz lostComms timeout & queue cap, cutout thrust parity, and prototype guards', () => {
+  // (a) Cold/low-SoC latched LVC clears permanently when disabling failures via either setFailuresEnabled or setAircraftParams
+  const simLvc = makePilotSim('runway', { airTempC: -15, batteryCapacityMah: 1000, failuresEnabled: true });
+  simLvc.setInput({ armedSwitch: true, modePos: 0, throttle: 0, brake: 1 });
+  stepFor(simLvc, 0.05, 0.01);
+  simLvc._batteryUsedMah = 960;
+  simLvc.setInput({ throttle: 1.0, brake: 1 });
+  const lvcTripped = stepFor(simLvc, 2.0, 0.02);
+  assert.ok(lvcTripped.realism.lvcThrottleScale < 0.95, `Expected cold/low-SoC LVC trip, got ${lvcTripped.realism.lvcThrottleScale}`);
+  simLvc.setFailuresEnabled(false);
+  const afterDisable = stepFor(simLvc, 0.5, 0.02);
+  assert.equal(afterDisable.realism.lvcThrottleScale, 1.0);
+  assert.equal(afterDisable.damage.battery, 'ok');
+  assert.equal(simLvc._battery.lvcCutLatched, false);
+
+  // Also works through setAircraftParams({ failuresEnabled: false })
+  simLvc.setFailuresEnabled(true);
+  stepFor(simLvc, 2.0, 0.02);
+  simLvc.setAircraftParams({ failuresEnabled: false });
+  const afterParamDisable = stepFor(simLvc, 0.5, 0.02);
+  assert.equal(afterParamDisable.realism.lvcThrottleScale, 1.0);
+  assert.equal(afterParamDisable.damage.battery, 'ok');
+
+  // (b) RcLinkBuffer triggers lostComms timeout even under continuous 60 Hz enqueue polling & coalesces stalled enqueues
+  const rc = new RcLinkBuffer(0.020, 0.100);
+  const okFrame = { ch: [0, 0, -1024, 0, 0, 0, 1024, 0], failsafe: false, lostComms: false, pitchInverted: false, brake: 0, yawTrim: 0, flapPos: 0, motorFactors: [1, 1] };
+  const lostFrame = { ...okFrame, lostComms: true };
+  rc.enqueue(okFrame);
+  rc.step(0.025);
+  let sawTimeout = false;
+  for (let i = 0; i < 10; i++) {
+    rc.enqueue(lostFrame);
+    const out = rc.step(1 / 60);
+    if (i < 5) assert.equal(out.lostComms, false, `Must hold before 100ms timeout (frame ${i})`);
+    if (out.lostComms) sawTimeout = true;
+  }
+  assert.equal(sawTimeout, true, 'Continuous 60 Hz lostComms frames must still trigger 100ms timeout FAILSAFE');
+  // Coalescing at stationary timeS (e.g. crashed/paused loop) prevents unbounded queue growth
+  for (let i = 0; i < 500; i++) rc.enqueue(okFrame);
+  assert.ok(rc._queue.length <= 2, `Expected coalesced queue <= 2, got ${rc._queue.length}`);
+
+  // (c) Cutout step sets propulsion.totalThrustN to 0 immediately (no stale totalThrustN typo) and crash preserves packVoltageV
+  const burnSim = makePilotSim('runway', { massKg: 25, propDiameterIn: 14, escMaxCurrentA: 60, airTempC: 48, failuresEnabled: true });
+  burnSim.setInput({ armedSwitch: true, modePos: 0, throttle: 0, brake: 1 });
+  stepFor(burnSim, 0.05, 0.01);
+  burnSim.setInput({ throttle: 1.0, brake: 1 });
+  let sawCutout = false;
+  for (let i = 0; i < 400; i++) {
+    burnSim.step(0.05);
+    const st = burnSim.getState();
+    if (st.damage.escStateL === 'thermal_cut' || st.damage.escStateL === 'burned' || st.damage.motorL === 'motor_burned') {
+      assert.equal(st.propulsion.totalThrustN, st.surfaces.motor1ThrustN + st.surfaces.motor2ThrustN);
+      sawCutout = true;
+      break;
+    }
+  }
+  assert.equal(sawCutout, true, 'Expected thermal/OCP cutout on over-propped 60A ESC');
+
+  const crashSim = makePilotSim({ north: 0, east: 0, up: 4, airspeedMs: 25, pitchDeg: -45, armed: true, modePos: 0 });
+  crashSim.setInput({ armedSwitch: true, modePos: 0, throttle: 0.5 });
+  let preCrashV = null;
+  for (let i = 0; i < 120 && !crashSim.getState().status.crashed; i++) {
+    preCrashV = crashSim.getState().propulsion.packVoltageV;
+    crashSim.step(1 / 60);
+  }
+  const crashedState = crashSim.getState();
+  assert.equal(crashedState.status.crashed, true);
+  assert.ok(Math.abs(crashedState.propulsion.packVoltageV - preCrashV) < 0.8,
+    `Crash voltage must not discontinuously jump to nominal 3.85V/cell (pre=${preCrashV}, crash=${crashedState.propulsion.packVoltageV})`);
+
+  // (d) Prototype-property enum/preset/wind lookups never throw or produce NaN physics
+  const protoSim = new VTailFlightSim('toString', {
+    motorLayout: 'toString',
+    airfoilType: 'constructor',
+    tailType: 'valueOf',
+    wingMount: '__proto__',
+    gearType: 'hasOwnProperty',
+    wingPlanform: 'toString',
+    wingtipType: 'valueOf',
+    fuselageType: 'constructor',
+    surfaceFinish: 'toString',
+    aeroMode: 'auto',
+    propulsionMode: 'hardware',
+    realismMode: 'pilot',
+  });
+  protoSim.setWind('toString');
+  protoSim.setWind({ preset: 'constructor' });
+  protoSim.step(1 / 60);
+  const ps = protoSim.getState();
+  const pp = protoSim.getAircraftParams();
+  assert.equal(pp.motorCount, 2);
+  assert.ok(Number.isFinite(pp.cl0) && Number.isFinite(pp.cd0) && Number.isFinite(pp.staticMarginPct));
+  assert.ok(Number.isFinite(ps.pose.north) && Number.isFinite(ps.velocity.airspeedMs));
+});

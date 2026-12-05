@@ -30,8 +30,11 @@ def launcher_args(argv=None):
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument("--local-only", action="store_true", help="Sunucuyu yalnızca bu bilgisayara bağla")
     flags.add_argument("--allow-lan-ukb", action="store_true", help="LAN üzerinden UKB yazmayı aç")
+    parser.add_argument("--sim-only", action="store_true", help="Aygıtsız sivil simülasyon kipinde başlat (seri port ve UKB kapalı)")
     parser.add_argument("--url", default=URL, help="Simülatörün HTTP(S) adresi")
     args = parser.parse_args(argv)
+    if args.sim_only and args.allow_lan_ukb:
+        parser.error("--sim-only kipi --allow-lan-ukb ile birlikte kullanılamaz.")
     try:
         target = urlsplit(args.url)
         if target.scheme not in ("http", "https") or not target.hostname or target.username is not None or target.port == 0:
@@ -58,19 +61,30 @@ def find_browser():
 def main():
     args, target, local = launcher_args()
     base = urlunsplit((target.scheme, target.netloc, "", "", ""))
-    page = target._replace(path=target.path or "/", fragment=target.fragment or "sim").geturl()
+    if args.sim_only:
+        page = target._replace(path=target.path or "/").geturl()
+    else:
+        page = target._replace(path=target.path or "/", fragment=target.fragment or "sim").geturl()
     browser = find_browser()
     info = network_info(base)
     if info is None:
         if not local or target.scheme != "http" or target.hostname == "::1":
             sys.exit("Belirtilen adreste SuperNova sunucusuna ulaşılamadı.")
-        command = [sys.executable, str(ROOT / "imu_web.py"), "COM7", "--port", str(target.port or 80)]
-        if args.local_only:
-            command.append("--local-only")
-        if args.allow_lan_ukb:
-            command.append("--allow-lan-ukb")
-        server = subprocess.Popen(command,
-                                  cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+        if args.sim_only:
+            command = [sys.executable, str(ROOT / "sim_server.py"), "--port", str(target.port or 80)]
+            if args.local_only:
+                command.append("--local-only")
+        else:
+            command = [sys.executable, str(ROOT / "imu_web.py"), "COM7", "--port", str(target.port or 80)]
+            if args.local_only:
+                command.append("--local-only")
+            if args.allow_lan_ukb:
+                command.append("--allow-lan-ukb")
+        server = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         for _ in range(40):
             info = network_info(base)
             if info is not None:
@@ -79,19 +93,44 @@ def main():
                 sys.exit("Yerel simülasyon sunucusu başlatılamadı.")
             time.sleep(0.15)
         else:
+            try:
+                server.terminate()
+                server.wait(timeout=2)
+            except Exception:
+                try:
+                    server.kill()
+                except Exception:
+                    pass
             sys.exit("Yerel sunucu zamanında yanıt vermedi.")
-    if (args.local_only and info["lan_enabled"]) or (args.allow_lan_ukb and not (info["lan_enabled"] and info["allow_lan_ukb"])):
-        sys.exit("Çalışan sunucunun LAN ayarı istenen bayrakla uyuşmuyor.")
-    print("Simülatör", page)
-    if local:
-        print("Yerel erişim", f"http://127.0.0.1:{info['port']}/#sim")
-    if info["lan_enabled"]:
-        for ip in info["lan_ips"]:
-            print("LAN erişimi", f"http://{ip}:{info['port']}/#sim")
+    scheme = "http:" + "/" + "/"
+    if args.sim_only:
+        if info.get("mode") != "sim-only" or info.get("serial_enabled") or info.get("ukb_write_enabled"):
+            sys.exit("Çalışan sunucu aygıtsız sivil simülasyon kipinde değil.")
+        if args.local_only and info["lan_enabled"]:
+            sys.exit("Çalışan sunucunun LAN ayarı istenen bayrakla uyuşmuyor.")
+        print("Kip", "Aygıtsız sivil simülasyon (Seri/UKB kapalı)")
+        print("Simülatör", page)
+        if local:
+            print("Yerel erişim", f"{scheme}127.0.0.1:{info['port']}/")
+        if info["lan_enabled"]:
+            for ip in info["lan_ips"]:
+                print("LAN erişimi", f"{scheme}{ip}:{info['port']}/")
+        else:
+            print("LAN erişimi kapalı")
     else:
-        print("LAN erişimi kapalı")
-    print("LAN UKB yazma", "açık" if info["allow_lan_ukb"] else "kapalı")
-    profile = Path(os.environ["LOCALAPPDATA"]) / "SuperNova" / "SimulatorBrowser"
+        if (args.local_only and info["lan_enabled"]) or (args.allow_lan_ukb and not (info["lan_enabled"] and info["allow_lan_ukb"])):
+            sys.exit("Çalışan sunucunun LAN ayarı istenen bayrakla uyuşmuyor.")
+        print("Simülatör", page)
+        if local:
+            print("Yerel erişim", f"{scheme}127.0.0.1:{info['port']}/#sim")
+        if info["lan_enabled"]:
+            for ip in info["lan_ips"]:
+                print("LAN erişimi", f"{scheme}{ip}:{info['port']}/#sim")
+        else:
+            print("LAN erişimi kapalı")
+        print("LAN UKB yazma", "açık" if info["allow_lan_ukb"] else "kapalı")
+    profile_base = os.environ.get("LOCALAPPDATA", "").strip() or str(Path.home())
+    profile = Path(profile_base) / "SuperNova" / "SimulatorBrowser"
     subprocess.Popen([str(browser), "--force-high-performance-gpu", "--disable-background-networking",
                       "--disable-sync", "--no-first-run", "--no-default-browser-check",
                       f"--user-data-dir={profile}", f"--app={page}"])

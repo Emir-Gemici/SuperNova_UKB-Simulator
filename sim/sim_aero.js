@@ -16,6 +16,8 @@ import {
 export const DEG2RAD = Math.PI / 180;
 export const RAD2DEG = 180 / Math.PI;
 export const CM_ALPHA = -0.36;
+export const PILOT_PROPWASH_FACTOR = 0.42;
+export const STANDARD_PROPWASH_FACTOR = 0.28;
 
 const STRIP_YNORM = [-0.9, -0.7, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5, 0.7, 0.9];
 const STRIP_CHORD_WEIGHTS = [0.82, 0.94, 1.04, 1.10, 1.10, 1.10, 1.10, 1.04, 0.94, 0.82];
@@ -26,8 +28,13 @@ function clamp(v, lo, hi) {
 }
 
 export function smoothStep(edge0, edge1, x) {
+  if (edge1 === edge0) return x < edge0 ? 0 : 1;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function panelCL(loading) {
+  return loading / Math.sqrt(1 + (loading / 1.70) ** 2);
 }
 
 /** Continuous airfoil lift coefficient C_L(alpha) across [-180, +180] deg. */
@@ -77,13 +84,17 @@ export function createAeroState() {
   };
 }
 
+function ownLookup(map, key, fallback) {
+  return typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : fallback;
+}
+
 /** Precompute derived stability constants and 10 spanwise wing strips for active profile. */
 export function deriveAeroConstants(p) {
-  const tailMeta = TAIL_TYPES[p?.tailType] || TAIL_TYPES.v_tail;
-  const mountMeta = WING_MOUNTS[p?.wingMount] || WING_MOUNTS.mid;
-  const planMeta = WING_PLANFORMS[p?.wingPlanform] || WING_PLANFORMS.tapered;
-  const tipMeta = WINGTIP_TYPES[p?.wingtipType] || WINGTIP_TYPES.standard;
-  const fuseMeta = FUSELAGE_TYPES[p?.fuselageType] || FUSELAGE_TYPES.streamlined;
+  const tailMeta = ownLookup(TAIL_TYPES, p?.tailType, TAIL_TYPES.v_tail);
+  const mountMeta = ownLookup(WING_MOUNTS, p?.wingMount, WING_MOUNTS.mid);
+  const planMeta = ownLookup(WING_PLANFORMS, p?.wingPlanform, WING_PLANFORMS.tapered);
+  const tipMeta = ownLookup(WINGTIP_TYPES, p?.wingtipType, WINGTIP_TYPES.standard);
+  const fuseMeta = ownLookup(FUSELAGE_TYPES, p?.fuselageType, FUSELAGE_TYPES.streamlined);
 
   const wingDihedralDeg = clamp(Number.isFinite(p?.wingDihedralDeg) ? p.wingDihedralDeg : 0, -5, 20);
   const wingSweepDeg = clamp(Number.isFinite(p?.wingSweepDeg) ? p.wingSweepDeg : 0, 0, 35);
@@ -187,16 +198,13 @@ export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null
       const slipScale = pilot ? 1.35 : 1.0;
       const vs = prop.slipstreamCenter * slipScale;
       qBoost = 2 * Math.max(0, u) * vs + vs * vs;
-    } else if (!pilot) {
-      qBoost = (0.7 * totalThrust) / (p.rho * diskArea);
     } else {
-      // Twin wing-mounted motors sit outboard; only ~15% of slipstream grazes V-tail tips
-      qBoost = (0.12 * totalThrust) / (p.rho * diskArea);
+      // Twin wing-mounted motors sit outboard; partial slipstream washes V-tail tips
+      qBoost = ((pilot ? 0.22 : 0.7) * totalThrust) / (p.rho * diskArea);
     }
   }
   const pressure = 0.5 * p.rho * (Math.max(0, u) ** 2 + qBoost);
   const normalScale = pressure * aero.panelAreaM2;
-  const panelCL = loading => loading / Math.sqrt(1 + (loading / 1.70) ** 2);
 
   if (tailType === 'flying_wing') {
     const uElev = clamp(surfaces.uElev ?? 0.5 * ((surfaces.leftTaileron || 0) + (surfaces.rightTaileron || 0)), -1, 1);
@@ -211,8 +219,8 @@ export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null
   if (tailType === 'v_tail' || tailType === 'inverted_v_tail') {
     const collective = 0.5 * (surfaces.leftTaileron + surfaces.rightTaileron);
     const differential = 0.5 * (surfaces.leftTaileron - surfaces.rightTaileron);
-    // Pilot mode drives 100%/100% additive V-tail mix with textbook a_t*tau*delta_max authority
-    const eSlope = pilot ? 2.85 : 7.70;
+    // Pilot mode drives 100%/100% additive V-tail mix with calibrated elevator/rudder slope
+    const eSlope = pilot ? 3.55 : 7.70;
     const rSlope = pilot ? 2.15 : 5.40;
     const left = panelCL(eSlope * collective + rSlope * differential);
     const right = panelCL(eSlope * collective - rSlope * differential);
@@ -275,18 +283,23 @@ export function evaluateAirframeAero(
 ) {
   const halfSpanM = Math.max(0.1, p.wingspanM * 0.5);
   const pilot = p?.realismMode === 'pilot';
-  const separation = pilot
-    ? (Array.isArray(stripSep) && stripSep.length === 10
-        ? stripSep.reduce((a, b) => a + b, 0) / 10
-        : stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 8.0 * DEG2RAD, Math.abs(alphaRad)))
-    : stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 34 * DEG2RAD, Math.abs(alphaRad));
+  let separation;
+  if (pilot && Array.isArray(stripSep) && stripSep.length === 10) {
+    let sepSum = 0;
+    for (let i = 0; i < 10; i++) sepSum += stripSep[i];
+    separation = sepSum * 0.1;
+  } else if (pilot) {
+    separation = stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 8.0 * DEG2RAD, Math.abs(alphaRad));
+  } else {
+    separation = stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 34 * DEG2RAD, Math.abs(alphaRad));
+  }
   const aileronEff = pilot ? 1.0 : 1 - 0.94 * separation;
   const aileronDeltaAlpha = aero.aileronGeomGain * aileronEff;
   const flapPos = p?.hasFlaps ? clamp(Number(ctrl.flapPos) || 0, 0, 1) : 0;
   const diffFrac = (aero.aileronDiffPct || 0) / 100;
   const mountZ = p?.wingMount === 'high' ? -0.040 : p?.wingMount === 'low' ? 0.032 : 0.0;
   const dihRad = clamp(Number(p?.wingDihedralDeg) || 0, -5, 20) * DEG2RAD;
-  const propWashFactor = pilot ? 0.95 : 0.28;
+  const propWashFactor = pilot ? PILOT_PROPWASH_FACTOR : STANDARD_PROPWASH_FACTOR;
 
   let fxWing = 0;
   let fzWing = 0;
@@ -453,7 +466,7 @@ export function evaluateAirframeAero(
   const stallNoseDrop = aero.tailType === 't_tail' && (tail.deepStallFactor || 0) > 0.35
     ? -0.10 * separation * Math.sin(alphaRad)
     : -0.45 * separation * Math.sin(alphaRad);
-  const cmqBase = pilot ? 5.2 : 11.5;
+  const cmqBase = pilot ? 9.2 : 11.5;
   const cmqFactor = (aero.tailMeta?.cmqFactor ?? 1.0) * tTailStallLoss;
   const tailArmSq = (aero.tailArmRatio || 1.0) ** 2;
   const elevonPitch = aero.tailType === 'flying_wing' ? 0.36 * clamp(ctrl.uElev ?? 0, -1, 1) : 0;

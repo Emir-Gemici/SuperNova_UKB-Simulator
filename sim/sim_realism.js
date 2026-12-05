@@ -31,6 +31,10 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function ownLookup(map, key, fallback) {
+  return typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : fallback;
+}
+
 /**
  * Deterministic LCG pseudo-random generator producing zero-mean approximate Gaussian noise.
  * Ensures seeded repeatability across physics tests & telemetry replay.
@@ -64,10 +68,10 @@ export function computeComponentInertia(p, hubs = null) {
   const b = clamp(Number(p?.wingspanM) || 1.4, 0.4, 8);
   const c = clamp(Number(p?.meanChordM) || 0.25, 0.08, 1.5);
   const S = clamp(Number(p?.wingAreaM2) || (b * c), 0.05, 10);
-  const planMeta = WING_PLANFORMS[p?.wingPlanform] || WING_PLANFORMS.rectangular;
-  const tailMeta = TAIL_TYPES[p?.tailType] || TAIL_TYPES.v_tail;
-  const fuseMeta = FUSELAGE_TYPES[p?.fuselageType] || FUSELAGE_TYPES.streamlined;
-  const finishMeta = SURFACE_FINISHES[p?.surfaceFinish] || SURFACE_FINISHES.eps_foam;
+  const planMeta = ownLookup(WING_PLANFORMS, p?.wingPlanform, WING_PLANFORMS.rectangular);
+  const tailMeta = ownLookup(TAIL_TYPES, p?.tailType, TAIL_TYPES.v_tail);
+  const fuseMeta = ownLookup(FUSELAGE_TYPES, p?.fuselageType, FUSELAGE_TYPES.streamlined);
+  const finishMeta = ownLookup(SURFACE_FINISHES, p?.surfaceFinish, SURFACE_FINISHES.eps_foam);
   const tailArmRatio = clamp(Number.isFinite(p?.tailArmRatio) ? p.tailArmRatio : 1.0, 0.70, 1.45);
   const spanScale = b / 1.4;
   const chordScale = c / 0.25;
@@ -78,7 +82,7 @@ export function computeComponentInertia(p, hubs = null) {
   const wingFinishMassFactor = clamp(finishMeta.frictionScale * 0.9, 0.85, 1.15);
   const wingFrac = clamp(0.18 * (S / 0.35) * (5.5 / emptyMassKg) * wingFinishMassFactor, 0.10, 0.32);
   const tailFrac = tailMeta.id === 'flying_wing' ? 0.015 : 0.065;
-  const motorCount = (MOTOR_LAYOUTS[p?.motorLayout] || MOTOR_LAYOUTS.twin_wing).motorCount;
+  const motorCount = ownLookup(MOTOR_LAYOUTS, p?.motorLayout, MOTOR_LAYOUTS.twin_wing).motorCount;
   const motorFrac = clamp(0.042 * motorCount * (5.5 / emptyMassKg), 0.03, 0.14);
   const fuseFrac = Math.max(0.45, 1.0 - wingFrac - tailFrac - motorFrac);
 
@@ -152,9 +156,9 @@ export function computeComponentInertia(p, hubs = null) {
  * Low-Reynolds-number (UIUC 2e5–6e5) and EPS/EPO surface-roughness adjustments
  * for realistic 3D finite-wing CLmax, stall alpha, lift slope, and skin-friction CD0.
  */
-export function computeLowReAeroAdjust(p, rho = 1.225) {
-  const finishMeta = SURFACE_FINISHES[p?.surfaceFinish] || SURFACE_FINISHES.eps_foam;
-  const airfoil = AIRFOIL_LIBRARY[p?.airfoilType] || AIRFOIL_LIBRARY.naca_4412;
+export function computeLowReAeroAdjust(p, rho = 1.225, opts = null) {
+  const finishMeta = ownLookup(SURFACE_FINISHES, p?.surfaceFinish, SURFACE_FINISHES.eps_foam);
+  const airfoil = ownLookup(AIRFOIL_LIBRARY, p?.airfoilType, AIRFOIL_LIBRARY.naca_4412);
   const massKg = p?.totalMassKg ?? p?.massKg ?? 5.5;
   const gravity = p?.gravity ?? 9.80665;
   const S = Math.max(0.05, p?.wingAreaM2 ?? 0.35);
@@ -164,30 +168,37 @@ export function computeLowReAeroAdjust(p, rho = 1.225) {
   const vStallApprox = Math.sqrt((2 * massKg * gravity) / Math.max(0.1, rho * S * Math.max(0.5, clMaxBase)));
   const reStall = clamp((vStallApprox * mac) / KINEMATIC_VISCOSITY_AIR, 4e4, 5e6);
 
-  // Finite-wing 3D tip/roughness + low-Re bubble knockdown on high-camber 2D airfoil CLmax
-  const reLoss = 0.095 * clamp(Math.log10(1e6 / reStall), 0, 1.4);
-  const roughClFactor = finishMeta.id === 'eps_foam'
-    ? 0.945
-    : finishMeta.id === 'epo_foam'
-      ? 0.965
-      : finishMeta.id === 'composite_smooth'
-        ? 1.00
-        : 0.985;
+  const finishAlreadyApplied = Boolean(opts?.finishAlreadyApplied);
+  const reLoss = (finishAlreadyApplied ? 0.055 : 0.095) * clamp(Math.log10(1e6 / reStall), 0, 1.4);
+  const roughClFactor = finishAlreadyApplied
+    ? (finishMeta.id === 'eps_foam' ? 0.975 : finishMeta.id === 'epo_foam' ? 0.985 : 1.0)
+    : (finishMeta.id === 'eps_foam'
+      ? 0.945
+      : finishMeta.id === 'epo_foam'
+        ? 0.965
+        : finishMeta.id === 'composite_smooth'
+          ? 1.00
+          : 0.985);
   const clMax = clamp(clMaxBase * (1 - reLoss) * roughClFactor, 0.72, clMaxBase);
   const clAlphaScale = clamp((1 - 0.045 * clamp(Math.log10(1e6 / reStall), 0, 1.4)) * (0.96 + 0.04 * (2 - roughClFactor)), 0.85, 1.02);
   const clAlpha = clamp((p?.clAlpha ?? 4.4) * clAlphaScale, 2.2, 6.5);
-  const stallDeltaDeg = finishMeta.id === 'eps_foam' ? -1.4 : finishMeta.id === 'epo_foam' ? -0.9 : -0.3;
+  const stallDeltaDeg = finishAlreadyApplied
+    ? (finishMeta.id === 'eps_foam' ? -0.8 : -0.4)
+    : (finishMeta.id === 'eps_foam' ? -1.4 : finishMeta.id === 'epo_foam' ? -0.9 : -0.3);
   const stallAlphaDeg = clamp((p?.stallAlphaDeg ?? 15.5) + stallDeltaDeg, 9.0, 25.0);
 
-  // Low-Re skin friction + foam pressure/interference drag correction
+  // Low-Re skin friction correction (without double-counting EPS finish drag when auto-derived)
   const reCruise = clamp(((p?.cruiseSpeedMs ?? 25) * mac) / KINEMATIC_VISCOSITY_AIR, 6e4, 6e6);
   const cfRatio = clamp((0.455 / Math.pow(Math.log10(reCruise), 2.58)) / (0.455 / Math.pow(Math.log10(5e5), 2.58)), 0.85, 1.45);
   const baseCd0 = p?.cd0 ?? 0.040;
-  const roughPressure = finishMeta.id === 'eps_foam' ? 0.0075 : finishMeta.id === 'epo_foam' ? 0.005 : 0.001;
-  const cd0 = clamp(baseCd0 * (0.30 + 0.70 * cfRatio) + roughPressure, 0.015, 0.22);
+  const cd0 = finishAlreadyApplied
+    ? clamp(baseCd0 * (0.65 + 0.35 * cfRatio) + (finishMeta.id === 'eps_foam' ? 0.0012 : 0.0005), 0.015, 0.22)
+    : clamp(baseCd0 * (0.30 + 0.70 * cfRatio) + (finishMeta.id === 'eps_foam' ? 0.0075 : finishMeta.id === 'epo_foam' ? 0.005 : 0.001), 0.015, 0.22);
 
   return { reStall, reCruise, clMax, clAlpha, stallAlphaDeg, cd0 };
 }
+
+const SERVO_AXES = Object.freeze(['leftAileron', 'rightAileron', 'leftTaileron', 'rightTaileron']);
 
 /**
  * Physical RC servo bank with 50 Hz PWM ZOH (matching PlainFlightController SERVO_REFRESH_RATE = IS_50Hz),
@@ -215,7 +226,7 @@ export class ServoBank {
    * Target surfaces are latched every 20 ms (50 Hz) before actuator lag & slew limiting.
    */
   step(dt, target, qBar = 0) {
-    const dtSafe = Math.max(0, dt);
+    const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
     this.zohTimerS += dtSafe;
     if (this.zohTimerS >= 0.020) {
       this.zohTimerS %= 0.020;
@@ -233,7 +244,8 @@ export class ServoBank {
     const tau = 0.022;
     const alpha = dtSafe > 0 ? -Math.expm1(-dtSafe / tau) : 0;
 
-    for (const key of ['leftAileron', 'rightAileron', 'leftTaileron', 'rightTaileron']) {
+    for (let i = 0; i < SERVO_AXES.length; i++) {
+      const key = SERVO_AXES[i];
       const cmd = clamp(this.held[key], -maxDefl, maxDefl);
       const cur = this.actual[key];
       const desiredDelta = (cmd - cur) * alpha;
@@ -250,35 +262,19 @@ export class ServoBank {
 }
 
 /**
- * Deterministic 2nd-order biquad LPF tuned to MPU6050 DLPF_CFG=6 (fc = 5 Hz, Q = 0.7071) at fs = 1000 Hz.
+ * Deterministic 1st-order digital LPF at fs = 1000 Hz tuned to MPU-6050 DLPF_CFG=6 datasheet delay (~15-18 ms)
+ * without 2nd-order Butterworth phase-margin collapse.
  */
-function createBiquadState(initVal = 0) {
-  return { x1: initVal, x2: initVal, y1: initVal, y2: initVal };
+function createDlpState(initVal = 0) {
+  return { y: initVal };
 }
 
-const BIQUAD_5HZ_1KHZ = (() => {
-  const omega = (2 * Math.PI * 5.0) / 1000.0;
-  const sinW = Math.sin(omega);
-  const cosW = Math.cos(omega);
-  const alpha = sinW / (2 * 0.70710678);
-  const a0 = 1 + alpha;
-  return {
-    b0: ((1 - cosW) * 0.5) / a0,
-    b1: (1 - cosW) / a0,
-    b2: ((1 - cosW) * 0.5) / a0,
-    a1: (-2 * cosW) / a0,
-    a2: (1 - alpha) / a0,
-  };
-})();
+const GYRO_DLPF_ALPHA_1KHZ = 1 - Math.exp(-0.001 / 0.015);
+const ACC_DLPF_ALPHA_1KHZ = 1 - Math.exp(-0.001 / 0.032);
 
-function stepBiquad5Hz(st, x) {
-  const c = BIQUAD_5HZ_1KHZ;
-  const y = c.b0 * x + c.b1 * st.x1 + c.b2 * st.x2 - c.a1 * st.y1 - c.a2 * st.y2;
-  st.x2 = st.x1;
-  st.x1 = x;
-  st.y2 = st.y1;
-  st.y1 = y;
-  return y;
+function stepDlpf1k(st, x, alpha) {
+  st.y += (x - st.y) * alpha;
+  return st.y;
 }
 
 /**
@@ -291,8 +287,12 @@ export class VirtualImu {
     this.reset(0, 0, 0);
   }
 
-  reset(rollDeg = 0, pitchDeg = 0, yawDeg = 0) {
-    this._noise.reset();
+  reset(rollDeg = 0, pitchDeg = 0, yawDeg = 0, seed = null) {
+    if (Number.isFinite(seed)) {
+      this._noise = createDeterministicNoise(seed >>> 0);
+    } else {
+      this._noise.reset();
+    }
     this._accumS = 0;
     const r = rollDeg * DEG2RAD;
     const p = pitchDeg * DEG2RAD;
@@ -313,12 +313,12 @@ export class VirtualImu {
     const initAx = -Math.sin(p);
     const initAy = Math.cos(p) * Math.sin(r);
     const initAz = Math.cos(p) * Math.cos(r);
-    this._lpfGx = createBiquadState(0);
-    this._lpfGy = createBiquadState(0);
-    this._lpfGz = createBiquadState(0);
-    this._lpfAx = createBiquadState(initAx);
-    this._lpfAy = createBiquadState(initAy);
-    this._lpfAz = createBiquadState(initAz);
+    this._lpfGx = createDlpState(0);
+    this._lpfGy = createDlpState(0);
+    this._lpfGz = createDlpState(0);
+    this._lpfAx = createDlpState(initAx);
+    this._lpfAy = createDlpState(initAy);
+    this._lpfAz = createDlpState(initAz);
 
     this.gyroDps = [0, 0, 0];
     this.rollDeg = rollDeg;
@@ -333,7 +333,7 @@ export class VirtualImu {
    * At level rest fSpecBody = [0, 0, -g], so negated normalized vector is [0, 0, +1].
    */
   step(dt, omegaBodyRadS, fSpecBody, gravity, rpm, trueRollDeg, truePitchDeg) {
-    const dtSafe = Math.max(0, dt);
+    const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
     this._accumS += dtSafe;
     const dt1k = 0.001;
     const g = Math.max(1.0, gravity || 9.80665);
@@ -368,13 +368,13 @@ export class VirtualImu {
 
       this.gyroClipped = Math.abs(rawGxDps) > 250 || Math.abs(rawGyDps) > 250 || Math.abs(rawGzDps) > 250;
 
-      // 5 Hz 2nd-order DLPF (~18.6 ms group delay matching Mpu6050 DLPF_CFG_5HZ)
-      const fgx = stepBiquad5Hz(this._lpfGx, qGx);
-      const fgy = stepBiquad5Hz(this._lpfGy, qGy);
-      const fgz = stepBiquad5Hz(this._lpfGz, qGz);
-      const fax = stepBiquad5Hz(this._lpfAx, qAx);
-      const fay = stepBiquad5Hz(this._lpfAy, qAy);
-      const faz = stepBiquad5Hz(this._lpfAz, qAz);
+      // MPU-6050 DLPF_CFG=6 phase-calibrated 1 kHz smoothing
+      const fgx = stepDlpf1k(this._lpfGx, qGx, GYRO_DLPF_ALPHA_1KHZ);
+      const fgy = stepDlpf1k(this._lpfGy, qGy, GYRO_DLPF_ALPHA_1KHZ);
+      const fgz = stepDlpf1k(this._lpfGz, qGz, GYRO_DLPF_ALPHA_1KHZ);
+      const fax = stepDlpf1k(this._lpfAx, qAx, ACC_DLPF_ALPHA_1KHZ);
+      const fay = stepDlpf1k(this._lpfAy, qAy, ACC_DLPF_ALPHA_1KHZ);
+      const faz = stepDlpf1k(this._lpfAz, qAz, ACC_DLPF_ALPHA_1KHZ);
 
       this.gyroDps[0] = fgx;
       this.gyroDps[1] = fgy;
@@ -486,6 +486,7 @@ export class RcLinkBuffer {
           lostComms: Boolean(initialInput.lostComms),
           pitchInverted: Boolean(initialInput.pitchInverted),
           brake: Number(initialInput.brake) || 0,
+          yawTrim: initialInput.yawTrim || 0,
           flapPos: Number(initialInput.flapPos) || 0,
           motorFactors: initialInput.motorFactors.slice(0, 2),
         }
@@ -495,10 +496,12 @@ export class RcLinkBuffer {
           lostComms: false,
           pitchInverted: false,
           brake: 0,
+          yawTrim: 0,
           flapPos: 0,
           motorFactors: [1, 1],
         };
     this._rawLostFlag = Boolean(this.active.lostComms);
+    this._lostSinceS = this._rawLostFlag ? 0 : null;
   }
 
   enqueue(input) {
@@ -508,22 +511,35 @@ export class RcLinkBuffer {
       lostComms: Boolean(input.lostComms),
       pitchInverted: Boolean(input.pitchInverted),
       brake: Number(input.brake) || 0,
+      yawTrim: input.yawTrim || 0,
       flapPos: Number(input.flapPos) || 0,
       motorFactors: input.motorFactors.slice(0, 2),
     };
+    if (snap.lostComms) {
+      if (this._lostSinceS === null) this._lostSinceS = this.timeS;
+    } else {
+      this._lostSinceS = null;
+      this._lastUpdateS = this.timeS;
+    }
     this._rawLostFlag = snap.lostComms;
-    this._lastUpdateS = this.timeS;
-    this._queue.push({ at: this.timeS + this.latencyS, input: snap });
+    const at = this.timeS + this.latencyS;
+    const qLen = this._queue.length;
+    if (qLen > 0 && this._queue[qLen - 1].at === at) {
+      this._queue[qLen - 1].input = snap;
+    } else {
+      if (qLen >= 128) this._queue.shift();
+      this._queue.push({ at, input: snap });
+    }
   }
 
   step(dt) {
-    this.timeS += Math.max(0, dt);
+    const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    this.timeS += dtSafe;
     while (this._queue.length > 0 && this._queue[0].at <= this.timeS + 1e-9) {
       const item = this._queue.shift();
       this.active = item.input;
     }
-    const elapsedSinceRx = this.timeS - this._lastUpdateS;
-    const lostTimedOut = this._rawLostFlag && elapsedSinceRx >= this.timeoutS;
+    const lostTimedOut = this._rawLostFlag && this._lostSinceS !== null && (this.timeS - this._lostSinceS) >= this.timeoutS - 1e-9;
     return {
       ...this.active,
       lostComms: lostTimedOut,
@@ -547,24 +563,26 @@ export class ElectroThermalBattery {
     this.lvcCutLatched = false;
   }
 
-  /** Compute realistic pack resistance (ohms) including cell + harness IR & temperature/SoC scaling. */
+  /** Compute realistic pack resistance (ohms) including cell + harness IR & piecewise temperature/SoC scaling. */
   computePackResistance(cells, capacityMah, soc, battTempC) {
-    const cellIr25 = 0.005 * Math.pow(5000 / clamp(capacityMah, 500, 40000), 0.65);
-    const harnessIr = 0.008;
+    const cellIr25 = 0.0028 * Math.pow(5000 / clamp(capacityMah, 500, 40000), 0.65);
+    const harnessIr = 0.003;
     const tK = clamp(battTempC, -30, 85) + 273.15;
-    const tempScale = clamp(Math.exp(2400 * (1 / tK - 1 / 298.15)), 0.72, 3.2);
+    const warmScale = Math.exp(1200 * (1 / tK - 1 / 298.15));
+    const coldKnee = tK < 283.15 ? Math.exp(2200 * (1 / tK - 1 / 283.15)) : 1.0;
+    const tempScale = clamp(warmScale * coldKnee, 0.75, 3.4);
     const socScale = soc < 0.25 ? 1 + 0.9 * ((0.25 - soc) / 0.25) ** 2 : 1.0;
     return (cells * cellIr25 + harnessIr) * tempScale * socScale;
   }
 
   /** Step 1-RC polarization & thermal state and return live pack voltage, IR, Peukert delta & LVC scale. */
-  step(dt, propulsionCurrentA, throttleCmd, cells, capacityMah, soc, airTempC, powered) {
-    const dtSafe = Math.max(0, dt);
+  step(dt, propulsionCurrentA, throttleCmd, cells, capacityMah, soc, airTempC, powered, lvcEnabled = true) {
+    const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
     const vocCell = computeLipoCellVoc(soc);
     const vocPack = cells * vocCell;
 
     const r0 = this.computePackResistance(cells, capacityMah, soc, this.battTempC);
-    const rp = 0.45 * r0;
+    const rp = 0.35 * r0;
     const avionicsDrawA = powered && soc > 0.0005 ? 0.70 : 0;
     const totalCurrentA = Math.max(0, propulsionCurrentA + avionicsDrawA);
 
@@ -592,17 +610,22 @@ export class ElectroThermalBattery {
     }
 
     // Real ESC LVC acts on filtered loaded terminal voltage and releases only after throttle drops near zero
-    if (throttleCmd <= 0.05 && this.filteredCellV > 3.45) {
+    let lvcThrottleScale = 1.0;
+    if (lvcEnabled) {
+      if (throttleCmd <= 0.05 && this.filteredCellV > 3.45) {
+        this.lvcCutLatched = false;
+      }
+      if (this.filteredCellV < 3.10) {
+        this.lvcCutLatched = true;
+      }
+      lvcThrottleScale = this.lvcCutLatched || soc <= 0.0002
+        ? 0
+        : this.filteredCellV < 3.40
+          ? clamp((this.filteredCellV - 3.10) / 0.30, 0.25, 1.0)
+          : 1.0;
+    } else {
       this.lvcCutLatched = false;
     }
-    if (this.filteredCellV < 3.10) {
-      this.lvcCutLatched = true;
-    }
-    const lvcThrottleScale = this.lvcCutLatched || soc <= 0.0002
-      ? 0
-      : this.filteredCellV < 3.40
-        ? clamp((this.filteredCellV - 3.10) / 0.30, 0.25, 1.0)
-        : 1.0;
 
     // Peukert effective Ah consumption (k = 1.05 relative to 1C reference rate)
     const i1C = Math.max(0.5, capacityMah * 0.001);
@@ -621,7 +644,7 @@ export class ElectroThermalBattery {
       mahDelta,
       lvcThrottleScale,
       battTempC: this.battTempC,
-      depleted: soc <= 0.0002,
+      depleted: lvcEnabled && soc <= 0.0002,
     };
   }
 }
@@ -631,9 +654,9 @@ export class ElectroThermalBattery {
  * Burnout triggers above 158 C continuous copper core temperature.
  */
 export function stepMotorThermal(motorState, iMotL, iMotR, rm25, i0, packVoltageV, airspeed, airTempC, motorCount, dt) {
-  const dtSafe = Math.max(0, dt);
+  const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
   const cool = 0.58 + 0.078 * Math.max(0, airspeed);
-  const cTherm = 52.0; // ~110g 3115 stator+copper heat capacity (J/K)
+  const cTherm = 64.0; // ~135g 3115 stator+bell+copper thermal mass (J/K)
   const stepOne = (tempC, burned, iMot) => {
     const rmScale = clamp(1 + 0.00393 * (tempC - 25), 0.78, 1.80);
     const pCu = iMot * iMot * rm25 * rmScale;
@@ -686,9 +709,9 @@ export function evalLiveRotorOperatingPoint(cfg, throttleDuty, nRevS, forwardSpe
   const speedOfSound = Math.sqrt(1.4 * 287.058 * (clamp(tempC, -40, 55) + 273.15));
 
   const voc = Number.isFinite(opts?.vocPackV) ? Math.max(2.7 * cells, opts.vocPackV) : 3.85 * cells;
-  const rBatt = Number.isFinite(opts?.rBattOhm) ? opts.rBattOhm : (cells * 0.005 * Math.pow(5000 / mAh, 0.65) + 0.008);
+  const rBatt = Number.isFinite(opts?.rBattOhm) ? opts.rBattOhm : (cells * 0.0028 * Math.pow(5000 / mAh, 0.65) + 0.003);
   const rmEff = rm * (Number.isFinite(opts?.rmScale) ? clamp(opts.rmScale, 0.7, 2.2) : 1.0);
-  const rEsc = Number.isFinite(opts?.rEscOhm) ? Math.max(0, opts.rEscOhm) : 0.012;
+  const rEsc = Number.isFinite(opts?.rEscOhm) ? Math.max(0, opts.rEscOhm) : 0.0025;
   const kt = 30 / (Math.PI * kv);
   const i0 = 1.2 * Math.pow(kv / 600, 0.5);
 
@@ -747,7 +770,7 @@ export function evalLiveRotorOperatingPoint(cfg, throttleDuty, nRevS, forwardSpe
  * with J_tot scaled to prop diameter^4.5 and blade count (~1.4e-4 kg*m^2 for 11" 2-blade -> tau_up ~100 ms).
  */
 export function stepDynamicRotors(rotorState, thL, thR, p, forwardSpeedMs, rho, activeCount, dt, optsL, optsR) {
-  const dtSafe = Math.max(0, dt);
+  const dtSafe = Number.isFinite(dt) && dt > 0 ? dt : 0;
   const dIn = clamp(Number(p?.propDiameterIn) || 11, 3, 36);
   const blades = clamp(Math.round(Number(p?.propBlades) || 2), 2, 4);
   const jProp = 8.8e-5 * Math.pow(dIn / 11, 4.5) * (blades / 2);
@@ -773,13 +796,23 @@ export function stepDynamicRotors(rotorState, thL, thR, p, forwardSpeedMs, rho, 
     return { omega: w, pt };
   };
 
-  const motorCount = (MOTOR_LAYOUTS[p?.motorLayout] || MOTOR_LAYOUTS.twin_wing).motorCount;
-  const resL = integrateAxis(rotorState.omegaL, thL, optsL, optsL?.motorOk !== false);
+  const motorCount = ownLookup(MOTOR_LAYOUTS, p?.motorLayout, MOTOR_LAYOUTS.twin_wing).motorCount;
+  const initOmegaL = rotorState.omegaL;
+  const initOmegaR = rotorState.omegaR;
+  const resL = integrateAxis(initOmegaL, thL, optsL, optsL?.motorOk !== false);
   rotorState.omegaL = resL.omega;
 
   let resR = { omega: 0, pt: null };
   if (motorCount === 2) {
-    resR = integrateAxis(rotorState.omegaR, thR, optsR, optsR?.motorOk !== false);
+    const symmetric =
+      initOmegaR === initOmegaL &&
+      thR === thL &&
+      (optsR?.motorOk !== false) === (optsL?.motorOk !== false) &&
+      optsR?.escThermalScale === optsL?.escThermalScale &&
+      optsR?.rmScale === optsL?.rmScale &&
+      optsR?.vocPackV === optsL?.vocPackV &&
+      optsR?.rBattOhm === optsL?.rBattOhm;
+    resR = symmetric ? resL : integrateAxis(initOmegaR, thR, optsR, optsR?.motorOk !== false);
     rotorState.omegaR = resR.omega;
   } else {
     rotorState.omegaR = 0;

@@ -150,6 +150,55 @@ class TestRcFreshness(unittest.TestCase):
             self.assertEqual(imu_web.request_rc_command("RC_CAL_SAVE", 0.01), "timeout")
             self.assertIsNone(imu_web.rc_command)
 
+    def test_reconnect_drains_stale_tx_commands_and_resets_minmax(self):
+        written = []
+        opens = 0
+        second_reads = 0
+        rc = b"GCS R:1 P:2 S:9 A:0 M:0 FS:0 LC:0 TH:0 CH:200,-200,-1024,0,-1024,0,-1024,0"
+
+        class FlakySerial:
+            def open(self):
+                nonlocal opens
+                opens += 1
+
+            def close(self):
+                pass
+
+            def write(self, data):
+                written.append(data)
+
+            def flush(self):
+                pass
+
+            def readline(self):
+                nonlocal second_reads
+                if opens == 1:
+                    imu_web.tx_queue.put(b"CAL_LEVEL\n")
+                    raise OSError("usb unplugged")
+                second_reads += 1
+                if second_reads == 1:
+                    return rc
+                raise EndOfStream
+
+        snapshot = {}
+        with (
+            patch.object(imu_web.serial, "Serial", return_value=FlakySerial()),
+            patch.object(imu_web.time, "sleep", return_value=None),
+            patch.dict(imu_web.state, connected=False, has_rc=False,
+                       ch_min=[999] * 8, ch_max=[2001] * 8),
+            patch.object(imu_web, "minmax_initialized", True),
+        ):
+            imu_web._drain_tx_queue()
+            imu_web.tx_queue.put(b"RESET_IMU_ALL\n")
+            with self.assertRaises(EndOfStream):
+                imu_web.serial_reader_loop()
+            snapshot = imu_web._snapshot_unlocked()
+        self.assertEqual(snapshot["ch_min"], snapshot["pwm"])
+        self.assertEqual(snapshot["ch_max"], snapshot["pwm"])
+        self.assertNotEqual(snapshot["ch_min"], [999] * 8)
+        self.assertEqual(written, [])
+        self.assertTrue(imu_web.tx_queue.empty())
+
 
 if __name__ == "__main__":
     unittest.main()

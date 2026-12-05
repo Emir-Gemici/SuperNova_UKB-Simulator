@@ -47,7 +47,8 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function mountSimControlsPanel(container, initialCfg, onChange) {
+export function mountSimControlsPanel(container, initialCfg, onChange, options = {}) {
+  const simOnly = Boolean(options?.simOnly);
   let cfg = normalizeSimControls(initialCfg);
   let activeSubTab = 'kb';
   let capturingKeyField = null;
@@ -67,21 +68,25 @@ export function mountSimControlsPanel(container, initialCfg, onChange) {
     }
   };
 
+  const panelNote = simOnly
+    ? 'Bu ayarlar yalnızca aygıtsız 3D sivil pilotaj simülasyonu içindir (klavye tuşları ve oyun kolu). Gerçek UKB donanımına ve seri porta erişilmez.'
+    : 'Bu ayarlar yalnızca 3D simülatör eğitimi içindir (klavye tuşları, PS5 DualSense / Xbox ve simülasyon kanal eşlemesi). Gerçek uçuş ESP32 UKB ayarları için <strong>Modlar &amp; Kumanda</strong> sekmesini kullanın.';
+
   container.innerHTML = `
     <summary>Kontrol ayarları, tuş atamaları ve kalibrasyon (Eğitim / Simülasyon)</summary>
-    <p class="sim-note">Bu ayarlar yalnızca 3D simülatör eğitimi içindir (klavye tuşları, PS5 DualSense / Xbox ve simülasyon kanal eşlemesi). Gerçek uçuş ESP32 UKB ayarları için <strong>Modlar &amp; Kumanda</strong> sekmesini kullanın.</p>
+    <p class="sim-note">${panelNote}</p>
     <div class="sim-ctrl-tabs" role="tablist">
       <button type="button" data-ctrltab="kb" aria-pressed="true">Klavye Atamaları</button>
       <button type="button" data-ctrltab="gp" aria-pressed="false">Oyun Kolu</button>
-      <button type="button" data-ctrltab="rc" aria-pressed="false">RC Kanal Eşleme</button>
+      <button type="button" data-ctrltab="rc" aria-pressed="false"${simOnly ? ' hidden' : ''}>RC Kanal Eşleme</button>
     </div>
     <p id="simCtrlNotice" class="sim-status" role="status"></p>
 
     <div data-ctrlpane="kb">
       <div class="sim-ctrl-grid" id="simKbGrid"></div>
       <div class="sim-row">
-        <label>Klavye çubuk duyarlılığı (<output id="simKbRateOut"></output>%)<input id="simKbRate" type="range" min="20" max="100" step="5"></label>
-        <label>Gaz artış hızı (<output id="simKbThrOut"></output> %/sn)<input id="simKbThrRate" type="range" min="30" max="180" step="5"></label>
+        <label><span>Klavye çubuk duyarlılığı (<output id="simKbRateOut"></output>%)</span><input id="simKbRate" type="range" min="20" max="100" step="5"></label>
+        <label><span>Gaz artış hızı (<output id="simKbThrOut"></output> %/sn)</span><input id="simKbThrRate" type="range" min="30" max="180" step="5"></label>
         <button type="button" id="simKbDefaults">Varsayılan Tuşlar</button>
       </div>
     </div>
@@ -103,8 +108,8 @@ export function mountSimControlsPanel(container, initialCfg, onChange) {
         <label>Yeniden Başlat Tuşu<select id="simGpResetBtn">${GP_BTN_OPTS}</select></label>
       </div>
       <div class="sim-row">
-        <label>Ölü Bölge (<output id="simGpDzOut"></output>%)<input id="simGpDz" type="range" min="0" max="30" step="1"></label>
-        <label>Üstel Yumuşatma / Expo (<output id="simGpExpoOut"></output>%)<input id="simGpExpo" type="range" min="0" max="75" step="5"></label>
+        <label><span>Ölü Bölge (<output id="simGpDzOut"></output>%)</span><input id="simGpDz" type="range" min="0" max="30" step="1"></label>
+        <label><span>Üstel Yumuşatma / Expo (<output id="simGpExpoOut"></output>%)</span><input id="simGpExpo" type="range" min="0" max="75" step="5"></label>
       </div>
       <div class="sim-ctrl-grid" id="simGpMeters"></div>
       <div class="sim-row">
@@ -128,8 +133,8 @@ export function mountSimControlsPanel(container, initialCfg, onChange) {
         <label>Motor Kilidi Anahtar Kanalı<select id="simRcArmCh">${RC_CHANNEL_OPTS}</select></label>
       </div>
       <div class="sim-row">
-        <label>Sim Ek Ölü Bölge (<output id="simRcDzOut"></output>)<input id="simRcDz" type="range" min="0" max="60" step="2"></label>
-        <label>Sim Expo (<output id="simRcExpoOut"></output>%)<input id="simRcExpo" type="range" min="0" max="75" step="5"></label>
+        <label><span>Sim Ek Ölü Bölge (<output id="simRcDzOut"></output>)</span><input id="simRcDz" type="range" min="0" max="60" step="2"></label>
+        <label><span>Sim Expo (<output id="simRcExpoOut"></output>%)</span><input id="simRcExpo" type="range" min="0" max="75" step="5"></label>
       </div>
       <div class="sim-ctrl-grid" id="simRcMeters"></div>
       <div class="sim-row">
@@ -144,18 +149,28 @@ export function mountSimControlsPanel(container, initialCfg, onChange) {
 
   function renderKb() {
     const grid = q('#simKbGrid');
-    grid.innerHTML = KB_FIELDS.map(([key, label]) => {
+    const frag = document.createDocumentFragment();
+    for (const [key, label] of KB_FIELDS) {
       const cap = capturingKeyField === key;
       const txt = cap ? 'Tuşa Bas...' : formatKeyCode(cfg.keyboard[key]);
-      return `<div class="sim-ctrl-row"><span>${label}</span><button type="button" class="sim-key-btn${cap ? ' capturing' : ''}" data-keyfield="${key}">${txt}</button></div>`;
-    }).join('');
-    for (const btn of grid.querySelectorAll('[data-keyfield]')) {
+      const row = document.createElement('div');
+      row.className = 'sim-ctrl-row';
+      const span = document.createElement('span');
+      span.textContent = label;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = cap ? 'sim-key-btn capturing' : 'sim-key-btn';
+      btn.dataset.keyfield = key;
+      btn.textContent = txt;
       btn.onclick = () => {
-        capturingKeyField = btn.dataset.keyfield;
+        capturingKeyField = key;
         q('#simCtrlNotice').textContent = 'Yeni tuşa basın (iptal için Esc).';
         renderKb();
       };
+      row.append(span, btn);
+      frag.append(row);
     }
+    grid.replaceChildren(frag);
     const r = Math.round(cfg.keyboard.rateScale * 100);
     q('#simKbRate').value = r;
     q('#simKbRateOut').textContent = String(r);

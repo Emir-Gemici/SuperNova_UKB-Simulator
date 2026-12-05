@@ -1,0 +1,55 @@
+name: SuperNova Civil Simulator CI (v2.0)
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify-civil-sim:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Verify pure-stdlib civil entrypoint & archive BEFORE pip install
+        run: |
+          python -B -m py_compile sim_server.py civil_dist.py sim_rtx.py
+          python -B civil_dist.py --output /tmp/supernova_civil_v2.0.zip
+          python -B civil_dist.py --verify /tmp/supernova_civil_v2.0.zip
+          rm -f /tmp/supernova_civil_v2.0.zip
+
+      - name: Run Node unit, V&V, physics and scenario suites
+        run: |
+          node --test --test-isolation=none sim/*.test.mjs
+          node tests/test_physics_e2e.mjs
+          node tests/test_scenarios_e2e.mjs
+
+      - name: Install optional GCS serial dependency for full Python test suite
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-gcs.txt
+
+      - name: Run Python API, fixture isolation, civil entrypoint and GCS regression suites
+        run: |
+          python -B -m py_compile imu_web.py ukb_config.py tests/*.py
+          python -B -m unittest discover -s tests -p "test_field_launcher.py" -v
+          python -B -m unittest discover -s tests -p "test_rc_freshness.py" -v
+          python -B -m unittest discover -s tests -p "test_v11_lan_and_ukb.py" -v
+          python -B -m unittest discover -s tests -p "test_e2e_fixture_isolation.py" -v
+          python -B -m unittest discover -s tests -p "test_civil_entrypoint_and_dist.py" -v
+          python -B -m unittest discover -s tests -p "test_server_api.py" -v
+
+      - name: Enforce plainFlightController read-only & v2.0 version lock guardrails
+        run: |
+          test -z "$(git diff --stat -- plainFlightController)"
+          ! git grep -n -E '\bv2\.[1-9]\b'

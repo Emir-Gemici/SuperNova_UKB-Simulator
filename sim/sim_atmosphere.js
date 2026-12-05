@@ -89,7 +89,7 @@ export class DrydenAtmosphere {
       };
     }
 
-    const dt = Math.max(1e-6, dtSub);
+    const dt = Number.isFinite(dtSub) && dtSub > 1e-6 ? dtSub : 1e-6;
     const h = clamp(altM, 6, 300);
     const lw = h;
     const scaleFactor = Math.pow(0.177 + 0.0027 * h, 1.2);

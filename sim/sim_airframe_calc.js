@@ -9,6 +9,10 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function ownLookup(map, key, fallback) {
+  return typeof key === 'string' && Object.hasOwn(map, key) ? map[key] : fallback;
+}
+
 export const AIRFOIL_LIBRARY = Object.freeze({
   naca_2412: Object.freeze({
     id: 'naca_2412',
@@ -572,9 +576,9 @@ export function evalPropAerodynamics(dIn, pIn, blades, nRevS, forwardSpeedMs, sp
   const D = clamp(dIn, 3, 36) * 0.0254;
   const P = clamp(pIn, 2, 30) * 0.0254;
   const pd = clamp(P / D, 0.25, 1.8);
-  const ct0 = Math.pow(blades / 2, 0.72) * (0.086 + 0.044 * pd - 0.015 * Math.pow(Math.max(0, pd - 0.65), 1.5));
+  const ct0 = Math.pow(blades / 2, 0.72) * (0.089 + 0.044 * pd - 0.014 * Math.pow(Math.max(0, pd - 0.65), 1.5));
   const cp0 = Math.pow(blades / 2, 0.78) * (0.018 + 0.072 * Math.pow(pd, 1.35));
-  const j0 = 1.13 * pd;
+  const j0 = 1.16 * pd;
   const J = nRevS > 1e-4 ? Math.max(0, forwardSpeedMs) / (nRevS * D) : 99;
   const x = clamp(J / j0, 0, 2.0);
   const tipMach = (nRevS * Math.PI * D) / Math.max(100, speedOfSoundMs);
@@ -607,7 +611,7 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const dIn = clamp(Number(cfg?.propDiameterIn) || 11, 3, 36);
   const pIn = clamp(Number(cfg?.propPitchInHw ?? cfg?.propPitchIn) || 9, 2, 30);
   const blades = clamp(Math.round(Number(cfg?.propBlades) || 2), 2, 4);
-  const layoutMeta = MOTOR_LAYOUTS[cfg?.motorLayout] || MOTOR_LAYOUTS.twin_wing;
+  const layoutMeta = ownLookup(MOTOR_LAYOUTS, cfg?.motorLayout, MOTOR_LAYOUTS.twin_wing);
   const motorCount = clamp(
     Math.round(Number.isFinite(activeMotorCount) ? activeMotorCount : layoutMeta.motorCount),
     0,
@@ -648,6 +652,17 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   }
 
   const D = dIn * 0.0254;
+  const P = pIn * 0.0254;
+  const pd = clamp(P / D, 0.25, 1.8);
+  const bladeRatio = blades / 2;
+  const cp0 = Math.pow(bladeRatio, 0.78) * (0.018 + 0.072 * Math.pow(pd, 1.35));
+  const j0 = 1.16 * pd;
+  const invJ0 = 1 / j0;
+  const d4 = D * D * D * D;
+  const d5 = d4 * D;
+  const qScale = (rhoSafe * d5) / (2 * Math.PI);
+  const invSpeedOfSound = 1 / Math.max(100, speedOfSound);
+  const piD = Math.PI * D;
   const rBattScale = Number.isFinite(opts?.rBattScale) ? clamp(opts.rBattScale, 0.5, 4.0) : 1.0;
   const rBatt = cells * 0.004 * (5000 / mAh) * rBattScale;
   const rmEff = rm * (Number.isFinite(opts?.rmScale) ? clamp(opts.rmScale, 0.7, 2.5) : 1.0);
@@ -655,37 +670,43 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const kt = 30 / (Math.PI * kv);
   const i0 = 1.2 * Math.pow(kv / 600, 0.5);
   const nMaxNoLoad = (voc * th * kv) / 60;
-
-  function evalAtRev(n) {
-    const aero = evalPropAerodynamics(dIn, pIn, blades, n, v, speedOfSound);
-    const qProp = (rhoSafe * n * n * Math.pow(D, 5) * aero.cp) / (2 * Math.PI);
-    const backEmf = (n * 60) / kv;
-    // PWM buck-effective motor terminal voltage: V_mot = th*(Voc - rBatt*th*motorCount*iMot)
-    const rEff = rmEff + rEsc + th * th * motorCount * rBatt;
-    const iRaw = Math.max(0, (th * voc - backEmf) / Math.max(1e-4, rEff));
-    const escOverloaded = iRaw > escMaxA;
-    const escLimited = allowBurst ? (iRaw > capA || escThermalScale < 0.995) : escOverloaded;
-    const iMot = Math.min(capA, iRaw);
-    const qMot = kt * Math.max(0, iMot - i0);
-    return { diff: qMot - qProp, iMot, iRaw, escOverloaded, escLimited, aero, qProp };
-  }
+  // PWM buck-effective motor terminal voltage: V_mot = th*(Voc - rBatt*th*motorCount*iMot)
+  const invREff = 1 / Math.max(1e-4, rmEff + rEsc + th * th * motorCount * rBatt);
+  const thVoc = th * voc;
+  const invKv60 = 60 / kv;
 
   let lo = 0;
   let hi = nMaxNoLoad * 1.15;
   for (let i = 0; i < 28; i++) {
-    const mid = 0.5 * (lo + hi);
-    if (evalAtRev(mid).diff > 0) lo = mid;
-    else hi = mid;
+    const n = 0.5 * (lo + hi);
+    const J = n > 1e-4 ? v / (n * D) : 99;
+    const x = clamp(J * invJ0, 0, 2.0);
+    const tipMach = n * piD * invSpeedOfSound;
+    const transonicCp = tipMach > 0.72 ? 1 + 2.8 * (tipMach - 0.72) * (tipMach - 0.72) : 1;
+    const cpBase = x <= 1.0
+      ? cp0 * Math.max(0.11, 1 + 0.12 * pd * x * (1 - x) - 0.87 * Math.pow(x, 2.35))
+      : cp0 * Math.max(0, 0.11 * (1 - (x - 1.0) / 0.25));
+    const qProp = qScale * n * n * cpBase * transonicCp;
+    const iRaw = Math.max(0, (thVoc - n * invKv60) * invREff);
+    const iMot = iRaw < capA ? iRaw : capA;
+    const qMot = kt * (iMot > i0 ? iMot - i0 : 0);
+    if (qMot > qProp) lo = n;
+    else hi = n;
   }
 
   const nRevS = 0.5 * (lo + hi);
-  const pt = evalAtRev(nRevS);
-  const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * Math.pow(D, 4) * pt.aero.ct);
-  const totalCurrentA = pt.iMot * motorCount;
+  const aero = evalPropAerodynamics(dIn, pIn, blades, nRevS, v, speedOfSound);
+  const qProp = qScale * nRevS * nRevS * aero.cp;
+  const iRaw = Math.max(0, (thVoc - nRevS * invKv60) * invREff);
+  const escOverloaded = iRaw > escMaxA;
+  const escLimited = allowBurst ? (iRaw > capA || escThermalScale < 0.995) : escOverloaded;
+  const iMot = Math.min(capA, iRaw);
+  const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * d4 * aero.ct);
+  const totalCurrentA = iMot * motorCount;
   const packCurrentA = totalCurrentA * th;
   const packVoltageV = Math.max(2.8 * cells, voc - packCurrentA * rBatt);
   const elecPowerW = packVoltageV * packCurrentA;
-  const shaftPowerPerMotorW = 2 * Math.PI * nRevS * pt.qProp;
+  const shaftPowerPerMotorW = 2 * Math.PI * nRevS * qProp;
   const shaftPowerW = shaftPowerPerMotorW * motorCount;
   const usefulPowerW = thrustPerMotorN * motorCount * v;
   const propEfficiency = v > 0.2 && shaftPowerW > 1 ? clamp(usefulPowerW / shaftPowerW, 0, 0.92) : 0;
@@ -695,23 +716,23 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
     nRevS,
     thrustPerMotorN,
     totalThrustN: thrustPerMotorN * motorCount,
-    currentPerMotorA: pt.iMot,
-    rawCurrentPerMotorA: pt.iRaw,
+    currentPerMotorA: iMot,
+    rawCurrentPerMotorA: iRaw,
     totalCurrentA,
     packCurrentA,
     packVoltageV,
     elecPowerW,
     shaftPowerW,
     propEfficiency,
-    propTorqueNm: pt.qProp,
-    zeroThrustSpeedMs: nRevS * D * pt.aero.j0,
-    tipMach: pt.aero.tipMach,
-    escLimited: pt.escLimited,
-    escOverloaded: pt.escOverloaded,
+    propTorqueNm: qProp,
+    zeroThrustSpeedMs: nRevS * D * aero.j0,
+    tipMach: aero.tipMach,
+    escLimited,
+    escOverloaded,
     escBurstCurrentA: escBurstA,
     escHardLimitA: escHardA,
-    escLoadRatio: escMaxA > 0 ? pt.iRaw / escMaxA : 0,
-    advanceRatio: pt.aero.J,
+    escLoadRatio: escMaxA > 0 ? iRaw / escMaxA : 0,
+    advanceRatio: aero.J,
   };
 }
 
@@ -728,15 +749,15 @@ export function deriveAeroFromGeometry(raw) {
   const aspectRatio = (wingspanM * wingspanM) / wingAreaM2;
   const meanChordM = wingAreaM2 / wingspanM;
 
-  const airfoil = AIRFOIL_LIBRARY[raw?.airfoilType] || AIRFOIL_LIBRARY.naca_2412;
-  const tailMeta = TAIL_TYPES[raw?.tailType] || TAIL_TYPES.v_tail;
-  const motorMeta = MOTOR_LAYOUTS[raw?.motorLayout] || MOTOR_LAYOUTS.twin_wing;
-  const gearMeta = GEAR_TYPES[raw?.gearType] || GEAR_TYPES.tricycle;
-  const mountMeta = WING_MOUNTS[raw?.wingMount] || WING_MOUNTS.mid;
-  const planMeta = WING_PLANFORMS[raw?.wingPlanform] || WING_PLANFORMS.tapered;
-  const tipMeta = WINGTIP_TYPES[raw?.wingtipType] || WINGTIP_TYPES.standard;
-  const fuseMeta = FUSELAGE_TYPES[raw?.fuselageType] || FUSELAGE_TYPES.streamlined;
-  const finishMeta = SURFACE_FINISHES[raw?.surfaceFinish] || SURFACE_FINISHES.monokote_film;
+  const airfoil = ownLookup(AIRFOIL_LIBRARY, raw?.airfoilType, AIRFOIL_LIBRARY.naca_2412);
+  const tailMeta = ownLookup(TAIL_TYPES, raw?.tailType, TAIL_TYPES.v_tail);
+  const motorMeta = ownLookup(MOTOR_LAYOUTS, raw?.motorLayout, MOTOR_LAYOUTS.twin_wing);
+  const gearMeta = ownLookup(GEAR_TYPES, raw?.gearType, GEAR_TYPES.tricycle);
+  const mountMeta = ownLookup(WING_MOUNTS, raw?.wingMount, WING_MOUNTS.mid);
+  const planMeta = ownLookup(WING_PLANFORMS, raw?.wingPlanform, WING_PLANFORMS.tapered);
+  const tipMeta = ownLookup(WINGTIP_TYPES, raw?.wingtipType, WINGTIP_TYPES.standard);
+  const fuseMeta = ownLookup(FUSELAGE_TYPES, raw?.fuselageType, FUSELAGE_TYPES.streamlined);
+  const finishMeta = ownLookup(SURFACE_FINISHES, raw?.surfaceFinish, SURFACE_FINISHES.monokote_film);
 
   const wingDihedralDeg = clamp(Number.isFinite(raw?.wingDihedralDeg) ? raw.wingDihedralDeg : 0, -5, 20);
   const wingSweepDeg = clamp(Number.isFinite(raw?.wingSweepDeg) ? raw.wingSweepDeg : 0, 0, 35);
@@ -828,8 +849,8 @@ export function computeAirframeSummary(p) {
   const e = clamp(Number(p?.oswaldE) || 0.78, 0.3, 1.0);
   const k = 1 / (Math.PI * ar * e);
 
-  const tailMeta = TAIL_TYPES[p?.tailType] || TAIL_TYPES.v_tail;
-  const motorMeta = MOTOR_LAYOUTS[p?.motorLayout] || MOTOR_LAYOUTS.twin_wing;
+  const tailMeta = ownLookup(TAIL_TYPES, p?.tailType, TAIL_TYPES.v_tail);
+  const motorMeta = ownLookup(MOTOR_LAYOUTS, p?.motorLayout, MOTOR_LAYOUTS.twin_wing);
   const motorCount = clamp(Number.isFinite(p?.motorCount) ? p.motorCount : motorMeta.motorCount, 1, 4);
   const hwMode = p?.propulsionMode === 'hardware';
 

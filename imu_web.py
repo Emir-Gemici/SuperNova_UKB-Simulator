@@ -1,7 +1,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 import json
 import queue
 import re
@@ -19,6 +19,10 @@ HTTP_PORT = 8765
 ALLOW_LAN_UKB = False
 
 
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower() in ("127.0.0.1", "localhost", "::1")
+
+
 def parse_cli_args(argv: list[str]) -> tuple[str, str, int, bool]:
     """Parse optional positional COM port and LAN/port flags for CLI execution."""
     port_name = "COM7"
@@ -33,8 +37,11 @@ def parse_cli_args(argv: list[str]) -> tuple[str, str, int, bool]:
             host = "127.0.0.1"
         elif arg == "--allow-lan-ukb":
             allow_lan_ukb = True
-        elif arg == "--host" and i + 1 < len(argv):
-            host = argv[i + 1]
+        elif arg == "--host":
+            value = argv[i + 1].strip() if i + 1 < len(argv) else ""
+            if not value or value.startswith("-"):
+                raise ValueError("--host geçerli bir dinleme adresi gerektirir.")
+            host = value
             i += 1
         elif arg == "--port":
             value = argv[i + 1] if i + 1 < len(argv) else ""
@@ -1902,6 +1909,8 @@ document.getElementById("btnCal").addEventListener("click", async () => {
       dispPitch = outP;
       updateUIHeader(d, outR, outP);
       flashCalMessage("Seviye sıfırlandı!");
+    } else if (res.status === 403) {
+      flashCalMessage("LAN yazma kilitli (yalnızca localhost)");
     }
   } catch (_) {}
 });
@@ -1919,6 +1928,8 @@ document.getElementById("btnResetCal").addEventListener("click", async () => {
       dispPitch = outP;
       updateUIHeader(d, outR, outP);
       flashCalMessage("IMU varsayılana sıfırlandı");
+    } else if (res.status === 403) {
+      flashCalMessage("LAN yazma kilitli (yalnızca localhost)");
     }
   } catch (_) {}
 });
@@ -1931,6 +1942,11 @@ async function postRcAction(url) {
   notice.textContent = "ESP32 yanıtı bekleniyor…";
   try {
     const res = await fetch(url, { method: "POST", cache: "no-store" });
+    if (res.status === 403) {
+      const err = await res.json().catch(() => ({}));
+      notice.textContent = err.message || "Güvenlik: LAN üzerinden UKB yazma kilitli.";
+      return;
+    }
     if (!res.ok) throw Error();
     const d = await res.json();
     latestState = d;
@@ -1995,6 +2011,11 @@ document.getElementById("btnClearChart").addEventListener("click", () => {
           dispPitch = outP;
           updateUIHeader(d, outR, outP);
           flashCalMessage("Eksenler ESP32 Flash'a kaydedildi!");
+        } else if (res.status === 403) {
+          chkSwap.checked = Boolean(latestState.imu_swap_xy);
+          chkInvRoll.checked = Boolean(latestState.imu_inv_roll);
+          chkInvPitch.checked = Boolean(latestState.imu_inv_pitch);
+          flashCalMessage("LAN yazma kilitli (yalnızca localhost)");
         }
       } catch (_) {
       } finally {
@@ -2060,6 +2081,14 @@ def _snapshot_unlocked() -> dict[str, object]:
     return snap
 
 
+def _drain_tx_queue() -> None:
+    while True:
+        try:
+            tx_queue.get_nowait()
+        except queue.Empty:
+            break
+
+
 def serial_reader_loop() -> None:
     global minmax_initialized
     rx_times: deque[float] = deque(maxlen=40)
@@ -2073,6 +2102,8 @@ def serial_reader_loop() -> None:
             s.open()
             ser = s
             rc_expires_at = None
+            rx_times.clear()
+            _drain_tx_queue()
             with state_lock:
                 state["connected"] = True
                 state["has_rc"] = False
@@ -2092,13 +2123,16 @@ def serial_reader_loop() -> None:
                             outgoing = rc_command["name"]
                 if outgoing:
                     ser.write((outgoing + "\n").encode("ascii"))
+                    if hasattr(ser, "flush"):
+                        ser.flush()
                 while True:
                     try:
                         cmd = tx_queue.get_nowait()
                     except queue.Empty:
                         break
                     ser.write(cmd)
-                    ser.flush()
+                    if hasattr(ser, "flush"):
+                        ser.flush()
 
                 raw = ser.readline()
                 received_at = time.monotonic()
@@ -2114,8 +2148,7 @@ def serial_reader_loop() -> None:
                 gcs_match = GCS_PATTERN.search(text)
                 if gcs_match:
                     rc_expires_at = received_at + 0.75
-                    now = time.time()
-                    rx_times.append(now)
+                    rx_times.append(received_at)
                     hz = 0.0
                     if len(rx_times) >= 2:
                         span = rx_times[-1] - rx_times[0]
@@ -2184,8 +2217,7 @@ def serial_reader_loop() -> None:
 
                 legacy_match = LEGACY_PATTERN.search(text)
                 if legacy_match:
-                    now = time.time()
-                    rx_times.append(now)
+                    rx_times.append(received_at)
                     hz = 0.0
                     if len(rx_times) >= 2:
                         span = rx_times[-1] - rx_times[0]
@@ -2204,7 +2236,10 @@ def serial_reader_loop() -> None:
                         state["connected"] = True
                         state["seq"] = int(state["seq"]) + 1
         except Exception:
+            rx_times.clear()
+            _drain_tx_queue()
             with rc_command_cv:
+                minmax_initialized = False
                 rc_late_acks.clear()
                 state["connected"] = False
                 state["has_rc"] = False
@@ -2223,44 +2258,135 @@ def serial_reader_loop() -> None:
                     pass
 
 
-SIM_DIR = Path(__file__).resolve().parent / "sim"
+SIM_DIR = (Path(__file__).resolve().parent / "sim").resolve()
 SIM_TYPES = {".js": "application/javascript", ".mjs": "application/javascript",
              ".css": "text/css", ".html": "text/html", ".json": "application/json"}
 
 
 class ImuHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 15.0
 
     def log_message(self, format: str, *args: object) -> None:
         return
 
-    def _send_bytes(self, code: int, content_type: str, body: bytes, rc_result=None) -> None:
+    def _get_header(self, name: str, default: str = "") -> str:
+        headers = getattr(self, "headers", None)
+        if not headers:
+            return default
+        if hasattr(headers, "get_all"):
+            val = headers.get(name)
+            return default if val is None else str(val)
+        lower = name.lower()
+        for k, v in headers.items():
+            if str(k).lower() == lower:
+                return str(v)
+        return default
+
+    @staticmethod
+    def _normalize_host(netloc: str, scheme: str = "http") -> str:
+        host = netloc.strip().lower()
+        if scheme == "http" and host.endswith(":80"):
+            return host[:-3]
+        if scheme == "https" and host.endswith(":443"):
+            return host[:-4]
+        return host
+
+    def _check_same_origin(self) -> bool:
+        sec_fetch_site = self._get_header("Sec-Fetch-Site", "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+            self.close_connection = True
+            self._send_bytes(403, "application/json", b'{"error":"cross_origin_forbidden"}')
+            return False
+        origin = self._get_header("Origin", "").strip()
+        if not origin:
+            return True
+        if origin.lower() == "null":
+            self.close_connection = True
+            self._send_bytes(403, "application/json", b'{"error":"cross_origin_forbidden"}')
+            return False
+        parsed = urlsplit(origin)
+        host = self._get_header("Host", "").strip()
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or not host
+        ):
+            self.close_connection = True
+            self._send_bytes(403, "application/json", b'{"error":"cross_origin_forbidden"}')
+            return False
+        if self._normalize_host(parsed.netloc, parsed.scheme) != self._normalize_host(host, parsed.scheme):
+            self.close_connection = True
+            self._send_bytes(403, "application/json", b'{"error":"cross_origin_forbidden"}')
+            return False
+        return True
+
+    def _send_bytes(
+        self,
+        code: int,
+        content_type: str,
+        body: bytes,
+        rc_result: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
         if rc_result:
             self.send_header("X-RC-Calibration", rc_result)
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def _read_body(self) -> bytes | None:
-        value = self.headers.get("Content-Length", "0").strip()
+        headers = getattr(self, "headers", None)
+        if self._get_header("Transfer-Encoding", "").strip():
+            self.close_connection = True
+            self._send_bytes(501, "application/json", b'{"error":"transfer_encoding_not_supported"}')
+            return None
+        if headers is not None and hasattr(headers, "get_all"):
+            if len(headers.get_all("Content-Length") or []) > 1:
+                self.close_connection = True
+                self._send_bytes(400, "application/json", b'{"error":"invalid_content_length"}')
+                return None
+        value = self._get_header("Content-Length", "0").strip()
         if not re.fullmatch(r"[0-9]+", value):
+            self.close_connection = True
             self._send_bytes(400, "application/json", b'{"error":"invalid_content_length"}')
             return None
         digits = value.lstrip("0") or "0"
         if len(digits) > 5 or int(digits) > 65536:
+            self.close_connection = True
             self._send_bytes(413, "application/json", b'{"error":"body_too_large"}')
             return None
-        return self.rfile.read(int(digits))
+        length = int(digits)
+        if length == 0:
+            return b""
+        data = self.rfile.read(length)
+        if len(data) < length:
+            self.close_connection = True
+            self._send_bytes(400, "application/json", b'{"error":"incomplete_body"}')
+            return None
+        return data
 
     def _send_serial_cmd(self, cmd: bytes) -> None:
         with state_lock:
             start_seq = int(state["seq"])
         tx_queue.put(cmd)
-        deadline = time.time() + 0.8
-        while time.time() < deadline:
+        deadline = time.monotonic() + 0.8
+        while time.monotonic() < deadline:
             with state_lock:
                 if int(state["seq"]) >= start_seq + 3:
                     break
@@ -2297,29 +2423,30 @@ class ImuHandler(BaseHTTPRequestHandler):
         return {
             "host": HOST,
             "port": srv_port,
-            "lan_enabled": HOST != "127.0.0.1",
+            "lan_enabled": not _is_loopback_host(HOST),
             "lan_ips": discover_lan_ipv4s(),
             "client_ip": self.client_address[0] if self.client_address else "",
             **self._access_flags(),
         }
 
     def do_GET(self) -> None:
-        if self.path == "/" or self.path.startswith("/?"):
+        endpoint, _, query = self.path.partition("?")
+        if endpoint == "/":
             self._send_bytes(200, "text/html; charset=utf-8", HTML_PAGE.encode("utf-8"))
             return
 
-        if self.path.startswith("/data"):
+        if endpoint == "/data":
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path == "/network_info":
+        if endpoint == "/network_info":
             payload = json.dumps(self._network_info_payload()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path == "/ukb_config":
+        if endpoint == "/ukb_config":
             cfg = ukb_config.load_ukb_config()
             body = {
                 "config": cfg,
@@ -2334,7 +2461,6 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", json.dumps(body).encode("utf-8"))
             return
 
-        endpoint, _, query = self.path.partition("?")
         if endpoint == "/ukb_config/export_hpp":
             cfg = ukb_config.load_ukb_config()
             models = parse_qs(query, keep_blank_values=True).get("model_type")
@@ -2344,17 +2470,16 @@ class ImuHandler(BaseHTTPRequestHandler):
                     return
                 cfg["model_type"] = models[0]
             snippet = ukb_config.generate_config_hpp_snippet(cfg).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="SuperNova_UKB_Config_Snippet.hpp"')
-            self.send_header("Content-Length", str(len(snippet)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(snippet)
+            self._send_bytes(
+                200,
+                "text/plain; charset=utf-8",
+                snippet,
+                extra_headers={"Content-Disposition": 'attachment; filename="SuperNova_UKB_Config_Snippet.hpp"'},
+            )
             return
 
-        if self.path.startswith("/sim/"):
-            name = unquote(self.path[5:].partition("?")[0])
+        if endpoint.startswith("/sim/"):
+            name = unquote(endpoint[5:])
             if re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", name):
                 try:
                     asset = (SIM_DIR / name).resolve(strict=True)
@@ -2372,7 +2497,10 @@ class ImuHandler(BaseHTTPRequestHandler):
         raw_body = self._read_body()
         if raw_body is None:
             return
-        if self.path == "/lan_ukb_policy":
+        if not self._check_same_origin():
+            return
+        endpoint = self.path.partition("?")[0]
+        if endpoint == "/lan_ukb_policy":
             if not self._is_local_client():
                 self._send_bytes(403, "application/json", json.dumps({"error": "localhost_only"}).encode("utf-8"))
                 return
@@ -2389,8 +2517,8 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path in ("/ukb_config", "/ukb_config/export_hpp"):
-            preview = self.path == "/ukb_config/export_hpp"
+        if endpoint in ("/ukb_config", "/ukb_config/export_hpp"):
+            preview = endpoint == "/ukb_config/export_hpp"
             if not preview and not self._require_ukb_write_access():
                 return
             try:
@@ -2410,23 +2538,26 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", json.dumps({"ok": True, "config": saved}).encode("utf-8"))
             return
 
-        if self.path == "/ukb_config/reset":
+        if endpoint == "/ukb_config/reset":
             if not self._require_ukb_write_access():
                 return
             saved = ukb_config.reset_ukb_config()
             self._send_bytes(200, "application/json", json.dumps({"ok": True, "config": saved}).encode("utf-8"))
             return
 
-        if self.path == "/set_axes":
+        if endpoint == "/set_axes":
             if not self._require_ukb_write_access():
                 return
             try:
                 req_data = json.loads(raw_body.decode("utf-8") or "{}")
-            except Exception:
-                req_data = {}
-            swap_xy = bool(req_data.get("swap_xy", False))
-            inv_roll = bool(req_data.get("inv_roll", False))
-            inv_pitch = bool(req_data.get("inv_pitch", False))
+            except (ValueError, UnicodeError):
+                req_data = None
+            if not isinstance(req_data, dict):
+                self._send_bytes(400, "application/json", b'{"error":"expected_object"}')
+                return
+            swap_xy = ukb_config._coerce_bool(req_data.get("swap_xy"), False)
+            inv_roll = ukb_config._coerce_bool(req_data.get("inv_roll"), False)
+            inv_pitch = ukb_config._coerce_bool(req_data.get("inv_pitch"), False)
             with state_lock:
                 has_rc = bool(state["has_rc"])
             if has_rc:
@@ -2442,7 +2573,7 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path == "/calibrate":
+        if endpoint == "/calibrate":
             if not self._require_ukb_write_access():
                 return
             with state_lock:
@@ -2466,7 +2597,7 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path == "/reset_cal":
+        if endpoint == "/reset_cal":
             if not self._require_ukb_write_access():
                 return
             with state_lock:
@@ -2487,10 +2618,10 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", payload)
             return
 
-        if self.path in ("/rc_cal_start", "/rc_cal_save", "/rc_cal_cancel", "/rc_cal_reset"):
+        if endpoint in ("/rc_cal_start", "/rc_cal_save", "/rc_cal_cancel", "/rc_cal_reset"):
             if not self._require_ukb_write_access():
                 return
-            action = self.path[1:].upper()
+            action = endpoint[1:].upper()
             result = request_rc_command(action)
             if result == "confirmed" and action in ("RC_CAL_START", "RC_CAL_RESET"):
                 self._reset_visual_minmax()
@@ -2499,7 +2630,7 @@ class ImuHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, "application/json", payload, rc_result=result)
             return
 
-        if self.path == "/reset_rc_minmax":
+        if endpoint == "/reset_rc_minmax":
             if not self._require_ukb_write_access():
                 return
             self._reset_visual_minmax()
@@ -2525,7 +2656,7 @@ def main() -> None:
     scheme = "http:" + "/" + "/"
     print(f"Mission Planner GCS & 3D Simulator running (serial={PORT}, bind={HOST}:{HTTP_PORT})", flush=True)
     print(f"  Local     : {scheme}127.0.0.1:{HTTP_PORT}/   (Sim: {scheme}127.0.0.1:{HTTP_PORT}/#sim)", flush=True)
-    if HOST != "127.0.0.1":
+    if not _is_loopback_host(HOST):
         for ip in discover_lan_ipv4s():
             print(f"  LAN (Wi-Fi): {scheme}{ip}:{HTTP_PORT}/   (Sim: {scheme}{ip}:{HTTP_PORT}/#sim)", flush=True)
         print(f"  LAN UKB Hardware Write Access: {'ALLOWED' if ALLOW_LAN_UKB else 'LOCALHOST ONLY (Safe)'}", flush=True)

@@ -26,10 +26,13 @@ export class FlightRecorder {
     const impactPressure = air.pressurePa * Math.expm1(3.5 * Math.log1p(0.2 * mach ** 2));
     const casMs = 340.294 * Math.sqrt(5 * Math.expm1(Math.log1p(impactPressure / 101325) / 3.5));
     this.rows[this.next] = {
-      timeS: t, tasMs: velocity.airspeedMs, casMs, altitudeM: pose.up, aoaDeg: velocity.aoaDeg,
-      rollDeg: pose.rollDeg, pitchDeg: pose.pitchDeg, nZ: velocity.gForce,
+      timeS: t,
+      northM: pose.north ?? 0, eastM: pose.east ?? 0, altitudeM: pose.up,
+      rollDeg: pose.rollDeg, pitchDeg: pose.pitchDeg, yawDeg: pose.yawDeg ?? 0,
+      tasMs: velocity.airspeedMs, casMs, aoaDeg: velocity.aoaDeg, nZ: velocity.gForce,
       contactSinkMs: isEvent ? contact?.verticalSpeedMs ?? status.impact?.verticalSpeedMs ?? null : null,
-      currentA: propulsion.currentA, voltageV: propulsion.packVoltageV, ...surfaces,
+      currentA: propulsion.currentA, packVoltageV: propulsion.packVoltageV, voltageV: propulsion.packVoltageV,
+      escTemp: propulsion.escTempMaxC, ...surfaces,
     };
     this.next = (this.next + 1) % this.rows.length;
     this.size = Math.min(this.size + 1, this.rows.length);
@@ -46,8 +49,83 @@ export class FlightRecorder {
   }
 }
 
+function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  let text = String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  if (/[",\r\n]/.test(text)) return '"' + text.replace(/"/g, '""') + '"';
+  return text;
+}
+
 export function blackboxCsv(samples) {
   if (!samples.length) return '';
   const columns = Object.keys(samples[0]);
-  return [columns.join(','), ...samples.map(r => columns.map(k => r[k] ?? '').join(','))].join('\r\n');
+  return [columns.map(csvCell).join(','), ...samples.map(r => columns.map(k => csvCell(r[k])).join(','))].join('\r\n');
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; }
+        else inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter(r => r.length > 1 || (r.length === 1 && r[0].trim() !== ''));
+}
+
+export function parseBlackboxCsv(csvText) {
+  if (typeof csvText !== 'string' || !csvText.trim()) return { columns: [], samples: [] };
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) return { columns: rows[0] ?? [], samples: [] };
+  const columns = rows[0].map(c => c.trim());
+  const samples = [];
+  for (let i = 1; i < rows.length; i++) {
+    const raw = rows[i];
+    const obj = {};
+    for (let j = 0; j < columns.length; j++) {
+      const col = columns[j];
+      if (!col) continue;
+      const val = raw[j] ?? '';
+      if (val === '') {
+        obj[col] = null;
+      } else {
+        const num = Number(val);
+        obj[col] = Number.isFinite(num) && val.trim() !== '' ? num : val;
+      }
+    }
+    samples.push(obj);
+  }
+  return { columns, samples };
 }
