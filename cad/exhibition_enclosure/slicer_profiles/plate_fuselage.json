@@ -1,0 +1,42 @@
+{
+    "preset_name": "plate_fuselage",
+    "description": "Fuselage halves, rear avionics canopy, and front battery hatch. Selective outer-only 6mm brim fits 234mm fuselage within 256mm bed; build-plate-only organic tree supports guarantee ZERO supports inside interior cable channels and avionics bays.",
+    "match_keywords": [
+        "fuselage",
+        "canopy",
+        "hatch"
+    ],
+    "process_overrides": {
+        "brim_type": "outer_only",
+        "brim_width": "6",
+        "brim_object_gap": "0.1",
+        "enable_support": "1",
+        "support_type": "tree(auto)",
+        "support_style": "tree_organic",
+        "support_on_build_plate_only": "1",
+        "support_threshold_angle": "25",
+        "support_interface_top_layers": "3",
+        "support_interface_spacing": "0.25",
+        "support_object_xy_distance": "0.4",
+        "seam_position": "back",
+        "wall_loops": "3",
+        "sparse_infill_density": "15%",
+        "ironing_type": "no ironing"
+    },
+    "filament_overrides": {
+        "common": {},
+        "x1c": {
+            "additional_cooling_fan_speed": [
+                "25"
+            ]
+        },
+        "p2s": {
+            "additional_cooling_fan_speed": [
+                "20"
+            ],
+            "first_x_layer_fan_speed": [
+                "0"
+            ]
+        }
+    }
+}

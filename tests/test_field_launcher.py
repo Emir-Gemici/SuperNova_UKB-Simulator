@@ -87,3 +87,74 @@ class FieldLauncherTests(unittest.TestCase):
             sim_rtx.main()
         self.assertEqual(len(popen.call_args_list), 1)
         self.assertTrue(any(str(Path.home()) in str(arg) for arg in popen.call_args_list[0].args[0]))
+
+    def test_missing_pyserial_or_imu_web_falls_back_to_sim_server_and_blocks_allow_lan_ukb(self):
+        info_sim = dict(
+            mode='sim-only',
+            serial_enabled=False,
+            ukb_write_enabled=False,
+            port=8935,
+            lan_enabled=False,
+            allow_lan_ukb=False,
+            lan_ips=[],
+        )
+        with (patch.object(sim_rtx, '_gcs_available', return_value=False)):
+            commands, output = self.launch(['--url', 'http://127.0.0.1:8935'], [None, info_sim])
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(any('sim_server.py' in str(arg) for arg in commands[0]))
+        self.assertFalse(any('imu_web.py' in str(arg) for arg in commands[0]))
+        self.assertIn('--app=http://127.0.0.1:8935/', commands[1])
+        self.assertIn('sim_server.py', output)
+
+        # --allow-lan-ukb must fail closed with clear message when GCS/pyserial is unavailable
+        with (patch.object(sim_rtx, '_gcs_available', return_value=False),
+              self.assertRaises(SystemExit) as cm):
+            self.launch(['--allow-lan-ukb', '--url', 'http://127.0.0.1:8936'], [None])
+        self.assertIn('pyserial', str(cm.exception))
+
+    def test_localhost_network_info_falls_back_to_ipv4_loopback(self):
+        info = dict(port=8765, lan_enabled=False, allow_lan_ukb=False, lan_ips=[])
+        seen = []
+
+        def fake_probe(url):
+            seen.append(url)
+            return info if '127.0.0.1' in url else None
+
+        with patch.object(sim_rtx, '_probe_network_info', side_effect=fake_probe):
+            res = sim_rtx.network_info('http://localhost:8765')
+        self.assertEqual(res, info)
+        self.assertEqual(seen, ['http://localhost:8765', 'http://127.0.0.1:8765'])
+
+    def test_early_exit_fallback_from_imu_web_to_sim_server(self):
+        class DeadProc:
+            def poll(self):
+                return 1
+
+        class LiveProc:
+            def poll(self):
+                return None
+
+        info_sim = dict(
+            mode='sim-only',
+            serial_enabled=False,
+            ukb_write_enabled=False,
+            port=8937,
+            lan_enabled=False,
+            allow_lan_ukb=False,
+            lan_ips=[],
+        )
+        procs = [DeadProc(), LiveProc(), LiveProc()]
+        with (patch.object(sys, 'argv', ['sim_rtx.py', '--url', 'http://127.0.0.1:8937']),
+              patch.object(sim_rtx, '_gcs_available', return_value=True),
+              patch.object(sim_rtx, 'network_info', side_effect=[None, None, info_sim]),
+              patch.object(sim_rtx, 'find_browser', return_value=Path('test-chrome')),
+              patch.object(sim_rtx.time, 'sleep', return_value=None),
+              patch.dict(os.environ, LOCALAPPDATA=str(Path.cwd())),
+              patch.object(sim_rtx.subprocess, 'Popen', side_effect=procs) as popen,
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            sim_rtx.main()
+        cmds = [call.args[0] for call in popen.call_args_list]
+        self.assertTrue(any('imu_web.py' in str(arg) for arg in cmds[0]))
+        self.assertTrue(any('sim_server.py' in str(arg) for arg in cmds[1]))
+        self.assertIn('--app=http://127.0.0.1:8937/', cmds[2])
+        self.assertIn('sim_server.py', output.getvalue())

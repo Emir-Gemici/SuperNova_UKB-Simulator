@@ -321,6 +321,72 @@ class TestCivilEntrypointAndDistribution(unittest.TestCase):
             finally:
                 _stop_child(proc)
 
+    def test_version_lock_and_asset_contract_sn01_sn02_sn08(self) -> None:
+        # Construct negative tokens dynamically at runtime (never embed literal forbidden tags in repo).
+        allowed_v2 = "v" + "2.0"
+        forbidden_v2 = "v" + "2." + "1"
+        forbidden_v1 = "v" + "1." + "3"
+        self.assertIsNone(civil_dist._UPPER_VERSION_RE.search(allowed_v2))
+        self.assertIsNotNone(civil_dist._UPPER_VERSION_RE.search(forbidden_v2))
+        self.assertIsNotNone(civil_dist._UPPER_VERSION_RE.search(forbidden_v1))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_zip = tmp_dir / "clean.zip"
+            civil_dist.build_civil_archive(ROOT_DIR, clean_zip)
+            self.assertTrue(civil_dist.verify_civil_archive(clean_zip)["ok"])
+
+            # Injecting forbidden v2+ or historical upper-v1 token inside a packaged file MUST fail verification.
+            for label, tok in (("v2_upper", forbidden_v2), ("v1_upper", forbidden_v1)):
+                bad_zip = tmp_dir / f"bad_{label}.zip"
+                with zipfile.ZipFile(clean_zip, "r") as src, zipfile.ZipFile(bad_zip, "w") as dst:
+                    for item in src.infolist():
+                        raw = src.read(item.filename)
+                        if item.filename == "CIVIL_DISTRIBUTION.md":
+                            raw = raw + f"\n{tok}\n".encode("utf-8")
+                        dst.writestr(item, raw)
+                ver = civil_dist.verify_civil_archive(bad_zip)
+                self.assertFalse(ver["ok"], f"{label} unexpectedly passed verify_civil_archive")
+                self.assertTrue(any("upper_version_tag:CIVIL_DISTRIBUTION.md" in e for e in ver["errors"]))
+
+            # SN08: Removing any required module from a temp ZIP copy MUST fail verification.
+            missing_zip = tmp_dir / "missing_mod.zip"
+            with zipfile.ZipFile(clean_zip, "r") as src, zipfile.ZipFile(missing_zip, "w") as dst:
+                for item in src.infolist():
+                    if item.filename == "sim/sim_debrief.js":
+                        continue
+                    dst.writestr(item, src.read(item.filename))
+            miss_ver = civil_dist.verify_civil_archive(missing_zip)
+            self.assertFalse(miss_ver["ok"])
+            self.assertTrue(any("missing_archive_files" in e for e in miss_ver["errors"]))
+
+            # SN08: Source vs extracted archive HTTP 200, MIME type & SHA-256 parity for all allowlisted assets.
+            import hashlib
+            extract_dir = tmp_dir / "ext_parity"
+            with zipfile.ZipFile(clean_zip, "r") as zf:
+                zf.extractall(extract_dir)
+            ukb_a = tmp_dir / "ukb_a.json"
+            ukb_b = tmp_dir / "ukb_b.json"
+            p_src, m_src = _start_blocked_sim_server(ROOT_DIR, ukb_a)
+            p_ext, m_ext = _start_blocked_sim_server(extract_dir, ukb_b)
+            try:
+                b_src = f"http://127.0.0.1:{m_src['bind_port']}"
+                b_ext = f"http://127.0.0.1:{m_ext['bind_port']}"
+                for asset in sim_server.CIVIL_SIM_ASSETS:
+                    st1, h1, body1 = e2e_lib.http_request(b_src, f"/sim/{asset}")
+                    st2, h2, body2 = e2e_lib.http_request(b_ext, f"/sim/{asset}")
+                    self.assertEqual((st1, st2), (200, 200), asset)
+                    expected_mime = sim_server.SIM_TYPES[Path(asset).suffix]
+                    self.assertTrue(h1.get("content-type", "").startswith(expected_mime), f"{asset}: {h1}")
+                    self.assertTrue(h2.get("content-type", "").startswith(expected_mime), f"{asset}: {h2}")
+                    self.assertEqual(hashlib.sha256(body1).hexdigest(), hashlib.sha256(body2).hexdigest(), asset)
+                # Disallowed unlisted file MUST return 404 on both.
+                self.assertEqual(e2e_lib.http_request(b_src, "/sim/not_in_allowlist.js")[0], 404)
+                self.assertEqual(e2e_lib.http_request(b_ext, "/sim/not_in_allowlist.js")[0], 404)
+            finally:
+                _stop_child(p_src)
+                _stop_child(p_ext)
+
     def test_reference_gcs_defaults_preserved(self) -> None:
         self.assertEqual(imu_web.HOST, "0.0.0.0")
         self.assertEqual(imu_web.PORT, "COM7")

@@ -353,3 +353,102 @@ test('S1+S2: Unified stall warning respects negative AoA, hysteresis, dead_stick
   assert.equal(deepUnpow.kind, 'deep_stall_unpowered');
   assert.doesNotMatch(deepUnpow.hudText, /GAZ VER/);
 });
+
+test('R3: DISARMED and WAITING_TO_DISARM airborne stall warnings never say GAZ VER while armed idle keeps GAZ VER', () => {
+  const snParams = {
+    ...AIRFRAME_TEMPLATES.supernova.params,
+    propulsionMode: 'hardware',
+    aeroMode: 'auto',
+    realismMode: 'pilot',
+    failuresEnabled: false,
+  };
+
+  // 1) All 4 lockout combinations: {DISARMED, WAITING_TO_DISARM} x {positive, negative}
+  const cases = [
+    { name: 'disarmed_pos', lock: 'disarmed', pitch: -0.8, expectedFc: 'DISARMED', expectNeg: false, expectCue: /DISARMED/ },
+    { name: 'disarmed_neg', lock: 'disarmed', pitch: 1.0, expectedFc: 'DISARMED', expectNeg: true, expectCue: /DISARMED/ },
+    { name: 'interlock_pos', lock: 'arm-interlock', pitch: -0.8, expectedFc: 'WAITING_TO_DISARM', expectNeg: false, expectCue: /GAZ KİLİDİ/ },
+    { name: 'interlock_neg', lock: 'arm-interlock', pitch: 1.0, expectedFc: 'WAITING_TO_DISARM', expectNeg: true, expectCue: /GAZ KİLİDİ/ },
+  ];
+
+  for (const c of cases) {
+    const sim = new VTailFlightSim('stall_drill', snParams);
+    sim.setWind({ preset: 'calm', speedMs: 0, dirDeg: 180, gustEnabled: false, shear: false, thermal: false });
+    sim.reset('stall_drill', { atmosphereSeed: 0x13579BDF, imuSeed: 0x2468ACE0 });
+    const lesson = new FlightLesson('stall', sim.getState());
+    let hit = null;
+    for (let i = 1; i <= 240; i++) {
+      const arm = c.lock === 'disarmed' ? false : i > 35;
+      const throttle = i <= 15 ? 0 : 1.0;
+      const pitch = i <= 15 ? 0 : c.pitch;
+      sim.setInput({ armedSwitch: arm, modePos: 0, throttle, pitch, roll: 0, yaw: 0 });
+      sim.step(1 / 60);
+      const s = sim.getState();
+      lesson.step(s, 1 / 60);
+      if (s.status.stalled && s.fc.stateName === c.expectedFc) {
+        const hud = computeHudTelemetryModel(s, { mode: 'chase', fovDeg: 60, distanceM: 12 }, null, { scenarioId: 'stall', showStallOverlay: true });
+        hit = {
+          fc: s.fc.stateName,
+          aoaDeg: s.velocity.aoaDeg,
+          thrustAvailable: s.propulsion.thrustAvailable,
+          coach: lesson.coach,
+          hudText: hud.stallWarningText,
+        };
+        break;
+      }
+    }
+    assert.ok(hit, `${c.name}: expected airborne stall in ${c.expectedFc}`);
+    assert.equal(hit.fc, c.expectedFc);
+    assert.equal(hit.thrustAvailable, false, `${c.name}: propulsion.thrustAvailable must be false`);
+    assert.equal(hit.coach, hit.hudText, `${c.name}: coach and HUD must match`);
+    assert.match(hit.coach, /STALL UYARISI/, `${c.name}: must include STALL UYARISI`);
+    assert.match(hit.coach, c.expectCue, `${c.name}: must include actionable lock cue`);
+    assert.doesNotMatch(hit.coach, /GAZ VER/, `${c.name}: must NEVER say GAZ VER when throttle is locked`);
+    if (c.expectNeg) {
+      assert.ok(hit.aoaDeg < 0);
+      assert.match(hit.coach, /NEGATİF/);
+      assert.doesNotMatch(hit.coach, /BURNU İNDİR/);
+    } else {
+      assert.ok(hit.aoaDeg > 0);
+      assert.doesNotMatch(hit.coach, /NEGATİF/);
+      assert.match(hit.coach, /BURNU İNDİR/);
+    }
+  }
+
+  // 2) Matched throttle A/B: DISARMED & WAITING_TO_DISARM -> 0 N delta; armed control -> > 45 N delta; armed idle keeps GAZ VER
+  function flyAB(mode, throttle) {
+    const sim = new VTailFlightSim('stall_drill', snParams);
+    sim.setWind({ preset: 'calm', speedMs: 0, dirDeg: 180, gustEnabled: false, shear: false, thermal: false });
+    sim.reset('stall_drill', { atmosphereSeed: 0x13579BDF, imuSeed: 0x2468ACE0 });
+    const rows = [];
+    for (let i = 1; i <= 180; i++) {
+      const arm = mode === 'disarmed' ? false : mode === 'armed' ? true : i > 35;
+      const cmd = i <= 15 ? 0 : (mode === 'arm-interlock' && i <= 70 ? 1 : throttle);
+      sim.setInput({ armedSwitch: arm, pitch: i > 15 ? 1 : 0, throttle: cmd, modePos: 0, roll: 0, yaw: 0 });
+      sim.step(1 / 60);
+      const s = sim.getState();
+      rows.push({
+        cmd,
+        fc: s.fc.stateName,
+        available: s.propulsion.thrustAvailable,
+        force: s.surfaces.motor1ThrustN + s.surfaces.motor2ThrustN,
+        stalled: s.status.stalled,
+      });
+    }
+    return rows;
+  }
+
+  for (const mode of ['armed', 'disarmed', 'arm-interlock']) {
+    const high = flyAB(mode, 1);
+    const low = flyAB(mode, mode === 'arm-interlock' ? 0.65 : 0);
+    const pairs = high.map((h, i) => [h, low[i]]).filter(([a, b]) => a.cmd !== b.cmd && a.fc === b.fc);
+    const maxDiff = Math.max(...pairs.map(([a, b]) => Math.abs(a.force - b.force)));
+    if (mode === 'armed') {
+      assert.ok(maxDiff > 45, `armed control must respond strongly to throttle, got ${maxDiff} N`);
+      assert.ok(low.some(r => r.stalled && r.cmd === 0 && r.available === true), 'armed idle (throttle=0) must keep thrustAvailable=true');
+    } else {
+      assert.equal(maxDiff, 0, `${mode} must have 0 N throttle delta, got ${maxDiff} N`);
+      assert.ok(pairs.every(([a, b]) => a.available === false && b.available === false), `${mode} must report thrustAvailable=false`);
+    }
+  }
+});

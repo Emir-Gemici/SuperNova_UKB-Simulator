@@ -1,0 +1,365 @@
+{
+  "x1_carbon": {
+    "model_id": "BL-P001",
+    "plates": {
+      "Plate1_Fuselage_Front_and_Tray": {
+        "file": "sliced_x1_carbon\\SuperNova_Plate1_Fuselage_Front_and_Tray_X1C_PLA.gcode.3mf",
+        "printer_model_id": "BL-P001",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 14753,
+        "prediction_hhmm": "4h 05m",
+        "filament_weight_g": 164.78,
+        "filament_length_m": 55.25,
+        "total_layers": 269,
+        "gcode_md5": "0488496F4B3AF24595B9CB31BD737C3E",
+        "file_size_mb": 2.91,
+        "color_suggestion": "Color A — Matte White / Stealth Grey PLA",
+        "profile_kind": "aero_nosupport"
+      },
+      "Plate2_Fuselage_Rear": {
+        "file": "sliced_x1_carbon\\SuperNova_Plate2_Fuselage_Rear_X1C_PLA.gcode.3mf",
+        "printer_model_id": "BL-P001",
+        "outside": "false",
+        "support_used": "true",
+        "prediction_seconds": 22354,
+        "prediction_hhmm": "6h 12m",
+        "filament_weight_g": 187.43,
+        "filament_length_m": 62.84,
+        "total_layers": 369,
+        "gcode_md5": "1377F104408EDF85FBE591BA2139EF3D",
+        "file_size_mb": 6.94,
+        "color_suggestion": "Color A — Matte White / Stealth Grey PLA",
+        "profile_kind": "aero_tree"
+      },
+      "Plate3_Wings_and_VTail": {
+        "file": "sliced_x1_carbon\\SuperNova_Plate3_Wings_and_VTail_X1C_PLA.gcode.3mf",
+        "printer_model_id": "BL-P001",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 13367,
+        "prediction_hhmm": "3h 42m",
+        "filament_weight_g": 150.59,
+        "filament_length_m": 50.49,
+        "total_layers": 942,
+        "gcode_md5": "4E241A938B4833DFE728686D30AEACB7",
+        "file_size_mb": 4.35,
+        "color_suggestion": "Color B — Matte Black / Carbon PLA",
+        "profile_kind": "wings_tall"
+      },
+      "Plate4_Canopies_Nacelles_NosePod": {
+        "file": "sliced_x1_carbon\\SuperNova_Plate4_Canopies_Nacelles_NosePod_X1C_PLA.gcode.3mf",
+        "printer_model_id": "BL-P001",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 17173,
+        "prediction_hhmm": "4h 46m",
+        "filament_weight_g": 112.8,
+        "filament_length_m": 37.82,
+        "total_layers": 287,
+        "gcode_md5": "4585B96CC80669623ED03834D3C72FDF",
+        "file_size_mb": 5.77,
+        "color_suggestion": "Color B — Matte Black / Carbon PLA",
+        "profile_kind": "aero_nosupport"
+      },
+      "Plate5_Display_Stand_Base": {
+        "file": "sliced_x1_carbon\\SuperNova_Plate5_Display_Stand_Base_X1C_PLA.gcode.3mf",
+        "printer_model_id": "BL-P001",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 6950,
+        "prediction_hhmm": "1h 55m",
+        "filament_weight_g": 87.97,
+        "filament_length_m": 29.49,
+        "total_layers": 74,
+        "gcode_md5": "ACC9218ABE20E7BB93DE2A905E292EDC",
+        "file_size_mb": 0.71,
+        "color_suggestion": "Color B — Matte Black (+ optional White swap at Z=16.0 mm / layer #67 for SUPERNOVA text)",
+        "profile_kind": "stand_ironed"
+      },
+      "Plate6_Stand_Pylon_Spars_Props": {
+        "file": "sliced_x1_carbon\\SuperNova_Plate6_Stand_Pylon_Spars_Props_X1C_PLA.gcode.3mf",
+        "printer_model_id": "BL-P001",
+        "outside": "false",
+        "support_used": "true",
+        "prediction_seconds": 12227,
+        "prediction_hhmm": "3h 23m",
+        "filament_weight_g": 99.16,
+        "filament_length_m": 33.25,
+        "total_layers": 879,
+        "gcode_md5": "D6D4378DB73C6A933E36F1780603FF3A",
+        "file_size_mb": 3.09,
+        "color_suggestion": "Color B — Matte Black / Carbon PLA (4-wall structural)",
+        "profile_kind": "structural_props"
+      }
+    },
+    "total_time_seconds": 86824,
+    "total_time_hhmm": "24h 07m",
+    "total_filament_g": 802.7
+  },
+  "p2s": {
+    "model_id": "N7",
+    "plates": {
+      "Plate1_Fuselage_Front_and_Tray": {
+        "file": "sliced_p2s\\SuperNova_Plate1_Fuselage_Front_and_Tray_P2S_PLA.gcode.3mf",
+        "printer_model_id": "N7",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 14491,
+        "prediction_hhmm": "4h 01m",
+        "filament_weight_g": 164.45,
+        "filament_length_m": 55.14,
+        "total_layers": 269,
+        "gcode_md5": "D163B35BF8C233E0EA22F7B956475B93",
+        "file_size_mb": 3.1,
+        "color_suggestion": "Color A — Matte White / Stealth Grey PLA",
+        "profile_kind": "aero_nosupport"
+      },
+      "Plate2_Fuselage_Rear": {
+        "file": "sliced_p2s\\SuperNova_Plate2_Fuselage_Rear_P2S_PLA.gcode.3mf",
+        "printer_model_id": "N7",
+        "outside": "false",
+        "support_used": "true",
+        "prediction_seconds": 22241,
+        "prediction_hhmm": "6h 10m",
+        "filament_weight_g": 187.13,
+        "filament_length_m": 62.74,
+        "total_layers": 369,
+        "gcode_md5": "851B9A7BB1E28F5A064A304C218DDDC7",
+        "file_size_mb": 7.24,
+        "color_suggestion": "Color A — Matte White / Stealth Grey PLA",
+        "profile_kind": "aero_tree"
+      },
+      "Plate3_Wings_and_VTail": {
+        "file": "sliced_p2s\\SuperNova_Plate3_Wings_and_VTail_P2S_PLA.gcode.3mf",
+        "printer_model_id": "N7",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 13391,
+        "prediction_hhmm": "3h 43m",
+        "filament_weight_g": 150.26,
+        "filament_length_m": 50.38,
+        "total_layers": 942,
+        "gcode_md5": "A3E99B0FDCAEC6C3C51D9F861E9B488E",
+        "file_size_mb": 4.45,
+        "color_suggestion": "Color B — Matte Black / Carbon PLA",
+        "profile_kind": "wings_tall"
+      },
+      "Plate4_Canopies_Nacelles_NosePod": {
+        "file": "sliced_p2s\\SuperNova_Plate4_Canopies_Nacelles_NosePod_P2S_PLA.gcode.3mf",
+        "printer_model_id": "N7",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 16993,
+        "prediction_hhmm": "4h 43m",
+        "filament_weight_g": 112.34,
+        "filament_length_m": 37.66,
+        "total_layers": 287,
+        "gcode_md5": "764E258A7BB492FFD811CF968C4A156E",
+        "file_size_mb": 6.12,
+        "color_suggestion": "Color B — Matte Black / Carbon PLA",
+        "profile_kind": "aero_nosupport"
+      },
+      "Plate5_Display_Stand_Base": {
+        "file": "sliced_p2s\\SuperNova_Plate5_Display_Stand_Base_P2S_PLA.gcode.3mf",
+        "printer_model_id": "N7",
+        "outside": "false",
+        "support_used": "false",
+        "prediction_seconds": 6792,
+        "prediction_hhmm": "1h 53m",
+        "filament_weight_g": 87.41,
+        "filament_length_m": 29.31,
+        "total_layers": 74,
+        "gcode_md5": "8E897F734C00B3D0F1ED418D763DE235",
+        "file_size_mb": 0.73,
+        "color_suggestion": "Color B — Matte Black (+ optional White swap at Z=16.0 mm / layer #67 for SUPERNOVA text)",
+        "profile_kind": "stand_ironed"
+      },
+      "Plate6_Stand_Pylon_Spars_Props": {
+        "file": "sliced_p2s\\SuperNova_Plate6_Stand_Pylon_Spars_Props_P2S_PLA.gcode.3mf",
+        "printer_model_id": "N7",
+        "outside": "false",
+        "support_used": "true",
+        "prediction_seconds": 12185,
+        "prediction_hhmm": "3h 23m",
+        "filament_weight_g": 98.79,
+        "filament_length_m": 33.12,
+        "total_layers": 879,
+        "gcode_md5": "A62622EFFC1A4AE64D91D9E0931E9974",
+        "file_size_mb": 3.15,
+        "color_suggestion": "Color B — Matte Black / Carbon PLA (4-wall structural)",
+        "profile_kind": "structural_props"
+      }
+    },
+    "total_time_seconds": 86093,
+    "total_time_hhmm": "23h 54m",
+    "total_filament_g": 800.4
+  },
+  "plate_layouts": {
+    "Plate1_Fuselage_Front_and_Tray": [
+      {
+        "name": "01_Fuselage_Front",
+        "xmin": 9.0,
+        "xmax": 247.0,
+        "ymin": 36.0,
+        "ymax": 156.0,
+        "zmax": 64.46,
+        "brim_mm": 5.0
+      },
+      {
+        "name": "13_Avionics_Insulated_Tray",
+        "xmin": 73.5,
+        "xmax": 182.5,
+        "ymin": 168.5,
+        "ymax": 247.5,
+        "zmax": 11.0,
+        "brim_mm": 5.0
+      }
+    ],
+    "Plate2_Fuselage_Rear": [
+      {
+        "name": "02_Fuselage_Rear",
+        "xmin": 11.0,
+        "xmax": 245.0,
+        "ymin": 52.0,
+        "ymax": 204.0,
+        "zmax": 62.2,
+        "brim_mm": 5.0
+      }
+    ],
+    "Plate3_Wings_and_VTail": [
+      {
+        "name": "05_Wing_Left",
+        "xmin": 50.95,
+        "xmax": 205.05,
+        "ymin": 44.68,
+        "ymax": 79.32,
+        "zmax": 226.0,
+        "brim_mm": 8.0
+      },
+      {
+        "name": "06_Wing_Right",
+        "xmin": 50.95,
+        "xmax": 205.05,
+        "ymin": 108.68,
+        "ymax": 143.32,
+        "zmax": 226.0,
+        "brim_mm": 8.0
+      },
+      {
+        "name": "07_VTail_Left",
+        "xmin": 89.0,
+        "xmax": 167.0,
+        "ymin": 177.13,
+        "ymax": 186.87,
+        "zmax": 126.0,
+        "brim_mm": 8.0
+      },
+      {
+        "name": "08_VTail_Right",
+        "xmin": 89.0,
+        "xmax": 167.0,
+        "ymin": 213.13,
+        "ymax": 222.87,
+        "zmax": 126.0,
+        "brim_mm": 8.0
+      }
+    ],
+    "Plate4_Canopies_Nacelles_NosePod": [
+      {
+        "name": "04_Canopy_Rear_Avionics",
+        "xmin": 15.0,
+        "xmax": 241.0,
+        "ymin": 37.74,
+        "ymax": 134.26,
+        "zmax": 29.99,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "03_Hatch_Front_Battery",
+        "xmin": 11.0,
+        "xmax": 137.0,
+        "ymin": 151.0,
+        "ymax": 221.0,
+        "zmax": 17.45,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "09_Motor_Nacelle_Left",
+        "xmin": 158.4,
+        "xmax": 189.6,
+        "ymin": 170.4,
+        "ymax": 201.6,
+        "zmax": 69.04,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "10_Motor_Nacelle_Right",
+        "xmin": 198.4,
+        "xmax": 229.6,
+        "ymin": 170.4,
+        "ymax": 201.6,
+        "zmax": 69.04,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "17_Nose_Sensor_Pod",
+        "xmin": 235.2,
+        "xmax": 248.8,
+        "ymin": 176.9,
+        "ymax": 195.1,
+        "zmax": 28.9,
+        "brim_mm": 4.0
+      }
+    ],
+    "Plate5_Display_Stand_Base": [
+      {
+        "name": "15_Display_Stand_Base",
+        "xmin": 24.0,
+        "xmax": 232.0,
+        "ymin": 57.0,
+        "ymax": 199.0,
+        "zmax": 17.6,
+        "brim_mm": 4.0
+      }
+    ],
+    "Plate6_Stand_Pylon_Spars_Props": [
+      {
+        "name": "16_Display_Stand_Pylon",
+        "xmin": 22.0,
+        "xmax": 130.0,
+        "ymin": 48.24,
+        "ymax": 147.76,
+        "zmax": 132.33,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "14_Structural_Joiner_Spars",
+        "xmin": 173.6,
+        "xmax": 238.4,
+        "ymin": 47.0,
+        "ymax": 181.0,
+        "zmax": 10.0,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "11_Propeller_CW",
+        "xmin": 28.0,
+        "xmax": 148.0,
+        "ymin": 185.5,
+        "ymax": 210.5,
+        "zmax": 20.0,
+        "brim_mm": 4.0
+      },
+      {
+        "name": "12_Propeller_CCW",
+        "xmin": 28.0,
+        "xmax": 148.0,
+        "ymin": 219.5,
+        "ymax": 244.5,
+        "zmax": 20.0,
+        "brim_mm": 4.0
+      }
+    ]
+  }
+}

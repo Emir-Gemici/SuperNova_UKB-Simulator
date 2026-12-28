@@ -7,10 +7,81 @@
 export const SIM_CONTROLS_STORAGE_KEY = 'supernova_sim_controls_v1';
 
 export const GAMEPAD_AXIS_LABELS = Object.freeze({
-  0: 'Eksen 0 (Sol Çubuk Yatay)',
-  1: 'Eksen 1 (Sol Çubuk Dikey)',
-  2: 'Eksen 2 (Sağ Çubuk Yatay)',
-  3: 'Eksen 3 (Sağ Çubuk Dikey)',
+  0: 'Eksen 0 (CH1 / Sol Yatay)',
+  1: 'Eksen 1 (CH2 / Sol Dikey)',
+  2: 'Eksen 2 (CH3 / Sağ Yatay)',
+  3: 'Eksen 3 (CH4 / Sağ Dikey)',
+  4: 'Eksen 4 (AUX1 / CH5)',
+  5: 'Eksen 5 (AUX2 / CH6)',
+  6: 'Eksen 6 (AUX3 / CH7)',
+  7: 'Eksen 7 (AUX4 / CH8)',
+});
+
+export const USB_RC_AXIS_LABELS = Object.freeze({
+  0: 'CH1 (Eksen 0)',
+  1: 'CH2 (Eksen 1)',
+  2: 'CH3 (Eksen 2)',
+  3: 'CH4 (Eksen 3)',
+  4: 'CH5 (Eksen 4 · AUX1)',
+  5: 'CH6 (Eksen 5 · AUX2)',
+  6: 'CH7 (Eksen 6 · AUX3)',
+  7: 'CH8 (Eksen 7 · AUX4)',
+});
+
+export const USB_RC_BUTTON_LABELS = Object.freeze({
+  '-1': 'Atanmamış',
+  0: 'HID Anahtar 1 (SW1)',
+  1: 'HID Anahtar 2 (SW2)',
+  2: 'HID Anahtar 3 (SW3)',
+  3: 'HID Anahtar 4 (SW4)',
+  4: 'HID Anahtar 5 (SW5)',
+  5: 'HID Anahtar 6 (SW6)',
+  6: 'HID Anahtar 7 (SW7)',
+  7: 'HID Anahtar 8 (SW8)',
+});
+
+export const USB_RC_GAMEPAD_PRESET = Object.freeze({
+  rollAxis: 0,
+  rollInvert: false,
+  pitchAxis: 1,
+  pitchInvert: false,
+  yawAxis: 3,
+  yawInvert: false,
+  throttleType: 'axis',
+  throttleIndex: 2,
+  throttleAxis: 2,
+  throttleInvert: false,
+  brakeType: 'button',
+  brakeIndex: -1,
+  brakeInvert: false,
+  armType: 'axis',
+  armButton: -1,
+  armAxis: 4,
+  armInvert: false,
+  modeType: 'axis',
+  modeCycleButton: -1,
+  modeAltButton: -1,
+  modeAxis: 5,
+  modeInvert: false,
+  cameraCycleButton: -1,
+  resetButton: -1,
+  deadzone: 0.04,
+  expo: 0.30,
+  cal: Object.freeze(
+    Array.from({ length: 8 }, () => Object.freeze({ min: -1, center: 0, max: 1 }))
+  ),
+});
+
+export const USB_RC_PRESETS = Object.freeze({
+  aetr: USB_RC_GAMEPAD_PRESET,
+  taer: Object.freeze({
+    ...USB_RC_GAMEPAD_PRESET,
+    throttleAxis: 0,
+    throttleIndex: 0,
+    rollAxis: 1,
+    pitchAxis: 2,
+    yawAxis: 3,
+  }),
 });
 
 export const GAMEPAD_BUTTON_LABELS = Object.freeze({
@@ -27,6 +98,10 @@ export const GAMEPAD_BUTTON_LABELS = Object.freeze({
   9: 'Options / Start',
   10: 'Sol Çubuk Basma (L3)',
   11: 'Sağ Çubuk Basma (R3)',
+  12: 'D-Pad Yukarı',
+  13: 'D-Pad Aşağı',
+  14: 'D-Pad Sol',
+  15: 'D-Pad Sağ',
 });
 
 export const DEFAULT_SIM_CONTROLS = Object.freeze({
@@ -69,19 +144,24 @@ export const DEFAULT_SIM_CONTROLS = Object.freeze({
     brakeType: 'button',
     brakeIndex: 6,
     brakeInvert: false,
+    armType: 'button',
     armButton: 0,
+    armAxis: -1,
+    armInvert: false,
+    modeType: 'button',
     modeCycleButton: 3,
+    modeAltButton: -1,
+    modeAxis: -1,
+    modeInvert: false,
     cameraCycleButton: 2,
     resetButton: 9,
     deadzone: 0.08,
     expo: 0.0,
-    cal: Object.freeze([
-      Object.freeze({ min: -1, center: 0, max: 1 }),
-      Object.freeze({ min: -1, center: 0, max: 1 }),
-      Object.freeze({ min: -1, center: 0, max: 1 }),
-      Object.freeze({ min: -1, center: 0, max: 1 }),
-    ]),
+    cal: Object.freeze(
+      Array.from({ length: 8 }, () => Object.freeze({ min: -1, center: 0, max: 1 }))
+    ),
   }),
+  usbRc: USB_RC_GAMEPAD_PRESET,
   rc: Object.freeze({
     rollCh: 0,
     pitchCh: 1,
@@ -128,6 +208,33 @@ function normalizeCalEntry(entry, loDefault, hiDefault) {
   return { min: safeMin, center: clamp(center, safeMin, safeMax), max: safeMax };
 }
 
+export function usbRcStickAxis(cfg, index) {
+  return cfg.rollAxis === index || cfg.pitchAxis === index || cfg.yawAxis === index;
+}
+
+// Older USB calibrations padded an unmeasured half-axis to exactly 0.05 HID units.
+// A stick needs travel on both sides of neutral before either endpoint can replace a saved one.
+const USB_MIN_HALF_SPAN = 0.05;
+export function measureUsbRcAxis(min, neutral, max, isStick) {
+  if (![min, max].every(Number.isFinite) || max - min < 0.25) return null;
+  const center = isStick ? neutral : (min + max) / 2;
+  if (!Number.isFinite(center) || center - min <= USB_MIN_HALF_SPAN || max - center <= USB_MIN_HALF_SPAN) return null;
+  return { min, center, max };
+}
+
+function normalizeUsbStickCal(entry) {
+  const full = { min: -1, center: 0, max: 1 };
+  if (!Number.isFinite(entry?.center) || Math.abs(entry.center) >= 1) return full;
+  const { center } = entry;
+  const min = Number.isFinite(entry.min) ? clamp(entry.min, -1, 1) : -1;
+  const max = Number.isFinite(entry.max) ? clamp(entry.max, -1, 1) : 1;
+  return {
+    min: center - min <= USB_MIN_HALF_SPAN + Number.EPSILON ? -1 : min,
+    center,
+    max: max - center <= USB_MIN_HALF_SPAN + Number.EPSILON ? 1 : max,
+  };
+}
+
 export function normalizeSimControls(raw) {
   const def = cloneDefaultControls();
   if (!raw || typeof raw !== 'object') return def;
@@ -144,36 +251,102 @@ export function normalizeSimControls(raw) {
   if (Number.isFinite(kbSrc.throttleRatePctS)) def.keyboard.throttleRatePctS = clamp(kbSrc.throttleRatePctS, 30, 180);
 
   const gpSrc = raw.gamepad && typeof raw.gamepad === 'object' ? raw.gamepad : {};
-  def.gamepad.rollAxis = validIdx(gpSrc.rollAxis, 0, 3, def.gamepad.rollAxis);
-  def.gamepad.pitchAxis = validIdx(gpSrc.pitchAxis, 0, 3, def.gamepad.pitchAxis);
-  def.gamepad.yawAxis = validIdx(gpSrc.yawAxis, 0, 3, def.gamepad.yawAxis);
+  def.gamepad.rollAxis = validIdx(gpSrc.rollAxis, 0, 7, def.gamepad.rollAxis);
+  def.gamepad.pitchAxis = validIdx(gpSrc.pitchAxis, 0, 7, def.gamepad.pitchAxis);
+  def.gamepad.yawAxis = validIdx(gpSrc.yawAxis, 0, 7, def.gamepad.yawAxis);
   def.gamepad.rollInvert = typeof gpSrc.rollInvert === 'boolean' ? gpSrc.rollInvert : def.gamepad.rollInvert;
   def.gamepad.pitchInvert = typeof gpSrc.pitchInvert === 'boolean' ? gpSrc.pitchInvert : def.gamepad.pitchInvert;
   def.gamepad.yawInvert = typeof gpSrc.yawInvert === 'boolean' ? gpSrc.yawInvert : def.gamepad.yawInvert;
   def.gamepad.throttleType = gpSrc.throttleType === 'axis' ? 'axis' : 'button';
   def.gamepad.throttleIndex = validIdx(
     gpSrc.throttleIndex,
-    0,
-    def.gamepad.throttleType === 'axis' ? 3 : 16,
+    def.gamepad.throttleType === 'axis' ? 0 : -1,
+    def.gamepad.throttleType === 'axis' ? 7 : 16,
     def.gamepad.throttleIndex
   );
   def.gamepad.throttleInvert = typeof gpSrc.throttleInvert === 'boolean' ? gpSrc.throttleInvert : false;
   def.gamepad.brakeType = gpSrc.brakeType === 'axis' ? 'axis' : 'button';
   def.gamepad.brakeIndex = validIdx(
     gpSrc.brakeIndex,
-    0,
-    def.gamepad.brakeType === 'axis' ? 3 : 16,
+    -1,
+    def.gamepad.brakeType === 'axis' ? 7 : 16,
     def.gamepad.brakeIndex
   );
   def.gamepad.brakeInvert = typeof gpSrc.brakeInvert === 'boolean' ? gpSrc.brakeInvert : false;
+  def.gamepad.armType = gpSrc.armType === 'axis' ? 'axis' : 'button';
   def.gamepad.armButton = validIdx(gpSrc.armButton, -1, 16, def.gamepad.armButton);
+  def.gamepad.armAxis = validIdx(gpSrc.armAxis, -1, 7, def.gamepad.armAxis);
+  def.gamepad.armInvert = typeof gpSrc.armInvert === 'boolean' ? gpSrc.armInvert : false;
+  def.gamepad.modeType = gpSrc.modeType === 'axis' ? 'axis' : 'button';
   def.gamepad.modeCycleButton = validIdx(gpSrc.modeCycleButton, -1, 16, def.gamepad.modeCycleButton);
+  def.gamepad.modeAltButton = validIdx(gpSrc.modeAltButton, -1, 16, def.gamepad.modeAltButton);
+  def.gamepad.modeAxis = validIdx(gpSrc.modeAxis, -1, 7, def.gamepad.modeAxis);
+  def.gamepad.modeInvert = typeof gpSrc.modeInvert === 'boolean' ? gpSrc.modeInvert : false;
   def.gamepad.cameraCycleButton = validIdx(gpSrc.cameraCycleButton, -1, 16, def.gamepad.cameraCycleButton);
   def.gamepad.resetButton = validIdx(gpSrc.resetButton, -1, 16, def.gamepad.resetButton);
   if (Number.isFinite(gpSrc.deadzone)) def.gamepad.deadzone = clamp(gpSrc.deadzone, 0, 0.35);
   if (Number.isFinite(gpSrc.expo)) def.gamepad.expo = clamp(gpSrc.expo, 0, 0.8);
   if (Array.isArray(gpSrc.cal)) {
     def.gamepad.cal = def.gamepad.cal.map((d, i) => normalizeCalEntry(gpSrc.cal[i], -1, 1));
+  }
+
+  const usbSrc = raw.usbRc && typeof raw.usbRc === 'object' ? raw.usbRc : {};
+  def.usbRc.rollAxis = validIdx(usbSrc.rollAxis, 0, 7, def.usbRc.rollAxis);
+  def.usbRc.pitchAxis = validIdx(usbSrc.pitchAxis, 0, 7, def.usbRc.pitchAxis);
+  def.usbRc.yawAxis = validIdx(usbSrc.yawAxis, 0, 7, def.usbRc.yawAxis);
+  def.usbRc.throttleAxis = validIdx(usbSrc.throttleAxis ?? usbSrc.throttleIndex, 0, 7, def.usbRc.throttleAxis);
+  def.usbRc.throttleType = 'axis';
+  def.usbRc.throttleIndex = def.usbRc.throttleAxis;
+  def.usbRc.rollInvert = typeof usbSrc.rollInvert === 'boolean' ? usbSrc.rollInvert : def.usbRc.rollInvert;
+  def.usbRc.pitchInvert = typeof usbSrc.pitchInvert === 'boolean' ? usbSrc.pitchInvert : def.usbRc.pitchInvert;
+  def.usbRc.yawInvert = typeof usbSrc.yawInvert === 'boolean' ? usbSrc.yawInvert : def.usbRc.yawInvert;
+  def.usbRc.throttleInvert = typeof usbSrc.throttleInvert === 'boolean' ? usbSrc.throttleInvert : def.usbRc.throttleInvert;
+  def.usbRc.brakeType = usbSrc.brakeType === 'axis' ? 'axis' : 'button';
+  def.usbRc.brakeIndex = validIdx(
+    usbSrc.brakeIndex,
+    -1,
+    def.usbRc.brakeType === 'axis' ? 7 : 16,
+    def.usbRc.brakeIndex
+  );
+  def.usbRc.brakeInvert = typeof usbSrc.brakeInvert === 'boolean' ? usbSrc.brakeInvert : false;
+  const isLegacyGamepadUsbRc =
+    usbSrc.armType === 'button' &&
+    usbSrc.armButton === 0 &&
+    (usbSrc.armAxis === -1 || usbSrc.armAxis === undefined) &&
+    usbSrc.modeType === 'button' &&
+    usbSrc.modeCycleButton === 1 &&
+    (usbSrc.modeAxis === -1 || usbSrc.modeAxis === undefined) &&
+    usbSrc.cameraCycleButton === 2 &&
+    usbSrc.resetButton === 3;
+  if (isLegacyGamepadUsbRc) {
+    def.usbRc.armType = 'axis';
+    def.usbRc.armAxis = 4;
+    def.usbRc.armButton = -1;
+    def.usbRc.modeType = 'axis';
+    def.usbRc.modeAxis = 5;
+    def.usbRc.modeCycleButton = -1;
+    def.usbRc.modeAltButton = -1;
+    def.usbRc.cameraCycleButton = -1;
+    def.usbRc.resetButton = -1;
+  } else {
+    def.usbRc.armType = usbSrc.armType === 'axis' || usbSrc.armType === 'button' ? usbSrc.armType : def.usbRc.armType;
+    def.usbRc.armButton = validIdx(usbSrc.armButton, -1, 16, def.usbRc.armButton);
+    def.usbRc.armAxis = validIdx(usbSrc.armAxis, -1, 7, def.usbRc.armAxis);
+    def.usbRc.modeType = usbSrc.modeType === 'axis' || usbSrc.modeType === 'button' ? usbSrc.modeType : def.usbRc.modeType;
+    def.usbRc.modeCycleButton = validIdx(usbSrc.modeCycleButton, -1, 16, def.usbRc.modeCycleButton);
+    def.usbRc.modeAltButton = validIdx(usbSrc.modeAltButton, -1, 16, def.usbRc.modeAltButton);
+    def.usbRc.modeAxis = validIdx(usbSrc.modeAxis, -1, 7, def.usbRc.modeAxis);
+    def.usbRc.cameraCycleButton = validIdx(usbSrc.cameraCycleButton, -1, 16, def.usbRc.cameraCycleButton);
+    def.usbRc.resetButton = validIdx(usbSrc.resetButton, -1, 16, def.usbRc.resetButton);
+  }
+  def.usbRc.armInvert = typeof usbSrc.armInvert === 'boolean' ? usbSrc.armInvert : false;
+  def.usbRc.modeInvert = typeof usbSrc.modeInvert === 'boolean' ? usbSrc.modeInvert : false;
+  if (Number.isFinite(usbSrc.deadzone)) def.usbRc.deadzone = clamp(usbSrc.deadzone, 0, 0.35);
+  if (Number.isFinite(usbSrc.expo)) def.usbRc.expo = clamp(usbSrc.expo, -0.5, 0.8);
+  if (Array.isArray(usbSrc.cal)) {
+    def.usbRc.cal = def.usbRc.cal.map((d, i) => usbRcStickAxis(def.usbRc, i)
+      ? normalizeUsbStickCal(usbSrc.cal[i])
+      : normalizeCalEntry(usbSrc.cal[i], -1, 1));
   }
 
   const rcSrc = raw.rc && typeof raw.rc === 'object' ? raw.rc : {};
@@ -232,8 +405,9 @@ export function applyAxisCalibration(raw, cal = { min: -1, center: 0, max: 1 }, 
   let shaped = absN <= dz ? 0 : Math.sign(norm) * ((absN - dz) / (1 - dz));
   shaped = clamp(shaped, -1, 1);
 
-  const expo = clamp(Number.isFinite(opts.expo) ? opts.expo : 0, 0, 0.9);
-  if (expo > 0 && shaped !== 0) {
+  // -0.5 is the strongest center boost for which the cubic stays monotone at both ends.
+  const expo = clamp(Number.isFinite(opts.expo) ? opts.expo : 0, -0.5, 0.9);
+  if (expo !== 0 && shaped !== 0) {
     shaped = shaped * (1 - expo) + expo * shaped * shaped * shaped;
   }
   if (opts.invert) shaped = -shaped;

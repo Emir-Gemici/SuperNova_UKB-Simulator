@@ -23,7 +23,11 @@ Sabit kanatlı İHA pilot eğitimi için donanım tabanlı fırçasız motor/bat
 - **Kare Hızından Bağımsız `60 Hz` Sabit Fizik Saati:** `sim/sim_clock.js` ile 30/60/144 Hz ve düzensiz kare sürelerinde bit-özdeş kara kutu çıktısı; sekme duraklatma/devamda zaman sıçraması koruması.
 - **Sürümlü Uçuş Oturumu & Uçuş İçi Olay Tekrarı:** `sim/sim_session.js` (`supernova.flight_session` `v1`) uçuş içi `input`, `source`, `wind`, `pause`, `realism`, `failures` ve `params` değişikliklerini etkin fizik tikinde kaydeder ve iki bağımsız süreçte bit-özdeş yeniden hesaplar; eski JSON/CSV dosyaları oynatım için okunur.
 - **Tek Kaynaklı Stall Uyarıları & `stall` Eğitim Rubriği:** Pozitif/negatif hücum açısı yönüne (`status.stallDir`) ve mevcut itkiye (`propulsion.thrustAvailable`, ör. motorsuz `dead_stick`) göre hem koç hem Canvas2D HUD aynı uyarıyı üretir (`evaluateStallWarning`); `stall` dersi `STALL_RECOVERY_CRITERIA` (`1.5 s` havada kararlılık, `|yatış| < 20°`, `Vz > 0.25 m/s`, `stallMargin > 3 m/s`, `< 60 m` irtifa kaybı & `≥ 80/100`) ile değerlendirilir.
-- **12 Sivil Pilotaj Dersi, 4 Harita & 2 Grafik Kipi:** `classic` (korunan ilk harita), `modern`, `marmara_kulliye` ve `valley` haritaları; `advanced`/`simple` grafik kipi; `LOS`, `Chase`, `FPV` ve `Hangar` kameraları.
+- **Çift-ESP32 Kablosuz Telemetri Köprüsü (`firmware_wifi/` & `imu_web.py wifi`):** Kilitli `plainFlightController/` referansına dokunmadan geliştirilen kablosuz mimari (`ESP32-S3-DevKitC-1 N16R8` + `ESP32-WROOM-32D` · `UartWifiRelay.ino`): S3 `GPIO39 (TX1)` → WROOM `GPIO16 (RX2)`, S3 `GPIO21 (RX1)` ← WROOM `GPIO17 (TX2)`, `500000 baud` 8N1, ortak ESC BEC `5.17 V` (`5V`/`GND`), SoftAP `SuperNova-FC` / `12345678`, TCP `192.168.4.1:14550`, `python imu_web.py wifi` (USB yokken otomatik geçiş). Ayrıntılar için bkz. [firmware_wifi/README.md](firmware_wifi/README.md).
+- **12 Sivil Pilotaj Dersi, 4 Harita, 2 Grafik Kipi & CAD Profilleri (`SuperNova v1` / `v2` / `v3`):** `classic` (korunan ilk harita), `modern`, `marmara_kulliye` ve `valley` haritaları; `advanced`/`simple` grafik kipi; `LOS`, `Chase`, `FPV` ve `Hangar` kameraları; fabrika `SuperNova` (`v1`) profiline ek olarak `SuperNova v2` (beyaz-siyah BWB kompozit · winglet · V-kuyruk) ve `SuperNova v3` (mat gri uzun menzil kompozit · ileri motor bomlu V-kuyruk) hazır profilleri ve prosedürel 3D WebGL2 CAD görünümleri.
+- **İtki Referans Kalibrasyonu, Pil Kimyaları & Güç Aktarma Limit Denetimi (`sim/sim_calibration.js`, `sim/sim_airframe_calc.js`):** İsteğe bağlı CSV/JSON üretici/tezgâh verisiyle `A_CALIBRATED` / `B_HYBRID` / `C_THEORETICAL` ayrımı, `LiPo` / `LiHV` / `Li-Ion` / `LiFePO4` hücre gerilim eğrileri ve Motor/ESC/Batarya C/PDB/BEC/Konnektör/Kablo sınır denetimi (`evaluatePowertrainLimits`).
+- **Doğrudan USB RC Kumanda (AT9S Pro / HID) & Tüm Sekmelerde `Algıla`:** Oyun kolundan (PS5 / Xbox) tamamen ayrık `USB RC Kumanda (AT9S Pro)` kaynağı ve kalibrasyon sekmesi (`CH1–CH4` çubuklar, `CH5` veya mandallı tek-çevrimli `SW1–SW8` ARM anahtarı, analog/unipolar ve çift-buton 3 konumlu uçuş modu, canlı `µs` kanal/anahtar göstergesi); USB RC, Oyun Kolu ve COM7 RC sekmelerinin tamamında tek tıkla `Algıla` ataması.
+- **Diğer PC'ler İçin Otomatik `sim_rtx.py` Fallback:** `pyserial` veya `imu_web.py` olmayan bilgisayarlarda `sim_rtx.py` otomatik olarak saf Python stdlib `sim_server.py` (aygıtsız sivil kip) ile başlar, `127.0.0.1` IPv4 doğrulaması yapar ve tanılama kaydını `server_launch.log` dosyasına yazar.
 - **Pilot Sınıfı Gerçekçilik & Yazılım V&V Manifesti:** 1000 Hz IMU, 50 Hz servo + blowback, 1-RC LiPo Thevenin, motor/ESC termal modeli, 10 şeritli dinamik stall, Dryden türbülans + bina rüzgâr altı türbülansı ve `62` girdilik SuperNova parametre köken/V&V manifesti (`sim/sim_vehicle_audit.js`).
 - **İzole Test Altyapısı & GitHub Actions CI:** `127.0.0.1:0` geçici port, örnek başına geçici UKB JSON ve sıfır gerçek seri cihaz izolasyonu (`tests/e2e_lib.py`) + `.github/workflows/civil-sim-ci.yml`.
 
@@ -34,7 +38,7 @@ Sabit kanatlı İHA pilot eğitimi için donanım tabanlı fırçasız motor/bat
 | Kullanım | Komut | Donanım / Seri Port | UKB Yazısı | `pyserial` | Varsayılan Dinleme |
 |---|---|---|---|---|---|
 | **Aygıtsız Sivil Simülatör** *(önerilen eğitim girişi)* | `python sim_server.py` veya `python sim_rtx.py --sim-only` | **Kapalı** (`serial` import/thread = 0) | **Kapalı** (`POST` → `405`, `/ukb_config` → `404`) | **Gerekmez** (saf Python 3 stdlib) | `127.0.0.1:8765` (isteğe bağlı `--lan` ile salt-okunur LAN) |
-| **Referans Donanım GCS + UKB** | `python imu_web.py COM7` veya `python sim_rtx.py` | Açık (`COM7 @ 500000`) | Yerel bilgisayarda açık, LAN'da varsayılan kilitli | Gerekli (`requirements-gcs.txt`) | `0.0.0.0:8765` (`--local-only` ile `127.0.0.1`) |
+| **Referans Donanım GCS + UKB (USB veya Wi-Fi)** | `python imu_web.py COM7`, `python imu_web.py wifi` veya `python sim_rtx.py` | Açık (`COM7 @ 500000` veya Wi-Fi TCP `192.168.4.1:14550`) | Yerel bilgisayarda açık, LAN'da varsayılan kilitli | Gerekli (`requirements-gcs.txt`) | `0.0.0.0:8765` (`--local-only` ile `127.0.0.1`) |
 
 - Aygıtsız sivil kip (`sim_server.py` / `sim_rtx.py --sim-only`) yalnızca **12 genel sivil pilotaj dersini** sunar; kapsam dışı eski hedef-takip senaryosunu, donanım UKB arayüzünü (`ukb_rc_ui.js`) ve `COM7` kaynağını gizler. Ayrıntılar ve mühürlü arşiv sınırları için bkz. [CIVIL_DISTRIBUTION.md](CIVIL_DISTRIBUTION.md).
 
@@ -88,7 +92,16 @@ Simülasyon içindeki tüm tuş/eksen atamaları ve kalibrasyonlar **3D Uçuş S
 | Uçuşu Sıfırla | `Options / Start` (`Düğme 9`) | Aktif senaryoyu sıfırlar |
 | Ölü Bölge / Expo | Deadzone `%8`, Expo `%0` | Simülatör kontrol panelinden kalibre edilebilir |
 
-### 3. Gerçek RC Kumanda (Referans GCS — RadioLink T8FB + R8EF SBUS `CH1–CH8`)
+### 3. Doğrudan USB RC Kumanda (RadioLink AT9S Pro / USB HID Varsayılanları)
+
+| İşlev | Varsayılan Giriş | Açıklama |
+|---|---|---|
+| Yatış / Yunuslama / Gaz / Dümen | `CH1` / `CH2` / `CH3` / `CH4` | AETR (tek tıkla TAER şablonu + yön çevirme + `Merkez`/`Sınır` kalibrasyonu) |
+| Motor Kilidi (`ARM / DISARM`) | `CH5 (Eksen 4 · AUX1)` veya `SW1–SW8` | Mandallı anahtar: açma (gaz `<%5`) → ARM, tek seferde kapatma → anında DISARM (`ARM Anahtarını Çevir` destekli) |
+| Uçuş Modu (3 Konumlu) | `CH6 (Eksen 5 · AUX2)` veya `SW1 + SW2` | Hem analog/unipolar tek kanal hem de çift HID anahtarlı 3 konumlu anahtar (`PASS_THROUGH` / `RATE` / `SELF_LEVELLED`) |
+| Hızlı Atama (`Algıla`) | Tüm sekmelerde aktif | USB RC, Oyun Kolu ve COM7 RC sekmelerinde `Algıla` düğmesine basıp çubuğu oynatmak veya anahtarı çevirmek yeterli |
+
+### 4. Gerçek RC Kumanda (Referans GCS — RadioLink T8FB + R8EF SBUS `CH1–CH8`)
 
 | Kanal | Varsayılan İşlev | Varsayılan Aralık / Eşikler |
 |---|---|---|
@@ -110,8 +123,9 @@ python sim_server.py
 # Aygıtsız sivil simülatörü yerel ağa salt-okunur paylaş (seri port ve UKB kapalı)
 python sim_server.py --lan --port 8765
 
-# Referans donanım GCS + LAN sunucusu (varsayılan COM7 @ 500000, LAN UKB yazma kilitli)
+# Referans donanım GCS + LAN sunucusu (USB COM7 @ 500000 veya doğrudan Wi-Fi SoftAP SuperNova-FC)
 python imu_web.py COM7
+python imu_web.py wifi
 python imu_web.py COM7 --local-only
 ```
 
@@ -123,25 +137,67 @@ New-NetFirewallRule -DisplayName "SuperNova Sim 8765" -Direction Inbound -Protoc
 
 ---
 
-## Modüler Dizin Yapısı
+## Fiziksel Sergi Kasası (3B Baskı Mekanik Gövde — X1C + 2× P2S)
 
-- `plainFlightController/` — ESP32-S3 UKB firmware kaynak kodları (`88` izlenen dosya, salt-okunur korunur).
+SuperNova donanımını (**uçmayan / motorsuz / servosuz**) statik sergide kısa devre korumalı olarak sergilemek üzere **`604 × 468 mm`** ölçeğinde çift motor nacelli BWB V-kuyruk 3B baskı kasa tasarlanıp üretilmiştir:
+
+- **CAD & Doğrulama:** `17/17` watertight STL (`fits_256_bed: true`), `10/10` elektronik mockup **`0.000 mm³`** çakışma (`cad/exhibition_enclosure/cad_manifest.json`, en yüksek `JST_Balance_Plug: 0.0001 mm³`).
+- **Mekanik & Elektriksel Güvenlik:** IP2X **`≤2.4 mm`** soğutma panjurları, **`3× 2.2×12 mm`** WS2812 LED gözlem yarığı, çift **`Ø3.3 mm`** 90°-V **`R8EF`** anten çıkış tüpü, **`12× Ø6×3 mm`** neodyum mıknatıs yuvası ve multimetreyle doğrulanan **`XL4015 = 5.17 V`** regülatör çıkışı ([`Plate1ve2.jpeg`](Plate1ve2.jpeg), [`SonHalVİdeo.mp4`](SonHalVİdeo.mp4)).
+
+### 6 Plakalık Hibrit PLA / PETG Üretim Tablosu (X1C + 2× P2S)
+
+| Plaka | Yazıcı | Filament / Profil | Süre | Ağırlık |
+|---|---|---|---:|---:|
+| **Plate 1** | P2S #1 | Siyah PLA | `242 dk` (`4h 01m`) | `164.45 g` |
+| **Plate 2** | P2S #1 | Siyah PETG (`0.28 mm`, `222` katman, `tree_slim`, PLA-matched) | `306 dk` (`5h 05m`) | `143.19 g` |
+| **Plate 3** | P2S #2 | Beyaz PLA | `223 dk` (`3h 43m`) | `150.26 g` |
+| **Plate 4** | P2S #2 | Beyaz PLA | `283 dk` (`4h 43m`) | `112.34 g` |
+| **Plate 5** | X1C | Beyaz PLA | `116 dk` (`1h 55m`) | `87.97 g` |
+| **Plate 6** | X1C | Beyaz PLA (`tree_slim`) | `204 dk` (`3h 23m`) | `99.16 g` |
+| **TOPLAM (6 Plaka)** | **X1C + 2× P2S** | **`614.18 g PLA` + `143.19 g PETG`** | **`1374 dk` (`22h 54m`)** | **`757.37 g`** |
+
+> Ayrıntılı baskı ve kısa devre korumalı montaj adımları: [`cad/exhibition_enclosure/docs/X1C_VE_P2S_BASKI_VE_MONTAJ_REHBERI.md`](cad/exhibition_enclosure/docs/X1C_VE_P2S_BASKI_VE_MONTAJ_REHBERI.md).
+
+---
+
+## Modüler Dizin Yapısı ve Sürüm Hijyeni
+
+- `plainFlightController/` — Kilitli ESP32-S3 UKB referans firmware'i (`88` izlenen dosya, salt-okunur korunur; SHA-256 `22e48c271e7c55ed0026cdb571ac63085fea4c942643b25a49af0a732291c531`).
+- `firmware_wifi/` — Çift-ESP32 kablosuz telemetri köprüsü kaynak kodları (`PlainFlightController` `-DSUPERNOVA_UART_RELAY=1` + `extras/UartWifiRelay/UartWifiRelay.ino`); ayrıntılı pinout ve derleme kılavuzu için bkz. [firmware_wifi/README.md](firmware_wifi/README.md).
+- `firmware_stm32/` — STM32F103C8T6 kablolu USB/SWD GCS telemetri köprüsü kaynak kodları (`SuperNova_STM32F103_GCS`).
+- `cad/` & `logo.jpeg` & `3115verileri.png` — SuperNova v2/v3 CAD referans görselleri, proje amblemi ve 3115 motor veri referansı.
+- `X1_Carbon/` — Bambu Lab X1 Carbon (`BL-P001`) için dilimlenmiş 6 plaka `.gcode.3mf` dosyaları (`Plate1`–`Plate6`).
+- `P2S/` — Bambu Lab P2S (`N7`) için dilimlenmiş PLA plakaları ve hibrit arka gövde PETG baskısı ([`P2S/Plate2_Fuselage_Rear_PETG.gcode.3mf`](P2S/Plate2_Fuselage_Rear_PETG.gcode.3mf)).
+- `cad/exhibition_enclosure/` — `604 × 468 mm` sergi kasası CAD kaynakları (`build_enclosure.py`, `slice_for_bambu.py`, `cad_manifest.json`, `slice_summary.json`, `stl/` 17 watertight STL), baskı/montaj rehberi ([`cad/exhibition_enclosure/docs/X1C_VE_P2S_BASKI_VE_MONTAJ_REHBERI.md`](cad/exhibition_enclosure/docs/X1C_VE_P2S_BASKI_VE_MONTAJ_REHBERI.md)) ve render görselleri (`cad/exhibition_enclosure/renders/`).
+- [`Plate1ve2.jpeg`](Plate1ve2.jpeg) & [`SonHalVİdeo.mp4`](SonHalVİdeo.mp4) — Gerçek açık iç hazne donanım doğrulaması (`XL4015 = 5.17 V`) ve montajlı sergi kasası son hal videosu.
+- `proje/` — Nihai teslim paketi: demo video (`proje/SuperNova_Kablosuz_IMU_Demo_Final.mp4`), sunum (`proje/SuperNova_Sunum_V2_1/`), poster (`Grup_13_..._Poster.{pptx,pdf}`) ve teknik rapor (`Grup_13_..._Rapor.{docx,pdf}`). *(Yerel diskte korunur.)*
 - `sim_server.py` — Saf Python 3 stdlib aygıtsız sivil simülasyon HTTP sunucusu (`127.0.0.1:8765`, `pyserial` gerektirmez).
-- `civil_dist.py` — Deterministik SHA-256 mühürlü sivil dağıtım manifesti, ZIP arşivleyici ve doğrulayıcı.
-- `sim_rtx.py` — Harici GPU bayraklı Chrome/Edge başlatıcı (`--sim-only`, `--local-only`, `--allow-lan-ukb`, `--url`).
-- `imu_web.py` & `ukb_config.py` — Referans Mission Planner GCS HTTP sunucusu (`0.0.0.0:8765`, `COM7 @ 500000`) ve host JSON tabanlı UKB `Config.hpp` snippet üreteci.
+- `civil_dist.py` — Deterministik SHA-256 mühürlü sivil dağıtım manifesti, ZIP arşivleyici ve doğrulayıcı (`25` dosya).
+- `sim_rtx.py` — Harici GPU bayraklı Chrome/Edge başlatıcı (`--sim-only`, `--local-only`, `--allow-lan-ukb`, `--url`) ve otomatik `sim_server.py` fallback.
+- `imu_web.py` & `ukb_config.py` — Referans Mission Planner GCS HTTP sunucusu (`0.0.0.0:8765`, USB `COM7 @ 500000` + Wi-Fi TCP `192.168.4.1:14550`) ve host JSON tabanlı UKB `Config.hpp` snippet üreteci.
 - `sim/` — %100 çevrimdışı, sıfır harici CDN bağımlılıklı modüler simülatör dosyaları:
   - `sim_clock.js` — Render kare hızından ayrılmış sabit adımlı `60 Hz` fizik saati ve RC tazelik denetimi.
   - `sim_session.js` — Sürümlü uçuş oturumu (`supernova.flight_session` `v1`), uçuş içi olay kaydı, oynatma izi ve deterministik yeniden hesaplama.
   - `sim_vehicle_audit.js` — SuperNova `62` girdilik parametre köken manifesti ve analitik/hold-out V&V yardımcıları.
-  - `sim_airframe_calc.js`, `sim_propulsion.js`, `sim_aero.js`, `sim_atmosphere.js`, `sim_gear.js`, `sim_realism.js`, `sim_physics.js`, `sim_airfield.js` — 6DOF RK4 uçuş fiziği, ilk ilkelerden donanım çözücü, 10 şeritli aerodinamik, Dryden türbülans ve zemin/bina teması.
-  - `sim_renderer.js` — Saf WebGL2 3B sahne (`T0`: `sim_physics.js` statik import'u yok), 4 harita (`classic` korunur), 2 grafik kipi (`advanced`/`simple`), 4 kamera ve tek kaynaklı stall HUD.
+  - `sim_calibration.js` — İsteğe bağlı motor/pervane referans veri ayrıştırıcı (CSV/JSON) ve `A_CALIBRATED`/`B_HYBRID`/`C_THEORETICAL` kalibrasyon motoru.
+  - `sim_airframe_calc.js`, `sim_propulsion.js`, `sim_aero.js`, `sim_atmosphere.js`, `sim_gear.js`, `sim_realism.js`, `sim_physics.js`, `sim_airfield.js` — 6DOF RK4 uçuş fiziği, ilk ilkelerden donanım çözücü, 4 pil kimyası, bağımsız güç aktarma limit denetimi, 10 şeritli aerodinamik, Dryden türbülans ve zemin/bina teması.
+  - `sim_renderer.js` — Saf WebGL2 3B sahne (`T0`: `sim_physics.js` statik import'u yok), 4 harita (`classic` korunur), 2 grafik kipi (`advanced`/`simple`), 4 kamera, `SuperNova v1/v2/v3` görselleri ve tek kaynaklı stall HUD.
   - `sim_scenarios.js` — 12 sivil pilotaj dersi (`CIVIL_SCENARIOS`), tek kaynaklı `evaluateStallWarning` ve `STALL_RECOVERY_CRITERIA`.
-  - `sim_blackbox.js`, `sim_debrief.js`, `sim_controls.js`, `sim_controls_ui.js`, `sim_gamepad.js`, `sim_audio.js`, `sim_ui.js`, `sim_styles.css` — Kara kutu, debrief, kontrol kalibrasyonu, sentez ses ve arayüz.
+  - `sim_blackbox.js`, `sim_debrief.js`, `sim_controls.js`, `sim_controls_ui.js`, `sim_gamepad.js`, `sim_audio.js`, `sim_ui.js`, `sim_styles.css` — Kara kutu, debrief, USB RC (AT9S Pro) + Oyun Kolu + Klavye + COM7 RC kalibrasyonu, sentez ses ve arayüz.
   - `ukb_rc_ui.js` — Yalnızca referans GCS (`imu_web.py`) içinde yüklenen gerçek uçuş UKB yapılandırma paneli (sivil arşiv dışında).
 - `tests/` — İzole E2E, donanım sınıfı kıyaslama (`bench_hardware_classes.py`), sivil dağıtım (`test_civil_entrypoint_and_dist.py`), fixture izolasyonu (`test_e2e_fixture_isolation.py`) ve regresyon testleri.
 - `requirements-gcs.txt`, `requirements-dev.txt`, `.github/workflows/civil-sim-ci.yml` — Sabitlenmiş sürümler (`Python 3.13.7`, `Node v26.4.0`, `pyserial==3.5`, `playwright==1.65.2`) ve CI doğrulama akışı.
-- [CIVIL_DISTRIBUTION.md](CIVIL_DISTRIBUTION.md), [PHYSICS_AUDIT.md](PHYSICS_AUDIT.md), [VALIDATION_REPORT.md](VALIDATION_REPORT.md), [TEST_INFRA.md](TEST_INFRA.md), [HANDOFF.md](HANDOFF.md) — Sivil kapsam, mühendislik V&V, aday doğrulama, test runbook ve devir belgeleri.
+- `.gitignore` kapsamı — Derleme çıktıları (`build/`, `build_wifi/`, `firmware_wifi/**/build/`, `tmp/`), büyük video ve teslim çıktıları (`deliverables/`, `*.mp4`), kişisel çalışma klasörleri (`Edit/`, `YunusEmirGemici_*.pdf`) ve ikili ders teslim belgeleri (`Grup_13_*.{docx,pdf,pptx}`, `BLM3007*.docx`, `SuperNova_Malzeme_Listesi*.xlsx`) yerel diskte korunurken Git geçmişi temiz tutulur.
+- [firmware_wifi/README.md](firmware_wifi/README.md), [CIVIL_DISTRIBUTION.md](CIVIL_DISTRIBUTION.md), [PHYSICS_AUDIT.md](PHYSICS_AUDIT.md), [VALIDATION_REPORT.md](VALIDATION_REPORT.md), [TEST_INFRA.md](TEST_INFRA.md), [HANDOFF.md](HANDOFF.md) — Kablosuz firmware, sivil kapsam, mühendislik V&V, aday doğrulama, test runbook ve devir belgeleri.
+
+### Güncel Doğrulanmış Test Özeti (`v2.0`)
+
+| Paket | Komut | Sonuç |
+|---|---|---|
+| **Node Birim, Saat, Oturum, Kalibrasyon & V&V** | `node --test --test-isolation=none sim\*.test.mjs` | **226/226 PASS** (`15` dosya) |
+| **Node 6DOF Fizik & Senaryo E2E** | `node tests\test_physics_e2e.mjs` · `node tests\test_scenarios_e2e.mjs` | **62/62** + **11/11 PASS** (**299/299** toplam Node) |
+| **Python Sivil Giriş, İzolasyon, GCS, Wi-Fi & API** | `test_field_launcher` (7), `test_civil_entrypoint_and_dist` (6), `test_e2e_fixture_isolation` (3), `test_rc_freshness` (6), `test_v11_lan_and_ukb` (11), `test_server_api` (19) | **52/52 PASS** (`cdn_violations=0`, `plainFlightController/` 88 dosya `0` değişiklik) |
+| **Tam Tarayıcı & Oynanış E2E** | `python tests\run_e2e.py --mode full --tier all` | **148/148 PASS** (`56` tarayıcı E2E dahil, RTX 5080 `60.0 FPS`, `max gap 16.8 ms`) |
 
 ---
 

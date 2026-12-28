@@ -1,0 +1,778 @@
+{
+  "schema_version": "1.0.0",
+  "project": "SuperNova ESP32-S3 Dual-MCU Wireless RC Flight Controller Exhibition Enclosure",
+  "audit_sources": [
+    "O:/SuperNova/firmware_wifi/README.md",
+    "O:/SuperNova/SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx",
+    "O:/SuperNova/Grup_13_ESP-32_RC_Plane_Flight_Controller_Gyro_SuperNova_Rapor.pdf",
+    "O:/SuperNova/plainFlightController/PlainFlightController/Config.hpp",
+    "O:/SuperNova/plainFlightController/PlainFlightController/InternalConfig.hpp",
+    "O:/SuperNova/plainFlightController/PlainFlightController/BoardConfig.hpp"
+  ],
+  "units": "mm",
+  "bambu_lab_printer_constraints": {
+    "printers": [
+      "Bambu Lab X1 Carbon (BL-P001)",
+      "Bambu Lab P2S (N7)"
+    ],
+    "build_volume_mm": {
+      "x": 256.0,
+      "y": 256.0,
+      "z": 256.0
+    },
+    "x1c_front_left_exclusion_zone_mm": {
+      "x_min": 0.0,
+      "x_max": 18.0,
+      "y_min": 0.0,
+      "y_max": 28.0,
+      "width_x": 18.0,
+      "depth_y": 28.0,
+      "notes": "X1C filament cutter lever exclusion zone in front-left corner of the 256x256 mm build plate. Parts that cannot avoid [0..18]x[0..28] mm even after shifting to back-right are flagged as FAIL; parts that overlap if auto-centered are flagged as WARNING."
+    }
+  },
+  "short_circuit_isolation_requirements": {
+    "min_dielectric_wall_thickness_mm": 2.0,
+    "min_bottom_solder_pin_airgap_mm": 3.0,
+    "recommended_perfboard_solder_pin_airgap_mm": 4.0,
+    "separate_isolated_power_bec_battery_bay": true,
+    "min_power_to_logic_barrier_wall_mm": 2.0,
+    "max_vent_slot_width_ip2x_mm": 3.0,
+    "min_signal_wire_channel_mm": {
+      "width": 8.0,
+      "height": 6.0
+    },
+    "min_uart_and_power_wire_channel_mm": {
+      "width": 10.0,
+      "height": 8.0
+    },
+    "strain_relief_required": true,
+    "enclosed_wire_channels_required": true,
+    "zero_exposed_conductors_policy": true,
+    "fastener_isolation_rule": "Use M2.5/M3 nylon standoffs, recessed plastic clips, or insulated countersunk bosses; zero metallic screws or conductive surfaces within 3.0 mm of exposed PCB pads or solder tails.",
+    "rf_keepout_wroom_pcb_antenna_mm": 10.0,
+    "rf_separation_r8ef_to_wroom_antenna_mm": 20.0,
+    "common_gnd_requirement": "ESP32-S3, ESP32-WROOM-32D, and R8EF MUST share a single insulated common 5V (5.17 V BEC) and GND distribution bus inside a closed dielectric compartment for 500000 baud UART and 100000 baud SBUS signal integrity."
+  },
+  "modules": [
+    {
+      "id": "esp32_s3_devkitc_1_n16r8",
+      "name": "ESP32-S3-DevKitC-1 (N16R8 / WROOM-1U)",
+      "role": "Main Flight Controller MCU (PlainFlightController -DSUPERNOVA_UART_RELAY=1)",
+      "scope": "exhibition_active",
+      "bay_group": "avionics_logic",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 69.0,
+        "w": 28.0,
+        "h": 6.6
+      },
+      "bare_notes": "Covers both official Espressif DevKitC-1 (69.0x25.4 mm) and dual-USB-C CH343 N16R8 clone (63.5-69.0x28.0 mm); 2x22 pin headers at 25.4 mm row spacing; 1.6 mm PCB + 5.0 mm RF shield/USB-C receptacles.",
+      "clearances_mm": {
+        "bottom_solder_pin_airgap_z": 3.0,
+        "bottom_solder_tail_z": 2.5,
+        "top_header_and_dupont_plug_z": 16.5,
+        "top_dupont_wire_bend_radius_z": 10.0,
+        "xy_mounting_tolerance_each_side": 1.5,
+        "usb_c_service_plug_external_clearance_l": 35.0,
+        "usb_c_service_cutout_wh": [30.0, 10.0]
+      },
+      "installed_envelope_mm": {
+        "l": 72.0,
+        "w": 31.0,
+        "h": 35.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 72.0,
+        "w": 31.0,
+        "h": 22.0,
+        "notes": "Applicable when seated in soldered female headers on carrier perfboard without vertical top DuPont plugs."
+      },
+      "orientation_constraints": {
+        "flat_horizontal_preferred": true,
+        "allow_z_rotation_90": true,
+        "usb_c_edge_accessible": true,
+        "ws2812_led_viewable": true,
+        "ws2812_light_pipe_dia_mm": 4.0
+      },
+      "electrical_interface": {
+        "supply_v": "5.17V BEC (or 5V USB-C diagnostic)",
+        "i2c_imu": "GPIO9 (SDA), GPIO10 (SCL) @ 3.3V",
+        "sbus_rx": "GPIO18 (Serial2 RX, inverted 100k 8E2)",
+        "uart_relay": "GPIO39 (Serial1 TX1 -> WROOM GPIO16), GPIO21 (Serial1 RX1 <- WROOM GPIO17) @ 500k 8N1",
+        "pwm_outputs": "GPIO1,2,4,5 (50Hz servos), GPIO6,7 (150Hz ESC), GPIO15,16 (50Hz AUX)",
+        "adc_battery": "GPIO8 (ADC1_CH7)",
+        "rgb_led": "GPIO48 (onboard WS2812)",
+        "forbidden_pins": "GPIO33-37 (Octal PSRAM), GPIO19-20 (USB-CDC), GPIO0/3/45/46 (strapping)"
+      },
+      "rf_notes": "WROOM-1U has no onboard PCB antenna; internal Wi-Fi radio stays WIFI_OFF in firmware to avoid VSWR/brownout resets."
+    },
+    {
+      "id": "esp32_wroom_32d_wifi_relay",
+      "name": "ESP32-WROOM-32D DevKit (Onboard PCB Antenna)",
+      "role": "Dedicated UART2-to-Wi-Fi SoftAP TCP Telemetry Relay (UartWifiRelay.ino, SuperNova-FC 192.168.4.1:14550)",
+      "scope": "exhibition_active",
+      "bay_group": "avionics_rf",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 58.0,
+        "w": 28.5,
+        "h": 6.5
+      },
+      "bare_notes": "Envelope covers both 30-pin NodeMCU DevKit V1 (51.5x28.0 mm) and 38-pin DevKitC V4 (54.4-58.0x28.5 mm).",
+      "clearances_mm": {
+        "bottom_solder_pin_airgap_z": 3.0,
+        "bottom_solder_tail_z": 2.5,
+        "top_header_and_dupont_plug_z": 16.5,
+        "top_dupont_wire_bend_radius_z": 10.0,
+        "xy_mounting_tolerance_each_side": 1.0,
+        "usb_service_cutout_wh": [14.0, 8.5],
+        "pcb_antenna_rf_keepout_mm": 10.0
+      },
+      "installed_envelope_mm": {
+        "l": 60.0,
+        "w": 30.5,
+        "h": 34.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 60.0,
+        "w": 30.5,
+        "h": 20.0,
+        "notes": "Applicable with right-angle pins or direct soldered leads instead of vertical top DuPont jumpers."
+      },
+      "orientation_constraints": {
+        "flat_horizontal_preferred": true,
+        "allow_z_rotation_90": true,
+        "pcb_antenna_end_unobstructed_pla_only": true
+      },
+      "electrical_interface": {
+        "supply_v": "5.17V BEC common 5V/GND rail",
+        "uart2": "GPIO16 (RX2 <- S3 GPIO39), GPIO17 (TX2 -> S3 GPIO21) @ 500000 baud 8N1",
+        "wifi_softap": "SSID SuperNova-FC, WPA2-PSK, Ch1, 8.5 dBm, TCP 192.168.4.1:14550"
+      },
+      "rf_notes": "Last 12 mm PCB meander antenna MUST stay >= 10 mm away from LiPo pack, BEC/ESC, copper perfboard ground plane, and metal fasteners; PLA shell is RF-transparent."
+    },
+    {
+      "id": "mpu6050_gy521_imu",
+      "name": "MPU6050 / GY-521 6-Axis IMU Breakout",
+      "role": "Primary 6DOF Accelerometer + Gyroscope Sensor (WHO_AM_I 0x68/0x70, Madgwick AHRS)",
+      "scope": "exhibition_active",
+      "bay_group": "avionics_logic",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 20.8,
+        "w": 15.6,
+        "h": 3.1
+      },
+      "bare_notes": "Standard GY-521 breakout (20.8x15.6 mm, 2x M3 holes @ 15.24 mm pitch, 1x8 2.54 mm header on long edge).",
+      "clearances_mm": {
+        "bottom_solder_pin_airgap_z": 3.0,
+        "straight_header_dupont_bend_z": 24.0,
+        "right_angle_header_lateral_w": 22.0,
+        "xy_mounting_tolerance_each_side": 1.1
+      },
+      "installed_envelope_mm": {
+        "l": 23.0,
+        "w": 18.0,
+        "h": 30.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 23.0,
+        "w": 38.0,
+        "h": 14.0,
+        "notes": "Applicable with 90-degree right-angle header and lateral DuPont wire exit."
+      },
+      "orientation_constraints": {
+        "flat_horizontal_mandatory": true,
+        "max_tilt_deg": 0.5,
+        "rigid_zero_flex_deck_required": true,
+        "allow_z_rotation_90": false,
+        "firmware_axis_alignment": "Config.hpp: IMU_PLUS_X = AircraftDir::RIGHT, IMU_PLUS_Y = AircraftDir::FRONT, +Z = UP (LittleFS ImuAxisConfig also supports software remap, but true physical alignment eliminates bench tilt discrepancy)."
+      },
+      "electrical_interface": {
+        "supply_v": "3.3V from ESP32-S3 LDO + common GND",
+        "i2c": "SDA -> S3 GPIO9, SCL -> S3 GPIO10 (keep leads < 100 mm)"
+      }
+    },
+    {
+      "id": "radiolink_r8ef_receiver",
+      "name": "RadioLink R8EF 8-Channel 2.4 GHz SBUS Receiver",
+      "role": "RC Receiver paired with RadioLink T8FB (BT) Transmitter (SBUS mode, Blue/Purple LED)",
+      "scope": "exhibition_active",
+      "bay_group": "avionics_rf",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 48.5,
+        "w": 21.0,
+        "h": 11.0
+      },
+      "bare_notes": "Factory molded plastic housing (48.5x21.0x11.0 mm, 7 g) with end-entry 8x3 servo pin header and 150 mm coaxial antenna whip (31 mm stripped active tip).",
+      "clearances_mm": {
+        "sbus_jr_plug_length_l": 14.0,
+        "sbus_wire_bend_radius_l": 10.0,
+        "mounting_margin_l": 1.5,
+        "mounting_margin_w": 2.0,
+        "mounting_margin_h": 4.0,
+        "coax_antenna_length_mm": 150.0,
+        "coax_min_bend_radius_mm": 10.0,
+        "led_and_bind_access_dia_mm": 4.0
+      },
+      "installed_envelope_mm": {
+        "l": 74.0,
+        "w": 23.0,
+        "h": 15.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 74.0,
+        "w": 23.0,
+        "h": 15.0
+      },
+      "orientation_constraints": {
+        "flat_horizontal_preferred": false,
+        "allow_z_rotation_90": true,
+        "allow_vertical_edge_mount": true,
+        "antenna_exit_tube_required": true,
+        "rf_separation_from_wroom_mm": 20.0
+      },
+      "electrical_interface": {
+        "supply_v": "5.17V BEC (4.8-10V rated)",
+        "sbus_signal": "CH1/SBUS pin -> ESP32-S3 GPIO18 (Serial2 RX, 100k inverted 8E2)"
+      }
+    },
+    {
+      "id": "power_bec_5v_regulator",
+      "name": "External 5V UBEC / Switching BEC Regulator (5.17 V Measured)",
+      "role": "Regulates LiPo voltage to clean 5.17 V DC common rail for ESP32-S3, WROOM-32D, and R8EF",
+      "scope": "exhibition_active",
+      "bay_group": "power_isolated",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 43.0,
+        "w": 21.0,
+        "h": 8.5
+      },
+      "bare_notes": "Standard 3A-5A switching UBEC (e.g. Hobbywing 3A/5A UBEC 43x21x8.5 mm, heat-shrunk module).",
+      "clearances_mm": {
+        "input_output_wire_exit_total_l": 30.0,
+        "mounting_margin_w": 2.0,
+        "thermal_airgap_h": 3.5
+      },
+      "installed_envelope_mm": {
+        "l": 73.0,
+        "w": 23.0,
+        "h": 12.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 65.0,
+        "w": 23.0,
+        "h": 12.0
+      },
+      "orientation_constraints": {
+        "isolated_power_bay_required": true,
+        "allow_z_rotation_90": true,
+        "passive_venting_recommended": true
+      },
+      "electrical_interface": {
+        "input_v": "2S-6S LiPo (7.4-25.2V) via XT60 & main power switch",
+        "output_v": "5.17V DC regulated (measured), 3A-5A continuous"
+      }
+    },
+    {
+      "id": "battery_exhibition_3s_lipo",
+      "name": "Exhibition Bench LiPo Battery Pack (3S 1500-2200 mAh) + XT60 & JST-XH Balance Lead",
+      "role": "Cordless exhibition power source feeding external 5V BEC (USB-free wireless operation)",
+      "scope": "exhibition_active",
+      "bay_group": "power_isolated",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 106.0,
+        "w": 35.0,
+        "h": 25.0
+      },
+      "bare_notes": "Standard 3S 2200 mAh 11.1V LiPo pack (~106x35x25 mm); also accommodates smaller 2S/3S 1000-1500 mAh bench packs with foam padding + Velcro strap.",
+      "clearances_mm": {
+        "xt60_and_balance_lead_bend_l": 29.0,
+        "velcro_strap_and_foam_w": 3.0,
+        "velcro_strap_and_foam_h": 3.0
+      },
+      "installed_envelope_mm": {
+        "l": 135.0,
+        "w": 38.0,
+        "h": 28.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 135.0,
+        "w": 38.0,
+        "h": 28.0
+      },
+      "orientation_constraints": {
+        "isolated_power_bay_required": true,
+        "removable_hatch_access_required": true,
+        "velcro_strap_slots_required": true,
+        "zero_sharp_edges_near_pouch": true,
+        "allow_z_rotation_90": true
+      },
+      "electrical_interface": {
+        "voltage": "11.1V nominal (3S LiPo, 9.9-12.6V)",
+        "connector": "XT60H insulated + 4-pin JST-XH balance plug (must have insulated dummy cap during exhibition)"
+      }
+    },
+    {
+      "id": "xt60_connector_pair",
+      "name": "Amass XT60H Insulated Male/Female Power Connector Pair",
+      "role": "Detachable LiPo-to-BEC power disconnect with snap-on terminal shrouds",
+      "scope": "exhibition_active",
+      "bay_group": "power_isolated",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 39.0,
+        "w": 16.0,
+        "h": 8.5
+      },
+      "clearances_mm": {
+        "silicone_12_14awg_bend_l": 25.0,
+        "finger_grip_margin_w": 4.0,
+        "finger_grip_margin_h": 4.0
+      },
+      "installed_envelope_mm": {
+        "l": 64.0,
+        "w": 20.0,
+        "h": 12.5
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 55.0,
+        "w": 20.0,
+        "h": 12.5
+      },
+      "orientation_constraints": {
+        "isolated_power_bay_required": true,
+        "allow_z_rotation_90": true
+      }
+    },
+    {
+      "id": "power_isolation_switch",
+      "name": "Exhibition Main Power Cutoff Switch (KCD1-101 Mini Rocker or MTS-102 Toggle)",
+      "role": "External safe power on/off switch between LiPo/XT60 and 5V BEC input",
+      "scope": "exhibition_active",
+      "bay_group": "power_isolated",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 21.0,
+        "w": 15.0,
+        "h": 18.0
+      },
+      "clearances_mm": {
+        "insulated_spade_terminals_and_heatshrink_h": 8.0,
+        "panel_cutout_lw": [19.2, 13.0]
+      },
+      "installed_envelope_mm": {
+        "l": 23.0,
+        "w": 17.0,
+        "h": 26.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 23.0,
+        "w": 17.0,
+        "h": 22.0
+      },
+      "orientation_constraints": {
+        "isolated_power_bay_required": true,
+        "external_wall_or_hatch_accessible": true,
+        "allow_z_rotation_90": true
+      }
+    },
+    {
+      "id": "wire_harness_and_insulated_bus",
+      "name": "Enclosed Interconnect Wire Harness + Insulated 5V/GND Bus (2x WAGO 221-415 or Heat-Shrunk Bus)",
+      "role": "Short-circuit-proof 5V/GND distribution + UART1<->UART2 + I2C + SBUS routing slack",
+      "scope": "exhibition_active",
+      "bay_group": "avionics_routing",
+      "required_in_exhibition_enclosure": true,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 60.0,
+        "w": 38.0,
+        "h": 10.0
+      },
+      "bare_notes": "Represents 2x WAGO 221-415 lever blocks (29.9x18.6x8.4 mm each) or an insulated terminal block + DuPont slack loop.",
+      "clearances_mm": {
+        "wire_bend_and_strain_relief_h": 5.0,
+        "routing_margin_l": 5.0,
+        "routing_margin_w": 2.0
+      },
+      "installed_envelope_mm": {
+        "l": 65.0,
+        "w": 40.0,
+        "h": 15.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 60.0,
+        "w": 35.0,
+        "h": 12.0
+      },
+      "orientation_constraints": {
+        "enclosed_channel_required": true,
+        "strain_relief_required": true,
+        "allow_z_rotation_90": true
+      },
+      "harness_branches": [
+        {
+          "branch": "UART1_to_UART2_Bridge",
+          "conductors": 4,
+          "signals": ["S3 GPIO39 -> WROOM GPIO16", "S3 GPIO21 <- WROOM GPIO17", "5V", "GND"],
+          "gauge_awg": "26-28 AWG DuPont",
+          "min_channel_mm": [10.0, 8.0],
+          "min_bend_radius_mm": 10.0
+        },
+        {
+          "branch": "MPU6050_I2C_Bus",
+          "conductors": 4,
+          "signals": ["3.3V", "GND", "GPIO9 SDA", "GPIO10 SCL"],
+          "gauge_awg": "28 AWG DuPont",
+          "max_length_mm": 100.0,
+          "min_channel_mm": [8.0, 6.0],
+          "min_bend_radius_mm": 8.0
+        },
+        {
+          "branch": "R8EF_SBUS_Cable",
+          "conductors": 3,
+          "signals": ["5V", "GND", "SBUS -> S3 GPIO18"],
+          "gauge_awg": "22-26 AWG JR Servo Lead",
+          "min_channel_mm": [8.0, 6.0],
+          "min_bend_radius_mm": 10.0
+        },
+        {
+          "branch": "BEC_5V17_Power_Trunk",
+          "conductors": 2,
+          "signals": ["5.17V DC", "Common GND"],
+          "gauge_awg": "20-22 AWG Silicone",
+          "min_channel_mm": [10.0, 8.0],
+          "min_bend_radius_mm": 12.0
+        }
+      ]
+    },
+    {
+      "id": "soldered_perfboard_carrier",
+      "name": "Existing Soldered Copper Perfboard / Delikli Pertinaks Carrier (70x90 mm)",
+      "role": "Bench prototype carrier holding ESP32-S3 + MPU6050 + common 5V/GND soldered copper bus (PDF Fig 3.2a)",
+      "scope": "exhibition_perfboard_mode",
+      "bay_group": "avionics_logic",
+      "required_in_exhibition_enclosure": false,
+      "replaces_in_perfboard_mode": [
+        "esp32_s3_devkitc_1_n16r8",
+        "mpu6050_gy521_imu",
+        "wire_harness_and_insulated_bus"
+      ],
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 90.0,
+        "w": 70.0,
+        "h": 22.0
+      },
+      "bare_notes": "Single-sided phenolic copper perfboard (70x90x1.6 mm) with female headers, seated ESP32-S3-DevKitC-1 N16R8, MPU6050 GY-521, and soldered underside 5V/GND bus.",
+      "clearances_mm": {
+        "bottom_solder_pin_airgap_z": 4.0,
+        "bottom_solder_tail_z": 2.5,
+        "top_dupont_plug_and_bend_z": 12.0,
+        "xy_mounting_tolerance_each_side": 1.0
+      },
+      "installed_envelope_mm": {
+        "l": 92.0,
+        "w": 72.0,
+        "h": 36.0
+      },
+      "installed_envelope_low_profile_mm": {
+        "l": 92.0,
+        "w": 72.0,
+        "h": 29.0,
+        "notes": "When all connections exit via soldered side headers/female sockets with zero vertical top DuPont plugs."
+      },
+      "orientation_constraints": {
+        "flat_horizontal_mandatory": true,
+        "max_tilt_deg": 0.5,
+        "allow_z_rotation_90": true,
+        "bottom_insulated_standoffs_mandatory": true
+      }
+    },
+    {
+      "id": "battery_exhibition_usb_powerbank",
+      "name": "Alternative 5V USB-C Slim Powerbank (10000 mAh Exhibition Safe Mode)",
+      "role": "Alternative LiPo-free 5V exhibition power source (replaces LiPo + BEC + XT60 for indoor public events)",
+      "scope": "exhibition_alternative",
+      "bay_group": "power_isolated",
+      "required_in_exhibition_enclosure": false,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 140.0,
+        "w": 68.0,
+        "h": 16.0
+      },
+      "installed_envelope_mm": {
+        "l": 162.0,
+        "w": 71.0,
+        "h": 19.0
+      },
+      "orientation_constraints": {
+        "isolated_power_bay_required": true,
+        "allow_z_rotation_90": true
+      }
+    },
+    {
+      "id": "optional_micro_servo_sg90_mg90s",
+      "name": "Optional Micro Servo (SG90 / MG90S) for Live Exhibition Control Surface Demo",
+      "role": "Optional PWM OUT1-OUT4 (GPIO1,2,4,5 @ 50Hz) live control surface demonstration",
+      "scope": "exhibition_optional",
+      "bay_group": "actuators_optional",
+      "required_in_exhibition_enclosure": false,
+      "qty": 4,
+      "bare_pcb_mm": {
+        "l": 22.8,
+        "w": 12.2,
+        "h": 22.5
+      },
+      "installed_envelope_mm": {
+        "l": 33.0,
+        "w": 14.0,
+        "h": 32.0
+      },
+      "orientation_constraints": {
+        "allow_z_rotation_90": true
+      }
+    },
+    {
+      "id": "optional_external_status_led",
+      "name": "Optional External 5 mm Status LED (GPIO14) / WS2812 Light Pipe (GPIO48)",
+      "role": "External visibility of CALIBRATE / DISARMED / ARMED / WAITING_TO_DISARM / FAILSAFE / FAULTED states",
+      "scope": "exhibition_optional",
+      "bay_group": "avionics_logic",
+      "required_in_exhibition_enclosure": false,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 5.0,
+        "w": 5.0,
+        "h": 12.0
+      },
+      "installed_envelope_mm": {
+        "l": 8.0,
+        "w": 8.0,
+        "h": 18.0
+      },
+      "orientation_constraints": {
+        "panel_cutout_dia_mm": 5.2
+      }
+    },
+    {
+      "id": "matek_fchub_12s_v2_pdb",
+      "name": "MATEK Mateksys FCHUB-12S V2 440A PDB (5V & 12V BEC)",
+      "role": "Full-airframe high-current power distribution board (70A cont / 140A bridged per ESC, dual battery)",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 55.0,
+        "w": 50.0,
+        "h": 6.0
+      },
+      "installed_envelope_mm": {
+        "l": 75.0,
+        "w": 70.0,
+        "h": 16.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 7"
+    },
+    {
+      "id": "xt90s_antispark_connector_pair",
+      "name": "XT90-S Anti-Spark Male-Female Connector Pair",
+      "role": "Full-airframe main battery anti-spark high-current disconnect",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 2,
+      "bare_pcb_mm": {
+        "l": 52.0,
+        "w": 21.5,
+        "h": 11.0
+      },
+      "installed_envelope_mm": {
+        "l": 87.0,
+        "w": 25.0,
+        "h": 15.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 8"
+    },
+    {
+      "id": "cable_10awg_silicone_power",
+      "name": "10 AWG (6 mm^2) Red & Black Silicone Power Cable",
+      "role": "Full-airframe battery-to-PDB high-current trunk (outer dia 5.5 mm, min bend radius 28 mm)",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 6,
+      "bare_pcb_mm": {
+        "l": 1000.0,
+        "w": 5.5,
+        "h": 5.5
+      },
+      "installed_envelope_mm": {
+        "l": 1000.0,
+        "w": 12.0,
+        "h": 12.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Rows 9-10"
+    },
+    {
+      "id": "px4_airspeed_pitot_sensor",
+      "name": "Pixhawk PX4 Differential Airspeed Sensor + Pitot Tube",
+      "role": "Full-airframe airspeed sensing (note: driver not yet enabled in PlainFlightController main branch)",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_sensors",
+      "required_in_exhibition_enclosure": false,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 20.0,
+        "w": 20.0,
+        "h": 12.0
+      },
+      "installed_envelope_mm": {
+        "l": 140.0,
+        "w": 24.0,
+        "h": 16.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 11"
+    },
+    {
+      "id": "sma_rf_edge_connector_17mm",
+      "name": "SMA 180-deg RF Edge Female Connector (17 mm)",
+      "role": "RFD900A telemetry modem antenna repair (verify RP-SMA vs SMA center contact)",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_rf",
+      "required_in_exhibition_enclosure": false,
+      "qty": 5,
+      "bare_pcb_mm": {
+        "l": 17.0,
+        "w": 9.5,
+        "h": 7.5
+      },
+      "installed_envelope_mm": {
+        "l": 20.0,
+        "w": 12.0,
+        "h": 10.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 12"
+    },
+    {
+      "id": "sunnysky_x3525_iii_kv650_motor",
+      "name": "SunnySky X3525 III KV650 Brushless Motor (4S-6S)",
+      "role": "Full-airframe twin wing-mounted propulsion motor (OUT5/OUT6 @ 150 Hz)",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 2,
+      "bare_pcb_mm": {
+        "l": 51.5,
+        "w": 42.5,
+        "h": 42.5
+      },
+      "installed_envelope_mm": {
+        "l": 72.0,
+        "w": 45.0,
+        "h": 45.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 14"
+    },
+    {
+      "id": "hobbywing_skywalker_100a_v2_esc",
+      "name": "Hobbywing Skywalker 100A V2 Brushless ESC (with 5V/7A Switch BEC)",
+      "role": "Full-airframe twin brushless ESC (can also supply 5V BEC on bench, too large for compact tabletop enclosure unless dedicated bay provided)",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 2,
+      "bare_pcb_mm": {
+        "l": 85.0,
+        "w": 36.0,
+        "h": 14.0
+      },
+      "installed_envelope_mm": {
+        "l": 125.0,
+        "w": 40.0,
+        "h": 18.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 15"
+    },
+    {
+      "id": "hqprop_15x10_propeller_pair",
+      "name": "HQProp 15x10 2-Blade Glass-Fiber Propellers (1CW + 1CCW)",
+      "role": "Full-airframe flight propellers (381 mm dia) - STRICTLY PROHIBITED indoors; use static 3D-printed display props for exhibition",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 2,
+      "bare_pcb_mm": {
+        "l": 381.0,
+        "w": 38.0,
+        "h": 22.0
+      },
+      "installed_envelope_mm": {
+        "l": 381.0,
+        "w": 38.0,
+        "h": 22.0
+      },
+      "bom_source": "SuperNova_Malzeme_Listesi_Doldurulmus (1).xlsx Row 13"
+    },
+    {
+      "id": "battery_full_flight_4s_8000mah_lipo",
+      "name": "Full-Flight 4S 8000 mAh LiPo Battery Pack (SuperNova v1 Airframe Profile)",
+      "role": "Full 1.4 m airframe flight pack (5.5 kg AUW) - not for compact desktop exhibition model",
+      "scope": "full_airframe_bom",
+      "bay_group": "full_airframe_powertrain",
+      "required_in_exhibition_enclosure": false,
+      "qty": 1,
+      "bare_pcb_mm": {
+        "l": 165.0,
+        "w": 50.0,
+        "h": 45.0
+      },
+      "installed_envelope_mm": {
+        "l": 195.0,
+        "w": 54.0,
+        "h": 48.0
+      },
+      "bom_source": "README.md / sim_vehicle_audit.js SuperNova v1 profile"
+    }
+  ],
+  "volume_budget_summary_cm3": {
+    "mode_a_modular_active_core": {
+      "description": "Individual isolated cradles for ESP32-S3 + ESP32-WROOM-32D + MPU6050 + R8EF + 5V UBEC + 3S 2200mAh LiPo + XT60 + Power Switch + Insulated Wire Bus (including pins, DuPont plugs, bend radii & 3 mm bottom airgap).",
+      "avionics_and_routing_cm3": 217.29,
+      "isolated_power_bay_cm3": 189.95,
+      "sum_installed_envelopes_cm3": 407.24,
+      "recommended_net_internal_volume_cm3": 550.0,
+      "packing_and_partition_factor": 1.35
+    },
+    "mode_a_low_profile_socketed": {
+      "description": "Same as Mode A but with low-profile socketed/right-angle headers (no vertical top DuPont plugs on S3/WROOM/MPU6050).",
+      "avionics_and_routing_cm3": 148.67,
+      "isolated_power_bay_cm3": 183.93,
+      "sum_installed_envelopes_cm3": 332.60,
+      "recommended_net_internal_volume_cm3": 449.0,
+      "packing_and_partition_factor": 1.35
+    },
+    "mode_b_existing_70x90_perfboard": {
+      "description": "Zero-desolder drop-in of existing 70x90 mm copper pertinaks carrier (holding S3 + MPU6050 + 5V/GND bus, with 4 mm bottom airgap) + WROOM-32D + R8EF + 5V UBEC + 3S 2200mAh LiPo + XT60 + Switch.",
+      "avionics_and_perfboard_cm3": 326.21,
+      "isolated_power_bay_cm3": 189.95,
+      "sum_installed_envelopes_cm3": 516.17,
+      "recommended_net_internal_volume_cm3": 645.2,
+      "packing_and_partition_factor": 1.25
+    }
+  }
+}

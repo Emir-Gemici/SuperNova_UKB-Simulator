@@ -18,6 +18,8 @@ export const RAD2DEG = 180 / Math.PI;
 export const CM_ALPHA = -0.36;
 export const PILOT_PROPWASH_FACTOR = 0.42;
 export const STANDARD_PROPWASH_FACTOR = 0.28;
+// Existing pilot-model criterion for a separated section, also used for the loaded wing.
+export const STALLED_SEPARATION = 0.35;
 
 const STRIP_YNORM = [-0.9, -0.7, -0.5, -0.3, -0.1, 0.1, 0.3, 0.5, 0.7, 0.9];
 const STRIP_CHORD_WEIGHTS = [0.82, 0.94, 1.04, 1.10, 1.10, 1.10, 1.10, 1.04, 0.94, 0.82];
@@ -37,8 +39,7 @@ function panelCL(loading) {
   return loading / Math.sqrt(1 + (loading / 1.70) ** 2);
 }
 
-/** Continuous airfoil lift coefficient C_L(alpha) across [-180, +180] deg. */
-export function computeAirfoilCL(alphaRad, p, stallAlphaRad = p.stallAlphaDeg * DEG2RAD) {
+function attachedAirfoilCL(alphaRad, p, stallAlphaRad) {
   const absA = Math.abs(alphaRad);
   const minCl = -Math.min(1.05, p.clMax);
   const clLin = clamp(p.cl0 + p.clAlpha * alphaRad, minCl, p.clMax);
@@ -54,8 +55,15 @@ export function computeAirfoilCL(alphaRad, p, stallAlphaRad = p.stallAlphaDeg * 
     preShape = sign * (peak - (p.clAlpha * distance * distance) / (4 * width));
   }
 
+  return preShape;
+}
+
+/** Static polar used by the standard model. */
+export function computeAirfoilCL(alphaRad, p, stallAlphaRad = p.stallAlphaDeg * DEG2RAD) {
+  const minCl = -Math.min(1.05, p.clMax);
+  const preShape = attachedAirfoilCL(alphaRad, p, stallAlphaRad);
   const postEnd = Math.max(stallAlphaRad + 5.5 * DEG2RAD, 20.5 * DEG2RAD);
-  const postBlend = smoothStep(stallAlphaRad, postEnd, absA);
+  const postBlend = smoothStep(stallAlphaRad, postEnd, Math.abs(alphaRad));
   const clFlat = 1.65 * Math.sin(alphaRad) * Math.cos(alphaRad) + 0.12 * Math.cos(alphaRad);
   return clamp(preShape * (1 - postBlend) + clFlat * postBlend, minCl, p.clMax);
 }
@@ -69,8 +77,10 @@ export function computeAirfoilCD(alphaRad, cl, kInduced, stallAlphaRad) {
 
 /** Safe flow angle-of-attack with spanwise regularization when parked/taxying. */
 export function airflowAlpha(u, v, w, onGround) {
-  const speed = Math.hypot(u, v, w);
-  if (speed < 0.5) return 0;
+  // Spanwise velocity alone cannot define incidence in the chord-normal plane.
+  const chordSpeed = Math.hypot(u, w);
+  if (chordSpeed < 0.5) return 0;
+  const speed = Math.hypot(chordSpeed, v);
   if ((onGround || speed < 2) && Math.abs(u) <= 0.5 * Math.abs(v)) {
     return Math.atan2(w, Math.hypot(u, 0.5 * v, 0.25));
   }
@@ -80,7 +90,9 @@ export function airflowAlpha(u, v, w, onGround) {
 export function createAeroState() {
   return {
     downwashRad: 0,
-    stripSep: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    // The sign records which side separated during a positive or negative incidence excursion.
+    stripSep: Array(STRIP_YNORM.length).fill(0),
+    stripSepTarget: Array(STRIP_YNORM.length).fill(0),
   };
 }
 
@@ -188,7 +200,7 @@ export function deriveAeroConstants(p) {
 }
 
 /** Multi-tail aerodynamic control forces, inverted-V geometry, deep-stall blanking & drag. */
-export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null, alphaRad = 0) {
+export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null, alphaRad = 0, separatedWake = 1) {
   const tailType = aero.tailType || 'v_tail';
   const pilot = p?.realismMode === 'pilot';
   const diskArea = (0.12 * p.wingAreaM2) / 0.35;
@@ -241,10 +253,10 @@ export function evaluateTailForce(p, aero, surfaces, u, totalThrust, prop = null
   let deepStallFactor = 0;
   let elevEff = 1.0;
   if (tailType === 't_tail') {
-    deepStallFactor = smoothStep(p.stallAlphaDeg + 4.0, p.stallAlphaDeg + 20.0, alphaDeg);
+    deepStallFactor = separatedWake * smoothStep(p.stallAlphaDeg + 4.0, p.stallAlphaDeg + 20.0, alphaDeg);
     elevEff = 1 - 0.78 * deepStallFactor;
   } else if (tailType === 'cruciform') {
-    deepStallFactor = smoothStep(p.stallAlphaDeg + 8.0, p.stallAlphaDeg + 26.0, alphaDeg);
+    deepStallFactor = separatedWake * smoothStep(p.stallAlphaDeg + 8.0, p.stallAlphaDeg + 26.0, alphaDeg);
     elevEff = 1 - 0.35 * deepStallFactor;
   }
   const endPlate = aero.tailMeta?.endPlateFactor ?? 1.0;
@@ -279,20 +291,13 @@ export function evaluateAirframeAero(
   inGearContact,
   downwashRad,
   wingHealth = null,
-  stripSep = null
+  stripSep = null,
+  stripSepTarget = null
 ) {
   const halfSpanM = Math.max(0.1, p.wingspanM * 0.5);
   const pilot = p?.realismMode === 'pilot';
-  let separation;
-  if (pilot && Array.isArray(stripSep) && stripSep.length === 10) {
-    let sepSum = 0;
-    for (let i = 0; i < 10; i++) sepSum += stripSep[i];
-    separation = sepSum * 0.1;
-  } else if (pilot) {
-    separation = stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 8.0 * DEG2RAD, Math.abs(alphaRad));
-  } else {
-    separation = stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 34 * DEG2RAD, Math.abs(alphaRad));
-  }
+  let separation = pilot ? 0
+    : stallInfo.stallSeverity * smoothStep(aero.stallAlphaRad, aero.stallAlphaRad + 34 * DEG2RAD, Math.abs(alphaRad));
   const aileronEff = pilot ? 1.0 : 1 - 0.94 * separation;
   const aileronDeltaAlpha = aero.aileronGeomGain * aileronEff;
   const flapPos = p?.hasFlaps ? clamp(Number(ctrl.flapPos) || 0, 0, 1) : 0;
@@ -311,10 +316,14 @@ export function evaluateAirframeAero(
   let propwashCount = 0;
   let leftStalled = 0;
   let rightStalled = 0;
+  let wingPressureArea = 0;
+  let separatedLoad = 0;
+  let signedSeparatedLoad = 0;
 
   for (let i = 0; i < aero.strips.length; i++) {
     const strip = aero.strips[i];
-    const sepStrip = pilot && Array.isArray(stripSep) ? clamp(stripSep[i] || 0, 0, 1) : 0;
+    const signedHistory = pilot && stripSep ? stripSep[i] : 0;
+    const sepStrip = Math.abs(signedHistory);
     const propWash = strip.propSide === 0
       ? propWashFactor * prop.slipstreamL
       : strip.propSide === 1
@@ -334,6 +343,7 @@ export function evaluateAirframeAero(
       : 0.62 * (1 - 0.45 * separation);
     const wStrip = w + rollCoupling * omegaEff[0] * strip.y;
     const chordSpeed = Math.hypot(uStrip, wStrip);
+    const qStrip = 0.5 * p.rho * chordSpeed * chordSpeed * strip.area;
 
     const upStrip = pilot
       ? Math.max(0.02, up - axes.right[2] * strip.y - axes.down[2] * (mountZ - Math.abs(strip.y) * Math.sin(dihRad)))
@@ -357,10 +367,9 @@ export function evaluateAirframeAero(
     const geAlphaShift = pilot ? ge * 0.048 * Math.sign(alphaFlow || 1) : 0;
     const flapStallShift = pilot ? flapPos * strip.flapWeight * (2.5 * DEG2RAD) : 0;
     const stripStallAlpha = Math.max(6 * DEG2RAD, aero.stallAlphaRad - flapStallShift);
-    const clFlap = flapPos * strip.flapWeight * 0.85 * (1 - 0.5 * separation);
+    const flapLift = flapPos * strip.flapWeight * 0.85;
     const cdFlap = flapPos > 0 ? strip.flapWeight * 0.055 * (flapPos ** 1.4) : 0;
     const minClStrip = -Math.min(1.05, p.clMax);
-    const maxClStrip = p.clMax + clFlap;
 
     let clStrip;
     let cdWingStrip;
@@ -368,27 +377,45 @@ export function evaluateAirframeAero(
     if (pilot) {
       // Apply aileron effective camber AoA shift directly inside alphaSec -> authentic stall roll-reversal!
       alphaSec = alphaFlow + strip.twistRad * twistScale + geAlphaShift + aileronDelta * ailDamScale;
-      const clPotential = computeAirfoilCL(alphaSec, p, stripStallAlpha);
+      const clPotential = attachedAirfoilCL(alphaSec, p, stripStallAlpha);
       const clSeparated = 1.42 * Math.sin(alphaSec) * Math.cos(alphaSec) + 0.24 * aileronDelta * ailDamScale * Math.cos(alphaSec);
-      const sepTotal = clamp(Math.max(sepStrip, smoothStep(stripStallAlpha, stripStallAlpha + 7.5 * DEG2RAD, Math.abs(alphaSec))), 0, 1);
-      clStrip = clamp(clPotential * (1 - sepTotal) + clSeparated * sepTotal + clFlap, minClStrip, maxClStrip);
+      // Share this section's incidence between the unsteady force law and its equilibrium target.
+      // Only the first force evaluation of a substep writes targets. RK stages read the state.
+      const side = Math.sign(alphaSec);
+      let sepTotal = Math.max(0, signedHistory * side);
+      if (stripSepTarget || !stripSep) {
+        const hysteresis = sepTotal > STALLED_SEPARATION ? 3.5 * DEG2RAD : 0;
+        const onset = Math.max(4 * DEG2RAD, stripStallAlpha - hysteresis);
+        const target = chordSpeed <= 1 ? 0
+          : smoothStep(onset, onset + 6.5 * DEG2RAD, Math.abs(alphaSec));
+        if (stripSepTarget) stripSepTarget[i] = side * target;
+        if (!stripSep) sepTotal = target;
+      }
+      const clFlap = flapLift * (1 - 0.5 * sepTotal);
+      clStrip = clamp(clPotential * (1 - sepTotal) + clSeparated * sepTotal + clFlap, minClStrip, p.clMax + clFlap);
       const kStrip = aero.kInduced * phiGe;
       cdWingStrip = (1 - sepTotal) * kStrip * clStrip * clStrip + sepTotal * 1.38 * Math.sin(alphaSec) ** 2 + cdFlap;
-      if (sepTotal > 0.35 && airspeed > 1.0) {
-        if (strip.y < 0) leftStalled++;
-        else rightStalled++;
+      wingPressureArea += qStrip;
+      if (chordSpeed > 1.0) {
+        separatedLoad += qStrip * sepTotal;
+        signedSeparatedLoad += qStrip * sepTotal * side;
+        if (sepTotal > STALLED_SEPARATION) {
+          if (strip.y < 0) leftStalled++;
+          else rightStalled++;
+        }
       }
     } else {
       alphaSec = alphaFlow + strip.twistRad * twistScale;
+      const clFlap = flapLift * (1 - 0.5 * separation);
       const clAil = p.clAlpha * aileronDelta * (1 - 0.88 * separation) * ailDamScale;
-      if (Math.abs(alphaSec) > aero.stallAlphaRad && airspeed > 1.0) {
+      if (Math.abs(alphaSec) > aero.stallAlphaRad && chordSpeed > 1.0) {
         if (strip.y < 0) leftStalled++;
         else rightStalled++;
       }
       clStrip = clamp(
         computeAirfoilCL(alphaSec, p, stripStallAlpha) * (1 + 0.14 * ge) + clAil + clFlap,
         minClStrip * 1.15,
-        maxClStrip * 1.15
+        (p.clMax + clFlap) * 1.15
       );
       const kStrip = aero.kInduced * (1 - 0.45 * ge);
       cdWingStrip = computeAirfoilCD(alphaFlow, clStrip, kStrip, stripStallAlpha) + cdFlap;
@@ -399,7 +426,6 @@ export function evaluateAirframeAero(
       cdWingStrip += (1 - hSide) * 0.14;
     }
 
-    const qStrip = 0.5 * p.rho * chordSpeed * chordSpeed * strip.area;
     const liftPerV = chordSpeed > 1e-6 ? (qStrip * clStrip) / chordSpeed : 0;
     const dragPerV = chordSpeed > 1e-6 ? (qStrip * cdWingStrip) / chordSpeed : 0;
 
@@ -415,6 +441,8 @@ export function evaluateAirframeAero(
   }
 
   const clMean = clAreaSum / p.wingAreaM2;
+  const signedWingSeparation = wingPressureArea > 0 ? signedSeparatedLoad / wingPressureArea : 0;
+  if (pilot && wingPressureArea > 0) separation = separatedLoad / wingPressureArea;
   const cdMean = p.cd0 + cdAreaSum / p.wingAreaM2;
 
   const qArea = 0.5 * p.rho * airspeed * airspeed * p.wingAreaM2;
@@ -428,7 +456,8 @@ export function evaluateAirframeAero(
   const fyAero = -fuseDragPerV * v - qArea * sideCoeff * sideScale * sideFlow * Math.cos(betaRad);
   const fzAero = fzWing - fuseDragPerV * w;
 
-  const tail = evaluateTailForce(p, aero, ctrl, u, prop.totalThrust, prop, alphaRad);
+  const tail = evaluateTailForce(p, aero, ctrl, u, prop.totalThrust, prop, alphaRad,
+    pilot ? Math.max(0, signedWingSeparation) : 1);
   const propDragPerV = airspeed > 0 ? prop.drag / airspeed : 0;
   const fxBody = prop.totalThrust + fxAero - u * propDragPerV - tail.drag;
   const fyBody = fyAero + tail.right - v * propDragPerV;
@@ -449,8 +478,8 @@ export function evaluateAirframeAero(
   const lowSpeedDropFactor = pilot
     ? 1.0
     : clamp((p.cruiseSpeedMs * 0.88 - airspeed) / Math.max(2.0, p.stallSpeed1gMs * 0.48), 0.12, 1.0);
-  const onsetDrop = pilot
-    ? stallInfo.wingDropDir * stallInfo.stallSeverity * 0.7
+  // In pilot mode each section's lift loss already contributes its rolling moment.
+  const onsetDrop = pilot ? 0
     : stallInfo.wingDropDir * stallInfo.stallSeverity * Math.exp(-stallInfo.stallTimeS / 0.8);
   const tailRollArm = aero.tailType === 'inverted_v_tail' ? -aero.tailHeightM : aero.tailHeightM;
   const rollSpinBrake = pilot ? -0.08 * pHat : -0.9 * Math.abs(pHat) * pHat;
@@ -505,6 +534,7 @@ export function evaluateAirframeAero(
     tail,
     clMean,
     cdMean,
+    signedWingSeparation,
     leftStallFrac: leftStalled / 5,
     rightStallFrac: rightStalled / 5,
     downwashTargetRad,

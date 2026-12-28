@@ -1,0 +1,108 @@
+{
+    "preset_name": "plate_wings_vertical",
+    "description": "Tall vertical swept wings (226mm Z on 34.6mm base) and razor-thin V-tails (126mm Z on 9.7mm base). Wide 10mm tight outer-only brim, zero supports, ultra-low outer wall accel (1000 mm/s2), progressive height slowdown above 80mm, and minimal aux fan to prevent tall-part sway or root warping.",
+    "match_keywords": [
+        "wing",
+        "vtail",
+        "tail"
+    ],
+    "process_overrides": {
+        "brim_type": "outer_only",
+        "brim_width": "10",
+        "brim_object_gap": "0.08",
+        "enable_support": "0",
+        "wall_loops": "3",
+        "sparse_infill_pattern": "gyroid",
+        "sparse_infill_density": "15%",
+        "outer_wall_speed": [
+            "45",
+            "45"
+        ],
+        "outer_wall_acceleration": [
+            "1000",
+            "1000"
+        ],
+        "inner_wall_speed": [
+            "90",
+            "90"
+        ],
+        "inner_wall_acceleration": [
+            "2000",
+            "2000"
+        ],
+        "default_acceleration": [
+            "2500",
+            "2500"
+        ],
+        "travel_speed": [
+            "350",
+            "350"
+        ],
+        "travel_acceleration": [
+            "4000",
+            "4000"
+        ],
+        "enable_height_slowdown": [
+            "1",
+            "1"
+        ],
+        "slowdown_start_height": [
+            "80",
+            "80"
+        ],
+        "slowdown_start_speed": [
+            "45",
+            "45"
+        ],
+        "slowdown_start_acc": [
+            "1000",
+            "1000"
+        ],
+        "slowdown_end_height": [
+            "230",
+            "230"
+        ],
+        "slowdown_end_speed": [
+            "25",
+            "25"
+        ],
+        "slowdown_end_acc": [
+            "600",
+            "600"
+        ],
+        "seam_position": "back",
+        "ironing_type": "no ironing"
+    },
+    "filament_overrides": {
+        "common": {
+            "close_fan_the_first_x_layers": [
+                "3"
+            ],
+            "close_additional_fan_first_x_layers": [
+                "6"
+            ],
+            "full_fan_speed_layer": [
+                "5"
+            ],
+            "slow_down_layer_time": [
+                "7"
+            ]
+        },
+        "x1c": {
+            "additional_cooling_fan_speed": [
+                "20"
+            ]
+        },
+        "p2s": {
+            "first_x_layer_fan_speed": [
+                "0"
+            ],
+            "additional_cooling_fan_speed": [
+                "15"
+            ],
+            "additional_fan_full_speed_layer": [
+                "12"
+            ]
+        }
+    }
+}

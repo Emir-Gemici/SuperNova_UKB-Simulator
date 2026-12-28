@@ -86,6 +86,26 @@
 #secSim .sim-summary-grid dd { margin: 3px 0 0; font-size: 14px; font-weight: 700; color: #e8f5f9; font-variant-numeric: tabular-nums; }
 #secSim .sim-warn-list { display: grid; gap: 6px; margin-top: 10px; }
 #secSim .sim-warn-item { padding: 7px 10px; border-left: 3px solid #f59e0b; background: #2c200e; color: #fde68a; font-size: 12.5px; border-radius: 4px; }
+#secSim :focus-visible { outline: 2px solid #79dfc1; outline-offset: 2px; }
+#secSim .sim-mode-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; font-family: Consolas, monospace; border: 1px solid #2f6f1e; color: #86efac; background: rgba(74, 222, 128, 0.14); white-space: nowrap; }
+#secSim .sim-mode-pill[data-state="review"] { border-color: #d97706; color: #fde68a; background: rgba(245, 158, 11, 0.18); }
+#secSim .sim-review-host { display: grid; gap: 6px; margin: 6px 0; padding: 8px; border: 1px solid #2b4257; border-radius: 6px; background: #0b1622; }
+#secSim .sim-review-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#secSim .sim-rv-scrub { flex: 1 1 160px; min-width: 120px; }
+#secSim .sim-rv-speed { width: auto; max-width: 68px; }
+#secSim .sim-rv-time { font-family: Consolas, monospace; font-size: 12px; color: #fde68a; min-width: 78px; }
+#secSim .sim-rv-kind { padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 700; border: 1px solid #2e6d5d; color: #79dfc1; background: rgba(121, 223, 193, 0.12); }
+#secSim .sim-rv-kind[data-kind="interpolated"] { border-color: #d97706; color: #fde68a; background: rgba(251, 191, 36, 0.14); }
+#secSim .sim-rv-kind[data-kind="clamped"], #secSim .sim-rv-kind[data-kind="missing"] { border-color: #dc2626; color: #fecaca; background: rgba(239, 68, 68, 0.16); }
+#secSim .sim-rv-events { display: flex; flex-wrap: wrap; gap: 5px; }
+#secSim .sim-rv-event-chip { font-size: 11.5px; padding: 3px 8px; border-radius: 999px; border-color: #3b5870; background: #142536; }
+#secSim .sim-rv-readout { font-family: Consolas, monospace; font-size: 11.5px; color: #dbeafe; }
+#secSim .sim-rv-badges { font-size: 11.5px; color: #9db6ca; }
+#secSim .sim-rv-import-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#secSim .sim-rv-file-btn { display: inline-flex; align-items: center; padding: 4px 10px; border: 1px solid #456076; border-radius: 4px; background: #1e3243; color: #e6f0f5; cursor: pointer; font-size: 12px; }
+#secSim .sim-rv-file-btn:hover { background: #294359; }
+#secSim .sim-rv-legend { font-size: 11px; color: #93a4b8; margin-left: auto; }
+#secSim .sim-rv-error { margin: 2px 0 0; padding: 5px 8px; border-left: 3px solid #ef4444; background: #2b1014; color: #fecaca; font-size: 12px; border-radius: 4px; }
 @media (max-width: 800px) {
   #secSim .sim-workspace { grid-template-columns: minmax(0, 1fr); }
   #secSim .sim-panel { padding: 8px; }

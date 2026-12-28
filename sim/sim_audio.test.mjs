@@ -218,3 +218,28 @@ test('Audio plays touchdown thump on landing, clamps low-speed pre-stall buffet 
   assert.ok(Number.isFinite(audio.windFilter.frequency.value) && audio.windFilter.frequency.value >= 150);
   assert.ok(Number.isFinite(audio.wind.gain.value));
 });
+
+test('Audio camera-mode modulation, missing AudioContext guard, and clean dispose', async () => {
+  const ctx = testContext();
+  let closed = false;
+  ctx.close = async () => { closed = true; };
+  const audio = new FlightAudio(() => ctx);
+  await audio.setActive(true);
+  await audio.setEnabled(true);
+
+  const st = { status: { crashed: false, stalled: false, onGround: false }, velocity: { airspeedMs: 22 }, surfaces: { propRpm: 6000 }, fc: { armed: true } };
+  audio.update(st, { cameraMode: 'chase' });
+  const chaseMotor = audio.motor.gain.value;
+  audio.update(st, { cameraMode: 'los' });
+  assert.ok(audio.motor.gain.value < chaseMotor, 'LOS camera should attenuate motor gain');
+
+  audio.dispose();
+  assert.equal(closed, true);
+  assert.equal(audio.ctx, null);
+  assert.equal(audio.enabled, false);
+
+  // Missing AudioContext fails gracefully without throwing
+  const noCtxAudio = new FlightAudio(() => { throw new Error('No audio device'); });
+  await noCtxAudio.setEnabled(true);
+  assert.equal(noCtxAudio.enabled, false);
+});

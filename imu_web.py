@@ -17,6 +17,10 @@ BAUD = 500000
 HOST = "0.0.0.0"
 HTTP_PORT = 8765
 ALLOW_LAN_UKB = False
+WIFI_GCS_HOST = "192.168.4.1"
+WIFI_GCS_PORT = 14550
+WIFI_CONNECT_TIMEOUT = 0.45
+WIFI_IDLE_TIMEOUT = 2.5
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -103,6 +107,15 @@ MODE_NAMES = {
 }
 
 state_lock = threading.Lock()
+axes_hold_until = 0.0
+local_imu_override = {
+    "active": False,
+    "roll_offset": 0.0,
+    "pitch_offset": 0.0,
+    "swap_xy": False,
+    "inv_roll": False,
+    "inv_pitch": False,
+}
 rc_command_cv = threading.Condition(state_lock)
 rc_command = None
 rc_late_acks = set()
@@ -1824,7 +1837,8 @@ function updateUIHeader(d, outR, outP) {
   } else {
     statusDotEl.style.background = "#f87171";
     statusPillEl.style.color = "#f87171";
-    statusTextEl.textContent = `Bağlantı bekleniyor • ${d.port}`;
+    const waiting = String(d.port).startsWith("WIFI ") ? "Telemetri bekleniyor" : "Bağlantı bekleniyor";
+    statusTextEl.textContent = `${waiting} • ${d.port}`;
   }
 
   updateRcAndModesUI(d);
@@ -2089,24 +2103,211 @@ def _drain_tx_queue() -> None:
             break
 
 
+def _parse_wifi_target(spec: str) -> tuple[str, int] | None:
+    s = str(spec or "").strip()
+    if not s:
+        return None
+    low = s.lower()
+    if low == "wifi":
+        return WIFI_GCS_HOST, WIFI_GCS_PORT
+    if low.startswith("wifi:"):
+        rest = s[5:].strip()
+        if not rest:
+            return WIFI_GCS_HOST, WIFI_GCS_PORT
+        if ":" in rest:
+            host, _, port_s = rest.rpartition(":")
+            if host and port_s.isdigit() and 1 <= int(port_s) <= 65535:
+                return host.strip(), int(port_s)
+            return None
+        return rest, WIFI_GCS_PORT
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}", s):
+        host, _, port_s = s.rpartition(":")
+        if 1 <= int(port_s) <= 65535:
+            return host, int(port_s)
+    return None
+
+
+class _TcpGcsStream:
+    """Serial-compatible line stream over ESP32-S3 Wi-Fi SoftAP TCP bridge."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        connect_timeout: float = WIFI_CONNECT_TIMEOUT,
+        read_timeout: float = 0.05,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.connect_timeout = connect_timeout
+        self.read_timeout = read_timeout
+        self._sock: socket.socket | None = None
+        self._buf = bytearray()
+        self._last_rx = 0.0
+
+    def open(self) -> None:
+        sock = socket.create_connection((self.host, self.port), timeout=self.connect_timeout)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(self.read_timeout)
+        self._sock = sock
+        self._buf.clear()
+        self._last_rx = time.monotonic()
+
+    def readline(self) -> bytes:
+        if self._sock is None:
+            raise OSError("Wi-Fi TCP stream not open")
+        nl = self._buf.find(b"\n")
+        if nl != -1:
+            line = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            return line
+        try:
+            chunk = self._sock.recv(1024)
+        except (socket.timeout, TimeoutError):
+            if time.monotonic() - self._last_rx > WIFI_IDLE_TIMEOUT:
+                raise OSError("Wi-Fi telemetry timeout")
+            return b""
+        if not chunk:
+            raise OSError("Wi-Fi peer closed connection")
+        self._last_rx = time.monotonic()
+        self._buf.extend(chunk)
+        nl = self._buf.find(b"\n")
+        if nl != -1:
+            line = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            return line
+        return b""
+
+    def write(self, data: bytes) -> None:
+        if self._sock is None:
+            raise OSError("Wi-Fi TCP stream not open")
+        self._sock.sendall(data)
+
+    def flush(self) -> None:
+        return
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+
+
+def _is_stm32_port(port_name: str) -> bool:
+    if not port_name or str(port_name).startswith(("WIFI", "__TEST")):
+        return False
+    try:
+        from serial.tools import list_ports
+
+        target = str(port_name).strip().upper()
+        for p in list_ports.comports():
+            if str(p.device).strip().upper() == target:
+                vid = getattr(p, "vid", None)
+                desc = f"{getattr(p, 'description', '')} {getattr(p, 'manufacturer', '')}".lower()
+                return vid == 0x0483 or "stmicroelectronics" in desc or "stm32" in desc
+    except Exception:
+        return False
+    return False
+
+
+def _transform_imu_angles(hud_roll: float, hud_pitch: float, swap_xy: bool, inv_roll: bool, inv_pitch: bool) -> tuple[float, float]:
+    r = hud_pitch if swap_xy else hud_roll
+    p = hud_roll if swap_xy else hud_pitch
+    if inv_roll:
+        r = -r
+    if inv_pitch:
+        p = -p
+    return r, p
+
+
+def _apply_local_imu_state_unlocked() -> None:
+    r_raw, p_raw = _transform_imu_angles(
+        float(state["raw_roll"]),
+        float(state["raw_pitch"]),
+        bool(local_imu_override["swap_xy"]),
+        bool(local_imu_override["inv_roll"]),
+        bool(local_imu_override["inv_pitch"]),
+    )
+    r_off = float(local_imu_override["roll_offset"])
+    p_off = float(local_imu_override["pitch_offset"])
+    state["roll_offset"] = round(r_off, 2)
+    state["pitch_offset"] = round(p_off, 2)
+    state["imu_swap_xy"] = bool(local_imu_override["swap_xy"])
+    state["imu_inv_roll"] = bool(local_imu_override["inv_roll"])
+    state["imu_inv_pitch"] = bool(local_imu_override["inv_pitch"])
+    state["roll"] = round(r_raw - r_off, 2)
+    state["pitch"] = round(p_raw - p_off, 2)
+
+
+def _find_esp32_serial_port(exclude: str = "") -> str | None:
+    try:
+        from serial.tools import list_ports
+
+        ex = exclude.strip().upper()
+        for p in list_ports.comports():
+            if getattr(p, "vid", None) in (0x303A, 0x0483) and p.device.upper() != ex:
+                return str(p.device)
+    except Exception:
+        return None
+    return None
+
+
+def _open_gcs_stream() -> tuple[object, str]:
+    wifi_target = _parse_wifi_target(PORT)
+    if wifi_target is not None:
+        stream = _TcpGcsStream(*wifi_target)
+        stream.open()
+        return stream, f"WIFI {wifi_target[0]}:{wifi_target[1]}"
+
+    try:
+        s = serial.Serial(baudrate=BAUD, timeout=0.05, write_timeout=0.3)
+        s.port = PORT
+        s.rts = False
+        s.dtr = True
+        s.open()
+        return s, PORT
+    except Exception as serial_err:
+        if str(PORT).startswith("__TEST"):
+            raise serial_err
+        alt_port = _find_esp32_serial_port(exclude=str(PORT))
+        if alt_port:
+            try:
+                s2 = serial.Serial(baudrate=BAUD, timeout=0.05, write_timeout=0.3)
+                s2.port = alt_port
+                s2.rts = False
+                s2.dtr = True
+                s2.open()
+                return s2, alt_port
+            except Exception:
+                pass
+        try:
+            stream = _TcpGcsStream(WIFI_GCS_HOST, WIFI_GCS_PORT)
+            stream.open()
+            return stream, f"WIFI {WIFI_GCS_HOST}:{WIFI_GCS_PORT}"
+        except Exception:
+            raise serial_err
+
+
 def serial_reader_loop() -> None:
     global minmax_initialized
     rx_times: deque[float] = deque(maxlen=40)
     while True:
         ser = None
         try:
-            s = serial.Serial(baudrate=BAUD, timeout=0.05)
-            s.port = PORT
-            s.rts = False
-            s.dtr = True
-            s.open()
-            ser = s
+            ser, active_port = _open_gcs_stream()
             rc_expires_at = None
             rx_times.clear()
             _drain_tx_queue()
             with state_lock:
-                state["connected"] = True
+                # An AP can accept TCP even while the UART is silent.
+                # Only a parsed frame below confirms Wi-Fi telemetry.
+                state["connected"] = not isinstance(ser, _TcpGcsStream)
+                state["hz"] = 0.0
                 state["has_rc"] = False
+                state["port"] = active_port
+                local_imu_override["active"] = _is_stm32_port(active_port)
 
             while True:
                 outgoing = None
@@ -2122,17 +2323,49 @@ def serial_reader_loop() -> None:
                             rc_command["sent"] = True
                             outgoing = rc_command["name"]
                 if outgoing:
-                    ser.write((outgoing + "\n").encode("ascii"))
-                    if hasattr(ser, "flush"):
-                        ser.flush()
+                    try:
+                        ser.write((outgoing + "\n").encode("ascii"))
+                        if hasattr(ser, "flush"):
+                            ser.flush()
+                    except serial.SerialTimeoutException:
+                        with rc_command_cv:
+                            if rc_command and rc_command["name"] == outgoing:
+                                rc_command["result"] = "offline"
+                                rc_command_cv.notify_all()
                 while True:
                     try:
                         cmd = tx_queue.get_nowait()
                     except queue.Empty:
                         break
-                    ser.write(cmd)
-                    if hasattr(ser, "flush"):
-                        ser.flush()
+                    try:
+                        ser.write(cmd)
+                        if hasattr(ser, "flush"):
+                            ser.flush()
+                    except serial.SerialTimeoutException:
+                        txt = cmd.decode("ascii", errors="ignore").strip()
+                        with state_lock:
+                            if txt.startswith("SET_AXES "):
+                                parts = txt.split()
+                                if len(parts) == 4:
+                                    local_imu_override["active"] = True
+                                    local_imu_override["swap_xy"] = bool(int(parts[1]))
+                                    local_imu_override["inv_roll"] = bool(int(parts[2]))
+                                    local_imu_override["inv_pitch"] = bool(int(parts[3]))
+                            elif txt == "CAL_LEVEL":
+                                local_imu_override["active"] = True
+                                if raw_roll_buf:
+                                    local_imu_override["roll_offset"] = sum(raw_roll_buf) / len(raw_roll_buf)
+                                    local_imu_override["pitch_offset"] = sum(raw_pitch_buf) / len(raw_pitch_buf)
+                                else:
+                                    local_imu_override["roll_offset"] = float(state["raw_roll"])
+                                    local_imu_override["pitch_offset"] = float(state["raw_pitch"])
+                            elif txt == "RESET_IMU_ALL":
+                                local_imu_override["active"] = False
+                                local_imu_override["roll_offset"] = 0.0
+                                local_imu_override["pitch_offset"] = 0.0
+                                local_imu_override["swap_xy"] = False
+                                local_imu_override["inv_roll"] = False
+                                local_imu_override["inv_pitch"] = False
 
                 raw = ser.readline()
                 received_at = time.monotonic()
@@ -2179,14 +2412,17 @@ def serial_reader_loop() -> None:
                         raw_pitch_buf.append(hud_pitch)
                         state["raw_roll"] = round(hud_roll, 2)
                         state["raw_pitch"] = round(hud_pitch, 2)
-                        state["roll"] = round(hud_roll, 2)
-                        state["pitch"] = round(hud_pitch, 2)
-                        state["roll_offset"] = round(rt_val, 2)
-                        state["pitch_offset"] = round(pt_val, 2)
-                        if gcs_match.group(19) is not None:
-                            state["imu_swap_xy"] = ax_s
-                            state["imu_inv_roll"] = ax_r
-                            state["imu_inv_pitch"] = ax_p
+                        if local_imu_override["active"]:
+                            _apply_local_imu_state_unlocked()
+                        else:
+                            state["roll"] = round(hud_roll, 2)
+                            state["pitch"] = round(hud_pitch, 2)
+                            state["roll_offset"] = round(rt_val, 2)
+                            state["pitch_offset"] = round(pt_val, 2)
+                            if gcs_match.group(19) is not None and time.monotonic() >= axes_hold_until:
+                                state["imu_swap_xy"] = ax_s
+                                state["imu_inv_roll"] = ax_r
+                                state["imu_inv_pitch"] = ax_p
                         if gcs_match.group(22) is not None:
                             state["rc_cal_active"] = rc_act
                             state["rc_cal_saved"] = rc_svd
@@ -2558,16 +2794,31 @@ class ImuHandler(BaseHTTPRequestHandler):
             swap_xy = ukb_config._coerce_bool(req_data.get("swap_xy"), False)
             inv_roll = ukb_config._coerce_bool(req_data.get("inv_roll"), False)
             inv_pitch = ukb_config._coerce_bool(req_data.get("inv_pitch"), False)
+            global axes_hold_until
             with state_lock:
                 has_rc = bool(state["has_rc"])
-            if has_rc:
-                cmd = f"SET_AXES {int(swap_xy)} {int(inv_roll)} {int(inv_pitch)}\n".encode("ascii")
-                self._send_serial_cmd(cmd)
-            else:
-                with state_lock:
+                use_local = bool(local_imu_override["active"]) or not has_rc
+                axes_hold_until = time.monotonic() + 0.6
+                if use_local:
+                    changed = (
+                        bool(local_imu_override["swap_xy"]) != swap_xy
+                        or bool(local_imu_override["inv_roll"]) != inv_roll
+                        or bool(local_imu_override["inv_pitch"]) != inv_pitch
+                    )
+                    local_imu_override["swap_xy"] = swap_xy
+                    local_imu_override["inv_roll"] = inv_roll
+                    local_imu_override["inv_pitch"] = inv_pitch
+                    if changed and local_imu_override["active"]:
+                        local_imu_override["roll_offset"] = 0.0
+                        local_imu_override["pitch_offset"] = 0.0
+                    _apply_local_imu_state_unlocked()
+                else:
                     state["imu_swap_xy"] = swap_xy
                     state["imu_inv_roll"] = inv_roll
                     state["imu_inv_pitch"] = inv_pitch
+            if not use_local:
+                cmd = f"SET_AXES {int(swap_xy)} {int(inv_roll)} {int(inv_pitch)}\n".encode("ascii")
+                self._send_serial_cmd(cmd)
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
@@ -2578,20 +2829,26 @@ class ImuHandler(BaseHTTPRequestHandler):
                 return
             with state_lock:
                 has_rc = bool(state["has_rc"])
-            if has_rc:
-                self._send_serial_cmd(b"CAL_LEVEL\n")
-            else:
-                with state_lock:
+                use_local = bool(local_imu_override["active"]) or not has_rc
+                if use_local:
                     if raw_roll_buf:
-                        r_off = sum(raw_roll_buf) / len(raw_roll_buf)
-                        p_off = sum(raw_pitch_buf) / len(raw_pitch_buf)
+                        avg_r = sum(raw_roll_buf) / len(raw_roll_buf)
+                        avg_p = sum(raw_pitch_buf) / len(raw_pitch_buf)
                     else:
-                        r_off = float(state["raw_roll"])
-                        p_off = float(state["raw_pitch"])
-                    state["roll_offset"] = round(r_off, 2)
-                    state["pitch_offset"] = round(p_off, 2)
-                    state["roll"] = round(float(state["raw_roll"]) - float(state["roll_offset"]), 2)
-                    state["pitch"] = round(float(state["raw_pitch"]) - float(state["pitch_offset"]), 2)
+                        avg_r = float(state["raw_roll"])
+                        avg_p = float(state["raw_pitch"])
+                    r_off, p_off = _transform_imu_angles(
+                        avg_r,
+                        avg_p,
+                        bool(local_imu_override["swap_xy"]),
+                        bool(local_imu_override["inv_roll"]),
+                        bool(local_imu_override["inv_pitch"]),
+                    )
+                    local_imu_override["roll_offset"] = r_off
+                    local_imu_override["pitch_offset"] = p_off
+                    _apply_local_imu_state_unlocked()
+            if not use_local:
+                self._send_serial_cmd(b"CAL_LEVEL\n")
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
@@ -2602,17 +2859,16 @@ class ImuHandler(BaseHTTPRequestHandler):
                 return
             with state_lock:
                 has_rc = bool(state["has_rc"])
-            if has_rc:
+                use_local = bool(local_imu_override["active"]) or not has_rc
+                if use_local:
+                    local_imu_override["roll_offset"] = 0.0
+                    local_imu_override["pitch_offset"] = 0.0
+                    local_imu_override["swap_xy"] = False
+                    local_imu_override["inv_roll"] = False
+                    local_imu_override["inv_pitch"] = False
+                    _apply_local_imu_state_unlocked()
+            if not use_local:
                 self._send_serial_cmd(b"RESET_IMU_ALL\n")
-            else:
-                with state_lock:
-                    state["roll_offset"] = 0.0
-                    state["pitch_offset"] = 0.0
-                    state["imu_swap_xy"] = False
-                    state["imu_inv_roll"] = False
-                    state["imu_inv_pitch"] = False
-                    state["roll"] = round(float(state["raw_roll"]), 2)
-                    state["pitch"] = round(float(state["raw_pitch"]), 2)
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
             self._send_bytes(200, "application/json", payload)
@@ -2655,6 +2911,7 @@ def main() -> None:
     server = ReusableThreadingHTTPServer((HOST, HTTP_PORT), ImuHandler)
     scheme = "http:" + "/" + "/"
     print(f"Mission Planner GCS & 3D Simulator running (serial={PORT}, bind={HOST}:{HTTP_PORT})", flush=True)
+    print(f"  Wi-Fi AP  : SSID 'SuperNova-FC' (sifre: 12345678) -> {WIFI_GCS_HOST}:{WIFI_GCS_PORT} (USB yokken otomatik)", flush=True)
     print(f"  Local     : {scheme}127.0.0.1:{HTTP_PORT}/   (Sim: {scheme}127.0.0.1:{HTTP_PORT}/#sim)", flush=True)
     if not _is_loopback_host(HOST):
         for ip in discover_lan_ipv4s():

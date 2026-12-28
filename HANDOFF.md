@@ -6,7 +6,7 @@
 
 ## 1. Kırmızı Çizgi Kuralları (İhlal Etme)
 
-1. **Sürüm Kilidi — Yalnızca `v2.0`:** Projede, arayüzde, testlerde ve commit mesajlarında kullanıcı açıkça istemedikçe **`v2.0` dışında bir üst sürüm etiketi (`v2.1+`) kullanma**. Teslim öncesi mutlaka üst-sürüm regex taraması yap (0 eşleşme olmalı).
+1. **Sürüm Kilidi — Yalnızca `v2.0`:** Projede, arayüzde, testlerde ve commit mesajlarında kullanıcı açıkça istemedikçe **`v2.0` dışında bir üst sürüm etiketi kullanma**. Teslim öncesi mutlaka üst-sürüm regex taraması yap (0 eşleşme olmalı).
 2. **`plainFlightController/` Dokunulmazdır:** `O:\SuperNova\plainFlightController/` altındaki `88` izlenen dosya ESP32-S3 referans firmware'idir. Asla düzenlenmez.
 3. **Klasik İlk Harita Dokunulmazdır:** `sim/sim_renderer.js` içindeki `AIRFIELD_MAPS.classic` (**"Klasik Saha (İlk Harita)"**, `mapStyle: 0`, `modernShading: 0`) kullanıcı için anı/referans haritasıdır; geometrisi, renkleri veya sahne akışı değiştirilmez.
 4. **Sıfır Harici Ağ / CDN:** Python veya JS koduna asla harici URL/CDN ekleme (`cdn_violations = 0`).
@@ -90,11 +90,11 @@ Son tam doğrulama çalıştırmalarının tamamı **0 hata / 0 atlama** ile ge�
 
 | Paket / Kontrol | Sonuç | Kapsam & Notlar |
 |---|---|---|
-| `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` | **157/157 PASS** | 13 test paketi; Wave 1 (`R1..R11`), hasar (`F1..F11`), `sim_renderer` (4 harita + 2 grafik kipi + PAPI + VAO bellek sayacı), kontrol, ses, senaryo |
-| `node O:\SuperNova\tests\test_physics_e2e.mjs` | **62/62 PASS** | 6DOF, FC durumları, V-tail mikser, rüzgâr, E-M |
+| `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` | **221/221 PASS** | `15` test paketi; Wave 1 (`R1..R13`), hasar (`F1..F11`), `sim_renderer` (`T0..T15`, 4 harita + 2 grafik kipi + SuperNova v2/v3 CAD), saat, oturum, kalibrasyon & güç limit denetimi, V&V, kontrol, USB RC, ses, senaryo |
+| `node O:\SuperNova\tests\test_physics_e2e.mjs` | **62/62 PASS** | 6DOF, FC durumları, V-tail mikser, rüzgâr, E-M (`limitViolationCount` sayısal sözleşmesi dahil) |
 | `node O:\SuperNova\tests\test_scenarios_e2e.mjs` | **11/11 PASS** | Senaryolar, LOS kamera, yaklaşma & iniş puanlama |
-| Python birim testleri (`test_v11*.py` 7, `test_rc*.py` 4, `test_field*.py` 3) | **14/14 PASS** | Sunucu API, UKB `Config.hpp`, RC tazeliği, başlatıcı |
-| `python O:\SuperNova\tests\run_e2e.py --mode full --tier all` | **148/148 PASS** | `test_server_api.py` 19 + `test_physics_e2e.mjs` 62 + `test_scenarios_e2e.mjs` 11 + `test_browser_e2e.py` 56, `cdn_violations=0`, `plainFlightController/` 88 dosya `0` değişiklik |
+| Python birim, izolasyon, sivil giriş, Wi-Fi GCS & API testleri | **51/51 PASS** | `test_field_launcher` (7), `test_civil_entrypoint_and_dist` (5), `test_e2e_fixture_isolation` (3), `test_rc_freshness` (6, Wi-Fi TCP çerçeve bekleme dahil), `test_v11_lan_and_ukb` (11), `test_server_api` (19, `cdn_violations=0`, `plainFlightController/` 88 dosya `0` değişiklik) |
+| `python O:\SuperNova\tests\run_e2e.py --mode full --tier all` | **148/148 PASS** *(önceki tam tarayıcı koşusu)* | `test_server_api.py` 19 + `test_physics_e2e.mjs` 62 + `test_scenarios_e2e.mjs` 11 + `test_browser_e2e.py` 56, `cdn_violations=0`, `plainFlightController/` 88 dosya `0` değişiklik |
 | SwiftShader CPU WebGL2 (`test_T4_03`) | **58.4 FPS** | En uzun kare aralığı 33.3 ms |
 | Donanım GPU WebGL2 (`NVIDIA GeForce RTX 5080 Laptop GPU`, D3D11) | **60.0 FPS** (`advanced` ve `simple`) | Marmara yaklaşması, 1280×800 tarayıcı, her kipte 2.5 sn örnekleme, en uzun kare aralığı 16.8 ms, `glErr = 0` |
 
@@ -121,37 +121,143 @@ Son tam doğrulama çalıştırmalarının tamamı **0 hata / 0 atlama** ile ge�
 ## 7. Aktif Devir Checkpoint (`06_UNIVERSAL_HANDOFF`)
 
 ```text
-UTC / verici → alıcı / BASELINE veya CHECKPOINT = 2026-12-05T05:25:00Z / AGY-Coordinator → v2.0 Sürüm Commit & Etiket / CHECKPOINT
-Depo kökü / worktree yolu / dal veya detached / HEAD / karşılaştırma tabanı = O:/SuperNova / O:/SuperNova (tek worktree) / main...origin/main / taban db0afa97b8466f9038747e5168e585568c80260a → v2.0 commit + tag v2.0 / r2 CHECKPOINT 2026-12-04T20:28:19Z
-Test edilen içerik kimliği + algoritma / dosya manifesti veya erişim yolu = v2.0 mühürlü sivil arşiv (SuperNova_CivilSim_v2.0.zip): archiveSha256=d9c224588d5342f3094b644d4962c30dfa914d728fa97faa11fdc1b4bc89589a / treeSha256=79bd9c88875f712c720413187ffc7e2ad8fa6d81da551e80406c292a23690b20 (25 dosya); plainFlightController/ (88 dosya): 22e48c271e7c55ed0026cdb571ac63085fea4c942643b25a49af0a732291c531 (0 fark); docs/agent-prompts/ .gitignore ile yerel tutuldu.
-İndeks kimliği / staged dosyalar ve fark özeti = 68b7eed75143e603fda4fec5dedf23d9c5c8114546777d28a53020233004dd92 / staged=0 (boş, sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)
-Unstaged dosyalar ve fark özeti / untracked yol + hash = 35 izlenen dosya unstaged (diff sha256=5c2c9861a6876ad422dc1ec1bb6763b57a000808295888ba2a3673edc24c1c24, status_z sha256=6d55266d19035575a06ead858ef10dca3fc67b49a6dbeda1f89de03f084914f9); untracked (audit paketi hariç 17 dosya): .github/workflows/civil-sim-ci.yml (3f4cb4ffe71361ca48c5db1ccb73632349adaf2d708eb0167281a14d761fbada), CIVIL_DISTRIBUTION.md (dac891a35a84c92514da912c93802d002cbde6cc1ac444a1d24c917433b9a628), PHYSICS_AUDIT.md (00c8e2b104753e929c247ffe2ff293d36624538f291d75dfee10f32fdef48538), VALIDATION_REPORT.md (4e30f149382855bc10f9149fb15063b1feb06bf015566fba8009b5f23d27408c), civil_dist.py (afb69a4be447c427b492875e37793ac2f8cc020fa7bebfd59b773ed38db96f7b), requirements-dev.txt (f9fde22575dbec10c06be4496bb92ac285358fd64fe79ebacca10a7a827c5e2a), requirements-gcs.txt (f40330351cc4799db89d1a637d0b61a09dd62691e4f72a43b05eef678e34995b), sim/sim_clock.js (d5a9ef25e3d74972dca8b2475c2e557e85928aac612cb697b19adaefe6be741a), sim/sim_clock.test.mjs (36de6fd26753338bd5ee1e1b3d56dc9078aaabfbef713da772d2d60e0854da4b), sim/sim_session.js (50c3bb0a033b10e59254e404eb8bd305ae255192de37627da287080fdb04d8a3), sim/sim_session.test.mjs (5abcb21dab31b9832afb2208ff1e953ae54ac04b8042a4729776ae98e0a586a1), sim/sim_vehicle_audit.js (e234d528170286f491dd1e43daee1bee99877d08e5960e269c41c86774177778), sim/sim_vv.test.mjs (910ce437e91699e0ba2da91fe1867639190711b0d9af95bf02660cb7d08c67fc), sim_server.py (957134cc090ad7f79cb36bf1ca59b73d1df7a763be14732047f5412b83b9d79e), tests/bench_hardware_classes.py (49820d2f34b5151f806eaff9244d0849271ff44df5f4155bdf1108fe054ad676), tests/test_civil_entrypoint_and_dist.py (ca915f5c12b61a8d3ef491d6ae481ce9321bb1ab5ba92d27bf8ed7de85013a72), tests/test_e2e_fixture_isolation.py (cf2a593077cf75f626f6e4972312d70d586e1422bbb7f95cf1c58db3f8fb6a77)
-Değişen dosyalar ve hunk sahipleri / bilinmeyen sahiplik = r2 (S1/S2/S3/B1/B4) değişikliği (tek entegratör AGY Koordinatör): (1) sim/sim_physics.js (status.stallDir -1|0|1, propulsion.effectiveMotorFactors & thrustAvailable; sıfır aerodinamik katsayı değişikliği); (2) sim/sim_scenarios.js (evaluateStallWarning tek kaynaklı koç+HUD uyarısı, STALL_RECOVERY_CRITERIA 1.5 s havada kararlılık / |yatış|<20° / Vz>0.25 m/s / stallMargin>3 m/s / <60 m kayıp & >=80 puan / yer teması 0 puan failed / yüksek kayıp recovered_below_rubric passed=false; T-kuyruk 3 s korundu); (3) sim/sim_renderer.js (sim_scenarios.js'ten evaluateStallWarning importu — T0 sim_physics.js yasağı korundu, dinamik HUD uyarı kutusu genişliği); (4) sim/sim_session.js (SUPPORTED_EVENT_TYPES'a realism/failures/params eklendi, tik-sıralı yeniden uygulama, bilinmeyen/oynatım-yalnız session-v1 kayıtlarında NOT_RECOMPUTABLE, eski JSON/CSV'de INVALID_RECORD korundu); (5) sim/sim_ui.js (simCoach = lesson.coach, simRealism/simFailures/apply(params) olay kaydı, debrief açılışında anlık drawReadouts B4 düzeltmesi); (6) sim/sim_scenarios.test.mjs & sim/sim_session.test.mjs (S1/S2/S3 ve iki süreçli B1 regresyonları); (7) VALIDATION_REPORT.md, PHYSICS_AUDIT.md, sim/sim_vehicle_audit.js, TEST_INFRA.md (14 test dosyası + r2 mührü + belge uzlaştırmaları) & HANDOFF.md Bölüm 7. plainFlightController/, imu_web.py, ukb_config.py, AIRFIELD_MAPS.classic, GRAPHICS_QUALITIES.simple ve eski r1 ZIP (60e28975...) korunmuştur (commit/push/stash/reset/restore/clean yapılmadı).
-Son çalışan checkpoint / önceki kimlik / yeniden kurma yolu veya eksik baytlar = r2 CHECKPOINT (c6d5e5146eebe40ea9f522ac0760e91b7dad5354fba996b746f350309007a44d) / önceki İş 6 CHECKPOINT: 11b288c06771aa449de7dfe41b17eda85792fef105e80cdd8f1f59f2c6584459 / çalışma ağacı commit edilmediği için bağımsız yeniden kurma garantisi yok
-Aktif iş / tek sorumlu / yazma alanı / eşzamanlı işler ve entegrasyon sırası = NEON_STALL_VE_KAYIT (S1, S2, S3, B1 + B4) tamamlandı ve yeni r2 arşivi donduruldu; bağımsız @release-auditor denetimine sunuluyor / Tek entegratör: AGY Koordinatör.
-Ortam, sürümler, cwd / cihaz, ağ ve dosya izolasyonu = Windows PowerShell 5.1, Node v26.4.0, Python 3.13.7, pySerial 3.5, Playwright 1.65.2, cwd=O:\SuperNova / gerçek seri cihaz=0, dış ağ=0, plainFlightController/ salt okunur, sivil kapsam, sürüm strictly v1.2 (git grep -n -i "v1\.3" → exit 1)
+UTC / verici → alıcı / BASELINE veya CHECKPOINT = 2026-12-05T05:46:00Z / AGY-Coordinator → Bağımsız Sürüm Denetçisi / CHECKPOINT
+Depo kökü / worktree yolu / dal veya detached / HEAD / karşılaştırma tabanı = O:/SuperNova / O:/SuperNova (tek worktree) / main...origin/main (+0/-0) / 0118df24e89a8876f1ed70936977c2d1fa484c92 (v2.0 commit & tag) / önceki v2.0 CHECKPOINT 2026-12-05T05:25:00Z
+Test edilen içerik kimliği + algoritma / dosya manifesti veya erişim yolu = Yeni dondurulmuş v2.0 r3 sivil arşivi: C:\Users\yunus\.gemini\antigravity-cli\brain\8966debd-4fbb-433a-9a80-bab649282161\scratch\release_candidate_v2.0_r3\SuperNova_CivilSim_v2.0.zip (25 dosya, archiveSha256=f251d97faf6919afbb74bee9c023f46e335396680b747b8355c3fbaf3312fccc, treeSha256=d6d1f000a52e27629f3e2c4a0d11a130386be624b150b12c1bc3bd1c45abc485); önceki arşivler salt-okunur korundu (r1=60e289757ad0ed31564c2b1c4fb9d3dd100165e26b606268c20edd94c5a38c76, r2=969918704958c476d68b8a8ba9527b7059a6067bc12daedc14a0d14d9acddd99, v2.0=d9c224588d5342f3094b644d4962c30dfa914d728fa97faa11fdc1b4bc89589a); plainFlightController/ (88 dosya): 22e48c271e7c55ed0026cdb571ac63085fea4c942643b25a49af0a732291c531 (0 fark); docs/agent-prompts/ .gitignore ile yerel korundu.
+İndeks kimliği / staged dosyalar ve fark özeti = staged=0 (boş)
+Unstaged dosyalar ve fark özeti / untracked yol + hash = 5 izlenen dosya unstaged (sim/sim_physics.js, sim/sim_scenarios.js, sim/sim_scenarios.test.mjs, VALIDATION_REPORT.md, HANDOFF.md), untracked=0 (docs/agent-prompts/ .gitignore ile dışarıda).
+Değişen dosyalar ve hunk sahipleri / bilinmeyen sahiplik = r3 güç kilidi düzeltmesi (tek entegratör AGY Koordinatör): (1) sim/sim_physics.js (_canAcceptThrottleCommand(fcState) eklendi ve getState().propulsion.thrustAvailable ile bağlandı; DISARMED state=9 / WAITING_TO_DISARM state=5 / FAILSAFE state=10 / batarya tükenmiş / motorFactors=[0,0] durumlarında false, etkin motor rölantide true; sıfır aerodinamik katsayı veya otomatik ARM değişikliği); (2) sim/sim_scenarios.js (evaluateStallWarning fcLockedOut + powerLockReason: DISARMED ve WAITING_TO_DISARM için koç===HUD uygulanabilir talimat, GAZ VER yok; dead_stick MOTORSUZ korundu; tüm pozitif/negatif dizeler STALL UYARISI içerir); (3) sim/sim_scenarios.test.mjs (4 güç kilidi kombinasyonu + eşlenmiş A/B itki farkı + rölanti kontrol regresyonu); (4) VALIDATION_REPORT.md & HANDOFF.md Bölüm 7. plainFlightController/, imu_web.py, ukb_config.py ve önceki ZIP'ler korunmuştur (commit/push yapılmadı).
+Son çalışan checkpoint / önceki kimlik / yeniden kurma yolu veya eksik baytlar = v2.0 r3 CHECKPOINT (taban commit 0118df24e89a8876f1ed70936977c2d1fa484c92 + 5 unstaged dosya) / önceki v2.0 commit: 0118df24e89a8876f1ed70936977c2d1fa484c92.
+Aktif iş / tek sorumlu / yazma alanı / eşzamanlı işler ve entegrasyon sırası = r2 bağımsız denetiminde kalan tek yayın engeli (DISARMED ve WAITING_TO_DISARM havada stall uyarısında GAZ VER) giderildi ve yeni r3 arşivi çıkarılıp doğrulandı; sürüm kararı bağımsız denetçiye bırakıldı / Tek entegratör: AGY Koordinatör.
+Ortam, sürümler, cwd / cihaz, ağ ve dosya izolasyonu = Windows PowerShell 5.1, Node v26.4.0, Python 3.13.7, pySerial 3.5, Playwright 1.65.2, cwd=O:\SuperNova ve çıkarılmış geçici r3 arşiv dizini / gerçek seri cihaz=0, dış ağ=0, plainFlightController/ salt okunur, sivil kapsam, sürüm v2.0.
 Tam komut → exit / araç sayıları (pass, fail, skip) / log yolu veya kısa çıktı =
-  - ÖNCE/SONRA tarayıcı+Node probu (repro_s1_s2_s3_b1.py) → exit 0:
-    * S1 neg (-20.7°, stallDir=-1): ÖNCE koç+HUD="STALL UYARISI — BURNU İNDİR + GAZ VER!" → SONRA koç===HUD==="NEGATİF STALL UYARISI — İTİŞİ BIRAK / BURNU TOPLA + GAZ VER!"
-    * S1 pos (+31.7°, stallDir=1): koç===HUD==="STALL UYARISI — BURNU İNDİR + GAZ VER!"
-    * S2 dead_stick (motorFactors=[0,0], thrustAvailable=false): ÖNCE HUD="GAZ VER" vs koç="süzülüş" → SONRA koç===HUD==="STALL UYARISI (MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!"
-    * S3 stall: ÖNCE steep82=97/100, onGround=60/100, highLoss(101.8m)=67/100 "tamamlandı" → SONRA steep82 summary="", onGround=0/100 failed, highLoss=66/100 recovered_below_rubric (passed=false)
-    * B1 landing (#simRealism 2.3 s'de kapatıldı): ÖNCE orig 84/100 soft @ 23.451 s vs rec 77/100 hard @ 22.145 s (maxDiff=14.47) → SONRA events=["input","realism"], orig===rec (236 örnek, 23.451081993676805 s, 84/100 YUMUŞAK İNİŞ ✓, firstDiffRow=-1, maxDiff=6.49e-15)
-  - node --test tests/test_physics_e2e.mjs → exit 0 (62/62 PASS)
-  - node --test sim/sim_realism_validation.test.mjs sim/sim_controls.test.mjs → exit 0
-  - node --test sim/sim_vv.test.mjs sim/sim_field.test.mjs → exit 0
-  - node --test sim/sim_clock.test.mjs sim/sim_session.test.mjs → exit 0 (26/26 PASS)
-  - node --test sim/sim_scenarios.test.mjs sim/sim_renderer.test.mjs → exit 0 (29/29 PASS, T0 PASS)
-  - node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs O:\SuperNova\tests\test_physics_e2e.mjs O:\SuperNova\tests\test_scenarios_e2e.mjs → exit 0 (271/271 PASS)
+  - ÖNCE tarayıcı+Node probu (probe_r3_blocker.py --target O:\SuperNova --mode stall-only) → exit 0:
+    * A/B: armed=50.1525 N (available=true), disarmed=0 N (available=true HATA), arm-interlock=0 N (available=true HATA)
+    * UI: disarmed-neg (-21.3°, %100, 0.0 N), disarmed-pos (+19.3°, %100, 0.1 N), arm-interlock-neg (-31.7°, %100, 0.4 N), arm-interlock-pos (+41.7°, %100, 1.0 N) → 4/4 "GAZ VER!" (HATA)
+  - SONRA tam prob — çıkarılmış yeni r3 ZIP üzerinde (probe_r3_blocker.py --archive ...\release_candidate_v2.0_r3\SuperNova_CivilSim_v2.0.zip --mode full) → exit 0:
+    * A/B: armed=50.1525 N (available=true), disarmed=0 N (available=false), arm-interlock=0 N (available=false)
+    * S3 101.8 m kayıp: score=66, outcome=recovered_below_rubric, passed=false
+    * UI 7/7 PASS (coach===drawnHud, 0 hata): negative (-20.7°, %0, GAZ VER), positive (+18.6°, %0, GAZ VER), motor-off (+30.8°, %0, MOTORSUZ), disarmed-neg (-20.8°, %100, DISARMED, GAZ VER yok), disarmed-pos (+19.3°, %100, DISARMED, GAZ VER yok), arm-interlock-neg (-29.7°, %100, GAZ KİLİDİ, GAZ VER yok), arm-interlock-pos (+41.7°, %100, GAZ KİLİDİ, GAZ VER yok)
+    * 4 canlı iniş kaydı (temiz Chromium yeniden hesabı, 4/4 PASS): landing (223/223, 22.1445 s, hard, 77, hash 5d059e06962da118), landing-mode (236/236, 23.4516 s, soft, 84, hash 992f18081f042fef), landing-params (210/210, 20.8451 s, hard, 77, hash 81b5f5cbfbdb08b8), landing-failures (223/223, 22.1585 s, hard, 77, hash 7b4a9a5285c69cb4) — tümünde sameRows=true, freshProcessSame=true, csvOk=true, screenEqualsExport=true
+  - node --test --test-isolation=none O:\SuperNova\sim\sim_scenarios.test.mjs O:\SuperNova\sim\sim_field.test.mjs O:\SuperNova\sim\sim_renderer.test.mjs O:\SuperNova\sim\sim_session.test.mjs O:\SuperNova\sim\sim_clock.test.mjs O:\SuperNova\sim\sim_vv.test.mjs → exit 0 (75/75 PASS)
+  - node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs O:\SuperNova\tests\test_physics_e2e.mjs O:\SuperNova\tests\test_scenarios_e2e.mjs → exit 0 (272/272 PASS, T0 PASS)
   - python -B -m unittest discover -s O:\SuperNova\tests -p "test_field_launcher.py" -v → exit 0 (4/4 PASS)
   - python -B -m unittest discover -s O:\SuperNova\tests -p "test_civil_entrypoint_and_dist.py" -v → exit 0 (5/5 PASS)
   - python -B -m unittest discover -s O:\SuperNova\tests -p "test_e2e_fixture_isolation.py" -v → exit 0 (3/3 PASS)
   - python -B -m unittest discover -s O:\SuperNova\tests -p "test_rc_freshness.py" -v → exit 0 (5/5 PASS)
   - python -B -m unittest discover -s O:\SuperNova\tests -p "test_v11_lan_and_ukb.py" -v → exit 0 (11/11 PASS)
   - python -B -m unittest discover -s O:\SuperNova\tests -p "test_server_api.py" -v → exit 0 (19/19 PASS, cdn_violations=0)
-  - python -B O:\SuperNova\civil_dist.py --verify ...\release_candidate_v1.2_r2\SuperNova_CivilSim_v1.2.zip → exit 0 (ok=true, fileCount=25, errors=[])
+  - python -B O:\SuperNova\civil_dist.py --verify ...\release_candidate_v2.0_r3\SuperNova_CivilSim_v2.0.zip → exit 0 (ok=true, fileCount=25, errors=[])
 Koşulmayan gruplar / gerekçe / mevcut hata ile yeni regresyonun kanıtı = Gerçek SuperNova fiziksel ölçümleri (tartım/CG/itki sehpası/süzülme/pozitif-negatif stall uçuş verisi), bu makine dışındaki cihaz sınıfları (düşük güçlü iGPU, mobil/tablet, fiziksel ikinci LAN bilgisayarı, USB RC/gamepad) ve insan eğitmen pilot çalışması açık (OPEN) olarak bırakılmıştır.
-Kabul edilen karar + kanıt / açık iddia + eksik veri = Sürüm kararını bağımsız denetçi (@release-auditor) verir; S1/S2/S3/B1 yazılım engelleri önce/sonra kanıtlarıyla kapatıldı, fiziksel geçerleme (physicalValidationClosed=false) ve saha/eğitmen çalışmaları açık.
-Sıradaki tek somut işlem / önkoşul / ölçülebilir bitiş koşulu = Yeni r2 arşivinin (969918704958c476d68b8a8ba9527b7059a6067bc12daedc14a0d14d9acddd99) bağımsız @release-auditor tarafından denetlenmesi ve INDEPENDENT_RELEASE_AUDIT_REPORT_R2.md raporunun üretilmesi.
-Kaydı yazdıktan sonra oluşan salt belge farkı = HANDOFF.md Bölüm 7 İş 6 CHECKPOINT bloğu bu r2 CHECKPOINT bloğu ile güncellendi.
+Kabul edilen karar + kanıt / açık iddia + eksik veri = Sürüm kararını bağımsız denetçi verir; r2 denetiminde kalan tek yazılım engeli (DISARMED / WAITING_TO_DISARM güç kilidi uyarısı) önce/sonra kanıtlarıyla kapatıldı; fiziksel geçerleme (physicalValidationClosed=false) ve saha/eğitmen çalışmaları açık.
+Sıradaki tek somut işlem / önkoşul / ölçülebilir bitiş koşulu = Yeni r3 arşivinin (f251d97faf6919afbb74bee9c023f46e335396680b747b8355c3fbaf3312fccc) bağımsız denetçi tarafından sınanması ve sürüm kararının verilmesi (commit/push yalnızca kullanıcı isterse).
+Kaydı yazdıktan sonra oluşan salt belge farkı = HANDOFF.md Bölüm 7 bu v2.0 r3 CHECKPOINT bloğu ile güncellendi.
+```
+
+```
+CHECKPOINT — 2026-12-05 (SuperNova CivilSim v2.0 r4 — sim_rtx.py Cross-PC Fallback + USB RC AT9S Pro Dedicated Tab / Single-Flip Latched ARM / 3-Pos Mode / Universal Algıla + SuperNova v2 & v3 CAD Profiles/3D Models)
+Çalışılan dosya/konum = O:\SuperNova (dal: main, HEAD: 0118df24e89a8876f1ed70936977c2d1fa484c92 / v2.0 + r3/r4 çalışma kopyası değişiklikleri).
+Değişenler =
+  - sim_rtx.py & tests/test_field_launcher.py: pyserial/imu_web.py eksik PC'lerde otomatik sim_server.py (aygıtsız sivil kip) fallback, IPv4 127.0.0.1 bağlantı kontrolü, server_launch.log tanılama kaydı ve Brave/PATH tarayıcı bulma.
+  - sim/sim_controls.js, sim/sim_gamepad.js, sim/sim_controls_ui.js, sim/sim_ui.js: Oyun kolundan (PS5/Xbox) tamamen ayrık USB RC Kumanda (AT9S Pro / HID) kaynağı ve kalibrasyon sekmesi; saf RC etiketleri (CH1..CH8, SW1..SW8); CH5 varsayılan ARM ve eski localStorage otomatik geçişi; tek çevrimde anında DISARM olan mandallı HID/unipolar ARM anahtarı (+ armInvert desteği); analog/unipolar ve çift-buton (SW1+SW2) 3 konumlu uçuş modu; USB RC (10), Oyun Kolu (9) ve COM7 RC (6, 8 canlı kanal barı) tüm sekmelerde tek tıkla "Algıla"; sıfır gamepad bağlıyken virtual kipte getGamepads() yoklamasının 0 kalması (T1-F3-05 uyumu).
+  - sim/sim_airframe_calc.js, sim/sim_physics.js, sim/sim_renderer.js: cad/ görsellerinden SuperNova v2 (3.2 kg BWB beyaz-siyah kompozit · winglet · kısa V-kuyruk · 4S 6000 · 1100KV 9x6) ve SuperNova v3 (4.5 kg mat gri uzun menzil kompozit · ileri motor bomlu + sol nacelle GPS direkli V-kuyruk · 6S 8000 · 525KV 11x7) hazır profilleri ve prosedürel WebGL2 3D CAD mesh'leri (SuperNova v1 35-anahtar V&V manifestosu ve classic görünüm birebir korundu).
+  - README.md & testler (sim_airframe_calc.test.mjs, sim_renderer.test.mjs, sim_controls.test.mjs, sim_gamepad.test.mjs).
+Yeni sivil dağıtım arşivi (r2 & r3 korunarak ayrı dizinde) =
+  - Yol: C:\Users\yunus\.gemini\antigravity-cli\brain\8966debd-4fbb-433a-9a80-bab649282161\scratch\release_candidate_v2.0_r4\SuperNova_CivilSim_v2.0.zip
+  - archiveSha256: 7fbc9cd7e90da5058d90e161069d0dd248f822355b9bcff5f937feedc1fedd47
+  - treeSha256: 46d9a14ab9c0cf5607c3e7e6c55c0301519fe39e57ea88c2bcfb4345c0574380 (fileCount=25, verify ok=true, errors=[])
+Koşulan testler ve sonuçlar =
+  - node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs O:\SuperNova\tests\test_physics_e2e.mjs O:\SuperNova\tests\test_scenarios_e2e.mjs → exit 0 (289/289 PASS, T0/T15 ve V&V 35-anahtar manifestosu PASS)
+  - python -B -m unittest discover -s O:\SuperNova\tests -p "test_field_launcher.py" -v → exit 0 (7/7 PASS)
+  - python -B -m unittest discover -s O:\SuperNova\tests -p "test_civil_entrypoint_and_dist.py" -v → exit 0 (5/5 PASS)
+  - python -B -m unittest discover -s O:\SuperNova\tests -p "test_server_api.py" -v → exit 0 (19/19 PASS, cdn_violations=0, plainFlightController/ korundu)
+  - python -B -m unittest discover -s O:\SuperNova\tests -p "test_browser_e2e.py" -v → 55/56 PASS, ardından T1-F3-05 (getGamepads virtual-mode 0-poll + Gamepad etiketi) düzeltilip test_T1_F3_05 tekil doğrulandı → 1/1 PASS (56/56 yeşil; WebGL2 RTX 5080 60.0 FPS)
+  - Playwright duman testleri: smoke_usb_rc_tab.py (PASS: tek çevrim ARM->DISARM, çift-buton & unipolar 3-konumlu mod, tüm sekmelerde Algıla, 0 oyun kolu terimi) ve smoke_supernova_v2_v3.py (PASS: SuperNova v2 & v3 profilleri + Hangar kamerası, 0 uyarı, 0 hata)
+Açık işler = Fiziksel uçuş/tezgâh V&V ölçümleri (physicalValidationClosed=false) açık; git commit/push yalnızca kullanıcı onayıyla yapılacak.
+```
+
+```
+CHECKPOINT — 2026-12-21 (SuperNova v2.0 Final Release Hygiene + Dual-ESP32 Wireless Bridge Docs + Calibration/LimitAudit Stabilization)
+Çalışılan dosya/konum = O:\SuperNova (dal: main, HEAD: 0118df24e89a8876f1ed70936977c2d1fa484c92; commit/push yapılmadı).
+Kilitli plainFlightController/ doğrulaması = 88 izlenen dosya, 0 değişiklik, SHA-256 = 22e48c271e7c55ed0026cdb571ac63085fea4c942643b25a49af0a732291c531.
+Doğrulanmış çift-ESP32 kablosuz köprü (firmware_wifi/README.md) =
+  - Kart 1: ESP32-S3-DevKitC-1 N16R8 (`firmware_wifi/PlainFlightController`, `-DSUPERNOVA_UART_RELAY=1`), `Serial1` TX=`GPIO39` (`SERIAL_PORT_2_TX`, Octal PSRAM GPIO33-37 korunur), RX=`GPIO21`, `500000 baud` 8N1; MPU6050 I2C `GPIO9/10`; R8EF SBUS `GPIO18` (`Serial2`); PWM 1-8 `GPIO1,2,4,5,6,7,15,16`; ADC `GPIO8`; WS2812 `GPIO48`.
+  - Kart 2: ESP32-WROOM-32D (`firmware_wifi/PlainFlightController/extras/UartWifiRelay/UartWifiRelay.ino`), `Serial2` RX2=`GPIO16` <- S3 GPIO39, TX2=`GPIO17` -> S3 GPIO21, `500000 baud` 8N1; SoftAP `SuperNova-FC` / `12345678`, TCP `192.168.4.1:14550`, `WIFI_POWER_8_5dBm`.
+  - Ortak ESC BEC `5.17 V` (5V + GND) besleme; GCS bağlantısı: `python imu_web.py wifi` (ve USB yokken otomatik fallback).
+Kod, test & depo düzeni değişiklikleri =
+  - sim/sim_physics.js: `computePerformanceMetrics()` içinde `limitAudit` nesnesi ayrıştırılıp sayısal `limitViolationCount` olarak döndürüldü (`[T2-F12-02]` tüm metrikler sonlu sayı sözleşmesi geri sağlandı).
+  - sim/sim_calibration.js & sim/sim_calibration.test.mjs: CSV ayrıştırıcısında `;` vs `,` ayırıcı otomatik algılama (`detectCsvDelimiter`) düzeltildi (Türkçe/Avrupa `,` ondalıklı `;` CSV desteği) ve 5 birim testi eklendi (C_THEORETICAL, CSV/JSON gidiş-dönüş, A_CALIBRATED, B_HYBRID pervane uyuşmazlığı koruması, 4 pil kimyası + bağımsız güç aktarma `limitAudit`).
+  - tests/e2e_lib.py: `check_plain_flight_controller_protection()` mtime taraması gitignored Arduino `build/` derleme önbelleğini dışlayacak şekilde düzeltildi (88 izlenen dosya mtime + `git status --porcelain` koruması eksiksiz sürer).
+  - .gitignore: `build_wifi/`, `firmware_wifi/**/build/`, `deliverables/`, `*.mp4`, `Edit/`, `YunusEmirGemici_*.pdf`, `BLM3007*.docx`, `SuperNova_Malzeme_Listesi*.xlsx`, `Proje Poster A4.pdf`, `SuperNova_Proje_Poster_A4.pdf`, `Grup_13_*.{docx,pdf,pptx}` dışlandı; tüm kullanıcı/ders/video dosyaları diskte dokunulmadan korundu.
+  - firmware_wifi/README.md, README.md, HANDOFF.md güncellendi; v2.0 üst-sürüm regex taraması (`\bv2\.[1-9]\b`) 0 eşleşme.
+Koşulan testler ve sonuçlar =
+  - node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs -> 221/221 PASS (15 dosya)
+  - node O:\SuperNova\tests\test_physics_e2e.mjs -> 62/62 PASS
+  - node O:\SuperNova\tests\test_scenarios_e2e.mjs -> 11/11 PASS (Toplam Node: 294/294 PASS)
+  - Python unittest (6 paket: field_launcher 7, civil_entrypoint_and_dist 5, e2e_fixture_isolation 3, rc_freshness 6, v11_lan_and_ukb 11, server_api 19) -> 51/51 PASS
+  - civil_dist.py: 25 dosya mühürlü sivil dağıtım sözleşmesi ve pyserial-siz başlangıç PASS.
+```
+
+```
+CHECKPOINT — 2026-12-24 (Fiziksel Sergi Kasası + Medya/Doküman/Depo Güncelleme Dalgası)
+Çalışılan dosya/konum = O:\SuperNova (dal: main, HEAD: 0118df24e89a8876f1ed70936977c2d1fa484c92; commit/push yapılmadı).
+Kırmızı çizgi / plainFlightController/ durumu = 88 izlenen dosya, 0 değişiklik (`git status --short -- plainFlightController/` ve `git diff --stat -- plainFlightController/` boş).
+Tamamlanan fiziksel sergi kasası özeti =
+  - `604 × 468 mm` twin-motor BWB V-kuyruk statik sergi kasası (motorsuz/servosuz), `17/17` watertight STL (`fits_256_bed: true`), `10/10` elektronik mockup `0.000 mm³` çakışma (`cad/exhibition_enclosure/cad_manifest.json`, en yüksek `JST_Balance_Plug: 0.0001 mm³`).
+  - IP2X `≤2.4 mm` havalandırma panjurları, `3× 2.2×12 mm` WS2812 LED gözlem yarığı, çift `Ø3.3 mm` 90°-V `R8EF` anten çıkış tüpü, `12× Ø6×3 mm` neodyum mıknatıs yuvası, multimetreyle doğrulanan `XL4015 = 5.17 V` çıkış.
+6-plaka X1C + 2× P2S hibrit PLA/PETG üretim toplamları =
+  - Toplam: `757.37 g` (`614.18 g PLA` + `143.19 g PETG`), `1374 dk` (`22h 54m`).
+  - Plate 1 (P2S #1, Siyah PLA): `242 dk` (`4h 01m`) · `164.45 g`
+  - Plate 2 (P2S #1, Siyah PETG, `0.28 mm`, `222` katman, `tree_slim`, PLA-matched): `306 dk` (`5h 05m`) · `143.19 g`
+  - Plate 3 (P2S #2, Beyaz PLA): `223 dk` (`3h 43m`) · `150.26 g`
+  - Plate 4 (P2S #2, Beyaz PLA): `283 dk` (`4h 43m`) · `112.34 g`
+  - Plate 5 (X1C, Beyaz PLA): `116 dk` (`1h 55m`) · `87.97 g`
+  - Plate 6 (X1C, Beyaz PLA, `tree_slim`): `204 dk` (`3h 23m`) · `99.16 g`
+Kesin varlık yolları =
+  - Dilimlenmiş dosyalar: `X1_Carbon/`, `P2S/` (dahil `P2S/Plate2_Fuselage_Rear_PETG.gcode.3mf`)
+  - CAD / kılavuz / renderlar: `cad/exhibition_enclosure/`, `cad/exhibition_enclosure/docs/X1C_VE_P2S_BASKI_VE_MONTAJ_REHBERI.md`, `cad/exhibition_enclosure/renders/`
+  - Gerçek donanım & montaj medyası: `Plate1ve2.jpeg`, `SonHalVİdeo.mp4`
+  - Final teslim paketi (paralel medya/sunum/rapor dalgası tarafından güncelleniyor): `proje/` (`SuperNova_Kablosuz_IMU_Demo_Final.mp4`, `SuperNova_Sunum_V2_1/`, poster, rapor)
+Güncellenen belgeler / `.gitignore` = `README.md` (sergi kasası özeti, 6-plaka hibrit PLA/PETG tablosu, dizin indeksi), `HANDOFF.md` (bu checkpoint), `.gitignore` (`result.json`, `.pytest_cache/`, `*.tmp` eklendi; mevcut `deliverables/`, `proje/`, `*.mp4` kuralları korundu; `X1_Carbon/`, `P2S/`, `cad/`, `Plate1ve2.jpeg` görünür durumda).
+Koşulan regresyon kontrolleri =
+  - `node --test --test-isolation=none O:\SuperNova\sim\*.test.mjs` → `221/221 PASS` (`13` suite, `0` fail, `0` skip, `18.5 s`)
+  - Python `unittest` (`pytest` kurulu değil, `No module named pytest`) → `51/51 PASS` (`test_civil_entrypoint_and_dist` 5, `test_e2e_fixture_isolation` 3, `test_field_launcher` 7, `test_rc_freshness` 6, `test_v11_lan_and_ukb` 11, `test_server_api` 19)
+  - `git status --short -- plainFlightController/` → `0` değişiklik (`88` izlenen dosya temiz)
+```
+
+
+```
+CHECKPOINT — 2026-12-28 (v2.0 Görsel Kalite, Senkron Kayıt İnceleme & Bağımsız Sivil Paket Doğrulaması)
+Çalışılan konum = O:\SuperNova\SuperNova_UKB-Simulator (dal: main, taban HEAD: 0118df24e89a8876f1ed70936977c2d1fa484c92; commit/push/merge/tag yapılmadı).
+Kırmızı çizgi / mühür =
+  - 110/110 korunan dosya SHA-256 eşleşmesi (0 uyumsuzluk).
+  - plainFlightController/ -> 0 değişiklik.
+  - AIRFIELD_MAPS.classic (mapStyle=0, modernShading=0) dokunulmadı (Hangar piksel farkı 0.0, Chase piksel farkı 0.0068).
+  - Sürüm kilidi: yalnız v2.0; bağımsız sivil ZIP içinde 0 yasaklı üst-sürüm eşleşmesi.
+Değiştirilen depo dosyaları =
+  - civil_dist.py, sim/sim_session.js, sim/sim_session.test.mjs, sim/sim_renderer.js, sim/sim_renderer.test.mjs,
+    sim/sim_audio.js, sim/sim_audio.test.mjs, sim/sim_debrief.js, sim/sim_ui.js, sim/sim_styles.css,
+    tests/bench_hardware_classes.py, tests/test_civil_entrypoint_and_dist.py, HANDOFF.md.
+Öne çıkan teknik düzeltmeler =
+  - Paketleme sürüm kilidi (civil_dist.py) ve 25 dosyalık sivil dağıtım sözleşmesi testi.
+  - Kayıt oynatma (sim_session.js) null boşlukların ve gerçek 0 değerlerinin korunması, açı sarma güvenliği, olay listesi.
+  - Gökyüzü bulut dikiş hatasının giderilmesi (sıfırsız hash + döndürülmüş FBM), dünya-uzayı bulut gölgeleri, malzeme ayrımı (EPS köpük, lastik temas AO, kanopi, metal, mat kuru asfalt + isteğe bağlı görsel ıslak pist), kaya tabakalı/karlı vadi dağları, daraltılmış Hangar gölge frustumu (halfExtent=10, near/far 80/200) ve döndürülmüş 9 noktalı PCF çekirdeği, deterministik sceneTimeS + resetTemporalState, HUD çözünürlüğünden ayrılmış renderScale, WebGL context loss/recovery ve inceleme kamerası modları (orbit/free).
+  - Senkron kayıt inceleme arayüzü (sim_debrief.js, sim_ui.js): tek-RAF izolasyonu, gerçek DOM gösterge eşlemesi, kayıtsız alanlarda '—' gösterimi, bozuk dosya içe aktarmada aktif oturumun korunması, karşılaştırma ortak aralık grafiği ve legacy headless mock uyumluluğu.
+  - Ses modülü (sim_audio.js): kamera moduna bağlı kazanç/filtreleme, eksik AudioContext koruması ve dispose.
+  - Donanım benchmark aracı (tests/bench_hardware_classes.py): çözünürlük/DPR/warmup/runs/map parametreleri ve medyan özet raporlaması.
+Doğrulanmış test sonuçları =
+  - py_compile -> PASS
+  - node --test --test-isolation=none sim/*.test.mjs (15 paket) -> 226/226 PASS
+  - node tests/test_physics_e2e.mjs -> 62/62 PASS
+  - node tests/test_scenarios_e2e.mjs -> 11/11 PASS
+  - Python unittest (6 paket: civil_entrypoint_and_dist, e2e_fixture_isolation, field_launcher, rc_freshness, v11_lan_and_ukb, server_api) -> 52/52 PASS (ilk koşuda tek seferlik WinError 10053 soket hatası; yeniden koşuda 52/52 OK).
+  - Bağımsız sivil ZIP (25 dosya, SHA-256: 2751f11e4dc9afb247f61f77bf7dd5ca1e1e89482424aa548746d44aa888fe2d, treeSha256: 5794fbfcc5630abe455066ebae7ebe8ad5c680eb7d22d3bf40db9beb408a05ce) açılmış kopya Playwright E2E -> 11/11 PASS (WEBGL_lose_context geri kazanımı, bozuk JSON koruması, A->B->A, 20x stres, 12 sivil ders, 0 konsol/sayfa hatası, 0 harici istek).
+Performans özeti (RTX 5080 Laptop GPU, D3D11) =
+  - 1280x800 modern advanced: 60.31 FPS ortalama, 59.88 p50 FPS, 16.7 ms p95, gl_error=0 (drawing_buffer 843x366).
+  - 2560x1600 modern advanced (10s warmup + 3x60s medyan): 59.99 FPS ortalama, 59.88 p50 FPS, 16.7 ms p95, 16.8 ms p99, 33.4 ms max gap, gl_error=0 (drawing_buffer 843x458).
+  - 2560x1600 marmara_kulliye advanced (10s): 60.06 FPS ortalama, 16.7 ms p95, gl_error=0.
+  - 2560x1600 valley advanced (10s): 60.02 FPS ortalama, 16.7 ms p95, gl_error=0.
+  - 1280x800 SwiftShader CPU advanced: 23.77 FPS ortalama, 29.94 p50 FPS, 150.0 ms max gap, gl_error=0.
+Açık bırakılan saha/donanım kalemleri =
+  - Fiziksel uçak uçuş/rüzgar tüneli doğrulaması, düşük güçlü iGPU dizüstü ölçümü, mobil/tablet tarayıcı ölçümü, fiziksel ikinci LAN bilgisayarı, fiziksel USB/SBUS uçtan uca gecikme, insan eğitmen/öğrenci pilot çalışması, 30 dk termal dayanım testi.
 ```

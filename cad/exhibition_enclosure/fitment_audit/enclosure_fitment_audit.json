@@ -1,0 +1,2450 @@
+{
+  "schema_version": "1.0.0",
+  "verdict": "PASS",
+  "elapsed_seconds": 3.33,
+  "audited_directory": "O:\\SuperNova\\cad\\exhibition_enclosure\\stl",
+  "bom_file": "O:\\SuperNova\\cad\\exhibition_enclosure\\fitment_audit\\module_bom_dimensions.json",
+  "voxel_pitch_mm": 2.0,
+  "summary": {
+    "total_parts": 17,
+    "topology_all_pass": true,
+    "build_volume_256_all_pass": true,
+    "x1c_exclusion_hard_fails": 0,
+    "x1c_exclusion_offset_warnings": 0,
+    "housing_body_bays_found": 8,
+    "housing_lid_cavities_found": 2,
+    "housing_tray_bays_found": 1,
+    "total_body_cavity_volume_cm3": 1256.08,
+    "total_lid_dome_volume_cm3": 364.79,
+    "total_effective_housing_volume_cm3": 1328.59,
+    "required_mode_a_volume_cm3": 407.24,
+    "required_mode_b_perfboard_volume_cm3": 516.17,
+    "mode_a_standard_fit_pass": true,
+    "mode_a_low_profile_fit_pass": true,
+    "mode_b_perfboard_fit_pass": true,
+    "dielectric_wall_2mm_pass": true,
+    "power_avionics_bay_isolated": true
+  },
+  "hard_blockers": [],
+  "warnings": [],
+  "lid_to_body_pairings": {
+    "01_Fuselage_Front::bay_1": {
+      "lid_bay_id": "03_Hatch_Front_Battery::bay_1",
+      "lid_part_name": "03_Hatch_Front_Battery",
+      "lid_dome_inscribed_mm": [
+        64.0,
+        50.0,
+        10.0
+      ],
+      "added_headroom_z_mm": 8.0,
+      "lid_volume_cm3": 60.31
+    },
+    "02_Fuselage_Rear::bay_1": {
+      "lid_bay_id": "04_Canopy_Rear_Avionics::bay_1",
+      "lid_part_name": "04_Canopy_Rear_Avionics",
+      "lid_dome_inscribed_mm": [
+        84.0,
+        68.0,
+        14.0
+      ],
+      "added_headroom_z_mm": 12.0,
+      "lid_volume_cm3": 304.48
+    }
+  },
+  "wall_and_isolation_audit": {
+    "min_dielectric_wall_req_mm": 2.0,
+    "min_bottom_solder_pin_airgap_req_mm": 3.0,
+    "body_bay_walls": [
+      {
+        "bay_id": "01_Fuselage_Front::bay_1",
+        "min_wall_mm": 2.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 8.0,
+        "median_floor_mm": 4.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "01_Fuselage_Front::bay_2",
+        "min_wall_mm": 2.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 4.0,
+        "median_floor_mm": 12.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "01_Fuselage_Front::bay_3",
+        "min_wall_mm": 2.0,
+        "p05_wall_mm": 2.0,
+        "median_wall_mm": 2.0,
+        "median_floor_mm": 4.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "02_Fuselage_Rear::bay_1",
+        "min_wall_mm": 4.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 16.0,
+        "median_floor_mm": 14.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "02_Fuselage_Rear::bay_2",
+        "min_wall_mm": 4.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 42.0,
+        "median_floor_mm": 6.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "02_Fuselage_Rear::bay_3",
+        "min_wall_mm": 4.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 42.0,
+        "median_floor_mm": 6.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "02_Fuselage_Rear::bay_4",
+        "min_wall_mm": 2.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 32.0,
+        "median_floor_mm": 30.0,
+        "meets_2mm_dielectric_req": true
+      },
+      {
+        "bay_id": "02_Fuselage_Rear::bay_5",
+        "min_wall_mm": 2.0,
+        "p05_wall_mm": 4.0,
+        "median_wall_mm": 30.0,
+        "median_floor_mm": 30.0,
+        "meets_2mm_dielectric_req": true
+      }
+    ],
+    "insulated_tray_audit": [
+      {
+        "bay_id": "13_Avionics_Insulated_Tray::bay_1",
+        "recess_bbox_mm": [
+          106.0,
+          74.0,
+          8.0
+        ],
+        "recess_inscribed_mm": [
+          28.0,
+          68.0,
+          4.0
+        ],
+        "recess_volume_cm3": 41.9,
+        "floor_thickness_mm": 2.0,
+        "fits_70x90_perfboard_xy": false,
+        "has_3mm_solder_pin_airgap_depth": true
+      }
+    ]
+  },
+  "fitment_checks": {
+    "mode_a_modular_with_lid_headroom": {
+      "all_modules_fit": true,
+      "fitted_count": 9,
+      "total_count": 9,
+      "power_and_avionics_isolated": true,
+      "mixed_power_avionics_bays": [],
+      "bay_utilization": [
+        {
+          "bay_id": "01_Fuselage_Front::bay_1",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 712.71,
+          "remaining_free_cm3": 520.1,
+          "effective_max_inscribed_mm": [
+            102.0,
+            52.0,
+            46.0
+          ],
+          "assigned_groups": [
+            "power_isolated"
+          ]
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_2",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 2.56,
+          "remaining_free_cm3": 2.56,
+          "effective_max_inscribed_mm": [
+            8.0,
+            20.0,
+            14.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_3",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 1.54,
+          "remaining_free_cm3": 1.54,
+          "effective_max_inscribed_mm": [
+            4.0,
+            48.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_1",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 588.55,
+          "remaining_free_cm3": 360.79,
+          "effective_max_inscribed_mm": [
+            112.0,
+            72.0,
+            52.0
+          ],
+          "assigned_groups": [
+            "avionics"
+          ]
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_2",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_3",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_4",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.63,
+          "remaining_free_cm3": 5.63,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_5",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.6,
+          "remaining_free_cm3": 5.6,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        }
+      ],
+      "placements": [
+        {
+          "module_id": "battery_exhibition_3s_lipo",
+          "name": "Exhibition Bench LiPo Battery Pack (3S 1500-2200 mAh) + XT60 & JST-XH Balance Lead",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "required_volume_cm3": 143.64,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "local_pos_mm": [
+            -103.0,
+            -22.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_s3_devkitc_1_n16r8",
+          "name": "ESP32-S3-DevKitC-1 (N16R8 / WROOM-1U)",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            72.0,
+            31.0,
+            35.0
+          ],
+          "required_volume_cm3": 78.12,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            72.0,
+            31.0,
+            35.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_wroom_32d_wifi_relay",
+          "name": "ESP32-WROOM-32D DevKit (Onboard PCB Antenna)",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            60.0,
+            30.5,
+            34.0
+          ],
+          "required_volume_cm3": 62.22,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            60.0,
+            30.5,
+            34.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -6.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "wire_harness_and_insulated_bus",
+          "name": "Enclosed Interconnect Wire Harness + Insulated 5V/GND Bus (2x WAGO 221-415 or Heat-Shrunk Bus)",
+          "bay_group": "avionics_routing",
+          "required_mm": [
+            65.0,
+            40.0,
+            15.0
+          ],
+          "required_volume_cm3": 39.0,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            65.0,
+            40.0,
+            15.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -6.0,
+            38.0
+          ]
+        },
+        {
+          "module_id": "radiolink_r8ef_receiver",
+          "name": "RadioLink R8EF 8-Channel 2.4 GHz SBUS Receiver",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "required_volume_cm3": 25.53,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            40.0
+          ]
+        },
+        {
+          "module_id": "power_bec_5v_regulator",
+          "name": "External 5V UBEC / Switching BEC Regulator (5.17 V Measured)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            73.0,
+            23.0,
+            12.0
+          ],
+          "required_volume_cm3": 20.15,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            73.0,
+            23.0,
+            12.0
+          ],
+          "local_pos_mm": [
+            -89.0,
+            -26.0,
+            32.0
+          ]
+        },
+        {
+          "module_id": "xt60_connector_pair",
+          "name": "Amass XT60H Insulated Male/Female Power Connector Pair",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            64.0,
+            20.0,
+            12.5
+          ],
+          "required_volume_cm3": 16.0,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            64.0,
+            20.0,
+            12.5
+          ],
+          "local_pos_mm": [
+            41.0,
+            -38.0,
+            6.0
+          ]
+        },
+        {
+          "module_id": "mpu6050_gy521_imu",
+          "name": "MPU6050 / GY-521 6-Axis IMU Breakout",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            23.0,
+            18.0,
+            30.0
+          ],
+          "required_volume_cm3": 12.42,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            18.0,
+            30.0
+          ],
+          "local_pos_mm": [
+            -47.0,
+            -6.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "power_isolation_switch",
+          "name": "Exhibition Main Power Cutoff Switch (KCD1-101 Mini Rocker or MTS-102 Toggle)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            23.0,
+            17.0,
+            26.0
+          ],
+          "required_volume_cm3": 10.17,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            17.0,
+            26.0
+          ],
+          "local_pos_mm": [
+            47.0,
+            8.0,
+            4.0
+          ]
+        }
+      ]
+    },
+    "mode_a_modular_tub_only": {
+      "all_modules_fit": true,
+      "fitted_count": 9,
+      "total_count": 9,
+      "power_and_avionics_isolated": true,
+      "mixed_power_avionics_bays": [],
+      "bay_utilization": [
+        {
+          "bay_id": "01_Fuselage_Front::bay_1",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 708.74,
+          "remaining_free_cm3": 516.14,
+          "effective_max_inscribed_mm": [
+            102.0,
+            52.0,
+            46.0
+          ],
+          "assigned_groups": [
+            "power_isolated"
+          ]
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_2",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 2.56,
+          "remaining_free_cm3": 2.56,
+          "effective_max_inscribed_mm": [
+            8.0,
+            20.0,
+            14.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_3",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 1.54,
+          "remaining_free_cm3": 1.54,
+          "effective_max_inscribed_mm": [
+            4.0,
+            48.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_1",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 520.01,
+          "remaining_free_cm3": 292.25,
+          "effective_max_inscribed_mm": [
+            112.0,
+            72.0,
+            52.0
+          ],
+          "assigned_groups": [
+            "avionics"
+          ]
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_2",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_3",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_4",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.63,
+          "remaining_free_cm3": 5.63,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_5",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.6,
+          "remaining_free_cm3": 5.6,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        }
+      ],
+      "placements": [
+        {
+          "module_id": "battery_exhibition_3s_lipo",
+          "name": "Exhibition Bench LiPo Battery Pack (3S 1500-2200 mAh) + XT60 & JST-XH Balance Lead",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "required_volume_cm3": 143.64,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "local_pos_mm": [
+            -103.0,
+            -22.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_s3_devkitc_1_n16r8",
+          "name": "ESP32-S3-DevKitC-1 (N16R8 / WROOM-1U)",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            72.0,
+            31.0,
+            35.0
+          ],
+          "required_volume_cm3": 78.12,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            72.0,
+            31.0,
+            35.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_wroom_32d_wifi_relay",
+          "name": "ESP32-WROOM-32D DevKit (Onboard PCB Antenna)",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            60.0,
+            30.5,
+            34.0
+          ],
+          "required_volume_cm3": 62.22,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            60.0,
+            30.5,
+            34.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -6.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "wire_harness_and_insulated_bus",
+          "name": "Enclosed Interconnect Wire Harness + Insulated 5V/GND Bus (2x WAGO 221-415 or Heat-Shrunk Bus)",
+          "bay_group": "avionics_routing",
+          "required_mm": [
+            65.0,
+            40.0,
+            15.0
+          ],
+          "required_volume_cm3": 39.0,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            65.0,
+            40.0,
+            15.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -6.0,
+            38.0
+          ]
+        },
+        {
+          "module_id": "radiolink_r8ef_receiver",
+          "name": "RadioLink R8EF 8-Channel 2.4 GHz SBUS Receiver",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "required_volume_cm3": 25.53,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            40.0
+          ]
+        },
+        {
+          "module_id": "power_bec_5v_regulator",
+          "name": "External 5V UBEC / Switching BEC Regulator (5.17 V Measured)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            73.0,
+            23.0,
+            12.0
+          ],
+          "required_volume_cm3": 20.15,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            73.0,
+            23.0,
+            12.0
+          ],
+          "local_pos_mm": [
+            -89.0,
+            -26.0,
+            32.0
+          ]
+        },
+        {
+          "module_id": "xt60_connector_pair",
+          "name": "Amass XT60H Insulated Male/Female Power Connector Pair",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            64.0,
+            20.0,
+            12.5
+          ],
+          "required_volume_cm3": 16.0,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            64.0,
+            20.0,
+            12.5
+          ],
+          "local_pos_mm": [
+            41.0,
+            -38.0,
+            6.0
+          ]
+        },
+        {
+          "module_id": "mpu6050_gy521_imu",
+          "name": "MPU6050 / GY-521 6-Axis IMU Breakout",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            23.0,
+            18.0,
+            30.0
+          ],
+          "required_volume_cm3": 12.42,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            18.0,
+            30.0
+          ],
+          "local_pos_mm": [
+            -47.0,
+            -6.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "power_isolation_switch",
+          "name": "Exhibition Main Power Cutoff Switch (KCD1-101 Mini Rocker or MTS-102 Toggle)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            23.0,
+            17.0,
+            26.0
+          ],
+          "required_volume_cm3": 10.17,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            17.0,
+            26.0
+          ],
+          "local_pos_mm": [
+            47.0,
+            8.0,
+            4.0
+          ]
+        }
+      ]
+    },
+    "mode_a_low_profile_with_lid_headroom": {
+      "all_modules_fit": true,
+      "fitted_count": 9,
+      "total_count": 9,
+      "power_and_avionics_isolated": true,
+      "mixed_power_avionics_bays": [],
+      "bay_utilization": [
+        {
+          "bay_id": "01_Fuselage_Front::bay_1",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 712.71,
+          "remaining_free_cm3": 526.06,
+          "effective_max_inscribed_mm": [
+            102.0,
+            52.0,
+            46.0
+          ],
+          "assigned_groups": [
+            "power_isolated"
+          ]
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_2",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 2.56,
+          "remaining_free_cm3": 2.56,
+          "effective_max_inscribed_mm": [
+            8.0,
+            20.0,
+            14.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_3",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 1.54,
+          "remaining_free_cm3": 1.54,
+          "effective_max_inscribed_mm": [
+            4.0,
+            48.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_1",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 588.55,
+          "remaining_free_cm3": 434.76,
+          "effective_max_inscribed_mm": [
+            112.0,
+            72.0,
+            52.0
+          ],
+          "assigned_groups": [
+            "avionics"
+          ]
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_2",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_3",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_4",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.63,
+          "remaining_free_cm3": 5.63,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_5",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.6,
+          "remaining_free_cm3": 5.6,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        }
+      ],
+      "placements": [
+        {
+          "module_id": "battery_exhibition_3s_lipo",
+          "name": "Exhibition Bench LiPo Battery Pack (3S 1500-2200 mAh) + XT60 & JST-XH Balance Lead",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "required_volume_cm3": 143.64,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "local_pos_mm": [
+            -103.0,
+            -22.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_s3_devkitc_1_n16r8",
+          "name": "ESP32-S3-DevKitC-1 (N16R8 / WROOM-1U)",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            72.0,
+            31.0,
+            22.0
+          ],
+          "required_volume_cm3": 49.1,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            72.0,
+            31.0,
+            22.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_wroom_32d_wifi_relay",
+          "name": "ESP32-WROOM-32D DevKit (Onboard PCB Antenna)",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            60.0,
+            30.5,
+            20.0
+          ],
+          "required_volume_cm3": 36.6,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            60.0,
+            30.5,
+            20.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -6.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "radiolink_r8ef_receiver",
+          "name": "RadioLink R8EF 8-Channel 2.4 GHz SBUS Receiver",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "required_volume_cm3": 25.53,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -6.0,
+            24.0
+          ]
+        },
+        {
+          "module_id": "wire_harness_and_insulated_bus",
+          "name": "Enclosed Interconnect Wire Harness + Insulated 5V/GND Bus (2x WAGO 221-415 or Heat-Shrunk Bus)",
+          "bay_group": "avionics_routing",
+          "required_mm": [
+            60.0,
+            35.0,
+            12.0
+          ],
+          "required_volume_cm3": 25.2,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            60.0,
+            35.0,
+            12.0
+          ],
+          "local_pos_mm": [
+            -105.0,
+            -42.0,
+            26.0
+          ]
+        },
+        {
+          "module_id": "power_bec_5v_regulator",
+          "name": "External 5V UBEC / Switching BEC Regulator (5.17 V Measured)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            65.0,
+            23.0,
+            12.0
+          ],
+          "required_volume_cm3": 17.94,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            65.0,
+            23.0,
+            12.0
+          ],
+          "local_pos_mm": [
+            41.0,
+            -38.0,
+            6.0
+          ]
+        },
+        {
+          "module_id": "xt60_connector_pair",
+          "name": "Amass XT60H Insulated Male/Female Power Connector Pair",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            55.0,
+            20.0,
+            12.5
+          ],
+          "required_volume_cm3": 13.75,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            55.0,
+            20.0,
+            12.5
+          ],
+          "local_pos_mm": [
+            47.0,
+            8.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "mpu6050_gy521_imu",
+          "name": "MPU6050 / GY-521 6-Axis IMU Breakout",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            23.0,
+            38.0,
+            14.0
+          ],
+          "required_volume_cm3": 12.24,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            38.0,
+            14.0
+          ],
+          "local_pos_mm": [
+            -47.0,
+            -6.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "power_isolation_switch",
+          "name": "Exhibition Main Power Cutoff Switch (KCD1-101 Mini Rocker or MTS-102 Toggle)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            23.0,
+            17.0,
+            22.0
+          ],
+          "required_volume_cm3": 8.6,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            17.0,
+            22.0
+          ],
+          "local_pos_mm": [
+            41.0,
+            2.0,
+            16.0
+          ]
+        }
+      ]
+    },
+    "mode_b_70x90_perfboard_with_lid_headroom": {
+      "all_modules_fit": true,
+      "fitted_count": 7,
+      "total_count": 7,
+      "power_and_avionics_isolated": false,
+      "mixed_power_avionics_bays": [
+        "01_Fuselage_Front::bay_1"
+      ],
+      "bay_utilization": [
+        {
+          "bay_id": "01_Fuselage_Front::bay_1",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 712.71,
+          "remaining_free_cm3": 458.9,
+          "effective_max_inscribed_mm": [
+            102.0,
+            52.0,
+            46.0
+          ],
+          "assigned_groups": [
+            "avionics",
+            "power_isolated"
+          ]
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_2",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 2.56,
+          "remaining_free_cm3": 2.56,
+          "effective_max_inscribed_mm": [
+            8.0,
+            20.0,
+            14.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "01_Fuselage_Front::bay_3",
+          "part_name": "01_Fuselage_Front",
+          "affinity": "power_isolated",
+          "effective_volume_cm3": 1.54,
+          "remaining_free_cm3": 1.54,
+          "effective_max_inscribed_mm": [
+            4.0,
+            48.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_1",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 588.55,
+          "remaining_free_cm3": 321.67,
+          "effective_max_inscribed_mm": [
+            112.0,
+            72.0,
+            52.0
+          ],
+          "assigned_groups": [
+            "avionics"
+          ]
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_2",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_3",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 6.0,
+          "remaining_free_cm3": 6.0,
+          "effective_max_inscribed_mm": [
+            20.0,
+            30.0,
+            10.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_4",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.63,
+          "remaining_free_cm3": 5.63,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        },
+        {
+          "bay_id": "02_Fuselage_Rear::bay_5",
+          "part_name": "02_Fuselage_Rear",
+          "affinity": "avionics",
+          "effective_volume_cm3": 5.6,
+          "remaining_free_cm3": 5.6,
+          "effective_max_inscribed_mm": [
+            24.0,
+            8.0,
+            8.0
+          ],
+          "assigned_groups": []
+        }
+      ],
+      "placements": [
+        {
+          "module_id": "soldered_perfboard_carrier",
+          "name": "Existing Soldered Copper Perfboard / Delikli Pertinaks Carrier (70x90 mm)",
+          "bay_group": "avionics_logic",
+          "required_mm": [
+            92.0,
+            72.0,
+            36.0
+          ],
+          "required_volume_cm3": 238.46,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            92.0,
+            72.0,
+            36.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "battery_exhibition_3s_lipo",
+          "name": "Exhibition Bench LiPo Battery Pack (3S 1500-2200 mAh) + XT60 & JST-XH Balance Lead",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "required_volume_cm3": 143.64,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            135.0,
+            38.0,
+            28.0
+          ],
+          "local_pos_mm": [
+            -103.0,
+            -22.0,
+            4.0
+          ]
+        },
+        {
+          "module_id": "esp32_wroom_32d_wifi_relay",
+          "name": "ESP32-WROOM-32D DevKit (Onboard PCB Antenna)",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            60.0,
+            30.5,
+            34.0
+          ],
+          "required_volume_cm3": 62.22,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            60.0,
+            30.5,
+            34.0
+          ],
+          "local_pos_mm": [
+            47.0,
+            8.0,
+            6.0
+          ]
+        },
+        {
+          "module_id": "radiolink_r8ef_receiver",
+          "name": "RadioLink R8EF 8-Channel 2.4 GHz SBUS Receiver",
+          "bay_group": "avionics_rf",
+          "required_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "required_volume_cm3": 25.53,
+          "fits": true,
+          "assigned_bay": "02_Fuselage_Rear::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            74.0,
+            23.0,
+            15.0
+          ],
+          "local_pos_mm": [
+            -107.0,
+            -38.0,
+            40.0
+          ]
+        },
+        {
+          "module_id": "power_bec_5v_regulator",
+          "name": "External 5V UBEC / Switching BEC Regulator (5.17 V Measured)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            73.0,
+            23.0,
+            12.0
+          ],
+          "required_volume_cm3": 20.15,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            73.0,
+            23.0,
+            12.0
+          ],
+          "local_pos_mm": [
+            -89.0,
+            -26.0,
+            32.0
+          ]
+        },
+        {
+          "module_id": "xt60_connector_pair",
+          "name": "Amass XT60H Insulated Male/Female Power Connector Pair",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            64.0,
+            20.0,
+            12.5
+          ],
+          "required_volume_cm3": 16.0,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            64.0,
+            20.0,
+            12.5
+          ],
+          "local_pos_mm": [
+            41.0,
+            -38.0,
+            6.0
+          ]
+        },
+        {
+          "module_id": "power_isolation_switch",
+          "name": "Exhibition Main Power Cutoff Switch (KCD1-101 Mini Rocker or MTS-102 Toggle)",
+          "bay_group": "power_isolated",
+          "required_mm": [
+            23.0,
+            17.0,
+            26.0
+          ],
+          "required_volume_cm3": 10.17,
+          "fits": true,
+          "assigned_bay": "01_Fuselage_Front::bay_1",
+          "orientation": "0deg_flat",
+          "placed_dims_mm": [
+            23.0,
+            17.0,
+            26.0
+          ],
+          "local_pos_mm": [
+            41.0,
+            -44.0,
+            18.0
+          ]
+        }
+      ]
+    }
+  },
+  "parts": [
+    {
+      "file": "01_Fuselage_Front.stl",
+      "part_name": "01_Fuselage_Front",
+      "role": "housing_body",
+      "triangles": 11810,
+      "vertices": 5889,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 9,
+      "trimesh_volume_cm3": 468.355,
+      "manifold3d_volume_cm3": 468.355,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          238.0,
+          120.0,
+          64.46
+        ],
+        "obb_extents_sorted_mm": [
+          64.46,
+          120.0,
+          238.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": {
+        "total_cavity_volume_cm3": 712.84,
+        "bay_count": 3,
+        "bays": [
+          {
+            "bay_id": "01_Fuselage_Front::bay_1",
+            "part_name": "01_Fuselage_Front",
+            "part_role": "housing_body",
+            "volume_cm3": 708.74,
+            "bbox_mm": [
+              222.0,
+              104.0,
+              58.0
+            ],
+            "max_inscribed_box_mm": [
+              102.0,
+              52.0,
+              46.0
+            ],
+            "z_range_mm": [
+              4.0,
+              62.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 8.0,
+              "median_floor_mm": 4.0
+            }
+          },
+          {
+            "bay_id": "01_Fuselage_Front::bay_2",
+            "part_name": "01_Fuselage_Front",
+            "part_role": "housing_body",
+            "volume_cm3": 2.56,
+            "bbox_mm": [
+              10.0,
+              20.0,
+              14.0
+            ],
+            "max_inscribed_box_mm": [
+              8.0,
+              20.0,
+              14.0
+            ],
+            "z_range_mm": [
+              18.0,
+              32.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 4.0,
+              "median_floor_mm": 12.0
+            }
+          },
+          {
+            "bay_id": "01_Fuselage_Front::bay_3",
+            "part_name": "01_Fuselage_Front",
+            "part_role": "housing_body",
+            "volume_cm3": 1.54,
+            "bbox_mm": [
+              4.0,
+              48.0,
+              8.0
+            ],
+            "max_inscribed_box_mm": [
+              4.0,
+              48.0,
+              8.0
+            ],
+            "z_range_mm": [
+              4.0,
+              12.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 2.0,
+              "median_wall_mm": 2.0,
+              "median_floor_mm": 4.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "file": "02_Fuselage_Rear.stl",
+      "part_name": "02_Fuselage_Rear",
+      "role": "housing_body",
+      "triangles": 11022,
+      "vertices": 5505,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 4,
+      "trimesh_volume_cm3": 656.327,
+      "manifold3d_volume_cm3": 656.327,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          234.0,
+          152.0,
+          62.2
+        ],
+        "obb_extents_sorted_mm": [
+          62.2,
+          152.0,
+          234.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": {
+        "total_cavity_volume_cm3": 543.24,
+        "bay_count": 5,
+        "bays": [
+          {
+            "bay_id": "02_Fuselage_Rear::bay_1",
+            "part_name": "02_Fuselage_Rear",
+            "part_role": "housing_body",
+            "volume_cm3": 520.01,
+            "bbox_mm": [
+              146.0,
+              92.0,
+              52.0
+            ],
+            "max_inscribed_box_mm": [
+              112.0,
+              72.0,
+              52.0
+            ],
+            "z_range_mm": [
+              4.0,
+              56.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 4.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 16.0,
+              "median_floor_mm": 14.0
+            }
+          },
+          {
+            "bay_id": "02_Fuselage_Rear::bay_2",
+            "part_name": "02_Fuselage_Rear",
+            "part_role": "housing_body",
+            "volume_cm3": 6.0,
+            "bbox_mm": [
+              20.0,
+              30.0,
+              10.0
+            ],
+            "max_inscribed_box_mm": [
+              20.0,
+              30.0,
+              10.0
+            ],
+            "z_range_mm": [
+              30.0,
+              40.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 4.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 42.0,
+              "median_floor_mm": 6.0
+            }
+          },
+          {
+            "bay_id": "02_Fuselage_Rear::bay_3",
+            "part_name": "02_Fuselage_Rear",
+            "part_role": "housing_body",
+            "volume_cm3": 6.0,
+            "bbox_mm": [
+              20.0,
+              30.0,
+              10.0
+            ],
+            "max_inscribed_box_mm": [
+              20.0,
+              30.0,
+              10.0
+            ],
+            "z_range_mm": [
+              30.0,
+              40.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 4.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 42.0,
+              "median_floor_mm": 6.0
+            }
+          },
+          {
+            "bay_id": "02_Fuselage_Rear::bay_4",
+            "part_name": "02_Fuselage_Rear",
+            "part_role": "housing_body",
+            "volume_cm3": 5.63,
+            "bbox_mm": [
+              60.0,
+              28.0,
+              26.0
+            ],
+            "max_inscribed_box_mm": [
+              24.0,
+              8.0,
+              8.0
+            ],
+            "z_range_mm": [
+              22.0,
+              48.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 32.0,
+              "median_floor_mm": 30.0
+            }
+          },
+          {
+            "bay_id": "02_Fuselage_Rear::bay_5",
+            "part_name": "02_Fuselage_Rear",
+            "part_role": "housing_body",
+            "volume_cm3": 5.6,
+            "bbox_mm": [
+              60.0,
+              28.0,
+              26.0
+            ],
+            "max_inscribed_box_mm": [
+              24.0,
+              8.0,
+              8.0
+            ],
+            "z_range_mm": [
+              22.0,
+              48.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 4.0,
+              "median_wall_mm": 30.0,
+              "median_floor_mm": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "file": "03_Hatch_Front_Battery.stl",
+      "part_name": "03_Hatch_Front_Battery",
+      "role": "housing_lid",
+      "triangles": 2776,
+      "vertices": 1386,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 2,
+      "trimesh_volume_cm3": 38.162,
+      "manifold3d_volume_cm3": 38.162,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          126.0,
+          70.0,
+          17.45
+        ],
+        "obb_extents_sorted_mm": [
+          17.45,
+          70.0,
+          126.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": {
+        "total_cavity_volume_cm3": 60.31,
+        "bay_count": 1,
+        "bays": [
+          {
+            "bay_id": "03_Hatch_Front_Battery::bay_1",
+            "part_name": "03_Hatch_Front_Battery",
+            "part_role": "housing_lid",
+            "volume_cm3": 60.31,
+            "bbox_mm": [
+              120.0,
+              66.0,
+              10.0
+            ],
+            "max_inscribed_box_mm": [
+              64.0,
+              50.0,
+              10.0
+            ],
+            "z_range_mm": [
+              0.0,
+              10.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 2.0,
+              "median_wall_mm": 4.0,
+              "median_floor_mm": 4.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "file": "04_Canopy_Rear_Avionics.stl",
+      "part_name": "04_Canopy_Rear_Avionics",
+      "role": "housing_lid",
+      "triangles": 15962,
+      "vertices": 7969,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 7,
+      "trimesh_volume_cm3": 98.724,
+      "manifold3d_volume_cm3": 98.724,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          226.0,
+          96.52,
+          29.99
+        ],
+        "obb_extents_sorted_mm": [
+          29.99,
+          96.52,
+          226.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": {
+        "total_cavity_volume_cm3": 304.48,
+        "bay_count": 1,
+        "bays": [
+          {
+            "bay_id": "04_Canopy_Rear_Avionics::bay_1",
+            "part_name": "04_Canopy_Rear_Avionics",
+            "part_role": "housing_lid",
+            "volume_cm3": 304.48,
+            "bbox_mm": [
+              218.0,
+              92.0,
+              26.0
+            ],
+            "max_inscribed_box_mm": [
+              84.0,
+              68.0,
+              14.0
+            ],
+            "z_range_mm": [
+              0.0,
+              26.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 2.0,
+              "median_wall_mm": 6.0,
+              "median_floor_mm": 4.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "file": "05_Wing_Left.stl",
+      "part_name": "05_Wing_Left",
+      "role": "airframe_or_fixture",
+      "triangles": 3908,
+      "vertices": 1956,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 299.994,
+      "manifold3d_volume_cm3": 299.994,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          154.09,
+          34.65,
+          226.0
+        ],
+        "obb_extents_sorted_mm": [
+          35.97,
+          154.83,
+          228.24
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "06_Wing_Right.stl",
+      "part_name": "06_Wing_Right",
+      "role": "airframe_or_fixture",
+      "triangles": 3908,
+      "vertices": 1956,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 299.994,
+      "manifold3d_volume_cm3": 299.994,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          154.09,
+          34.65,
+          226.0
+        ],
+        "obb_extents_sorted_mm": [
+          35.97,
+          154.83,
+          228.24
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "07_VTail_Left.stl",
+      "part_name": "07_VTail_Left",
+      "role": "airframe_or_fixture",
+      "triangles": 1780,
+      "vertices": 892,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 40.784,
+      "manifold3d_volume_cm3": 40.784,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          78.0,
+          9.74,
+          126.0
+        ],
+        "obb_extents_sorted_mm": [
+          9.74,
+          78.0,
+          126.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "08_VTail_Right.stl",
+      "part_name": "08_VTail_Right",
+      "role": "airframe_or_fixture",
+      "triangles": 1780,
+      "vertices": 892,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 40.784,
+      "manifold3d_volume_cm3": 40.784,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          78.0,
+          9.74,
+          126.0
+        ],
+        "obb_extents_sorted_mm": [
+          9.74,
+          78.0,
+          126.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "09_Motor_Nacelle_Left.stl",
+      "part_name": "09_Motor_Nacelle_Left",
+      "role": "airframe_or_fixture",
+      "triangles": 2584,
+      "vertices": 1294,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 30.705,
+      "manifold3d_volume_cm3": 30.705,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          31.2,
+          31.2,
+          69.04
+        ],
+        "obb_extents_sorted_mm": [
+          33.1,
+          33.1,
+          69.04
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "10_Motor_Nacelle_Right.stl",
+      "part_name": "10_Motor_Nacelle_Right",
+      "role": "airframe_or_fixture",
+      "triangles": 2580,
+      "vertices": 1292,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 30.705,
+      "manifold3d_volume_cm3": 30.705,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          31.2,
+          31.2,
+          69.04
+        ],
+        "obb_extents_sorted_mm": [
+          33.1,
+          33.1,
+          69.04
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "11_Propeller_CW.stl",
+      "part_name": "11_Propeller_CW",
+      "role": "airframe_or_fixture",
+      "triangles": 2394,
+      "vertices": 1199,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 7.607,
+      "manifold3d_volume_cm3": 7.607,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          120.0,
+          25.0,
+          20.0
+        ],
+        "obb_extents_sorted_mm": [
+          20.0,
+          25.0,
+          120.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "12_Propeller_CCW.stl",
+      "part_name": "12_Propeller_CCW",
+      "role": "airframe_or_fixture",
+      "triangles": 2422,
+      "vertices": 1213,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 7.625,
+      "manifold3d_volume_cm3": 7.625,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          120.0,
+          25.0,
+          20.0
+        ],
+        "obb_extents_sorted_mm": [
+          20.0,
+          25.0,
+          120.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "13_Avionics_Insulated_Tray.stl",
+      "part_name": "13_Avionics_Insulated_Tray",
+      "role": "housing_tray",
+      "triangles": 1244,
+      "vertices": 612,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 6,
+      "trimesh_volume_cm3": 28.743,
+      "manifold3d_volume_cm3": 28.743,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          109.0,
+          79.0,
+          11.0
+        ],
+        "obb_extents_sorted_mm": [
+          11.0,
+          79.0,
+          109.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": {
+        "total_cavity_volume_cm3": 41.9,
+        "bay_count": 1,
+        "bays": [
+          {
+            "bay_id": "13_Avionics_Insulated_Tray::bay_1",
+            "part_name": "13_Avionics_Insulated_Tray",
+            "part_role": "housing_tray",
+            "volume_cm3": 41.9,
+            "bbox_mm": [
+              106.0,
+              74.0,
+              8.0
+            ],
+            "max_inscribed_box_mm": [
+              28.0,
+              68.0,
+              4.0
+            ],
+            "z_range_mm": [
+              2.0,
+              10.0
+            ],
+            "wall_thickness": {
+              "min_wall_mm": 2.0,
+              "p05_wall_mm": 2.0,
+              "median_wall_mm": 4.0,
+              "median_floor_mm": 2.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "file": "14_Structural_Joiner_Spars.stl",
+      "part_name": "14_Structural_Joiner_Spars",
+      "role": "airframe_or_fixture",
+      "triangles": 1328,
+      "vertices": 688,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": -11,
+      "trimesh_volume_cm3": 35.155,
+      "manifold3d_volume_cm3": 35.155,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          134.0,
+          64.8,
+          10.0
+        ],
+        "obb_extents_sorted_mm": [
+          10.0,
+          64.8,
+          134.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "15_Display_Stand_Base.stl",
+      "part_name": "15_Display_Stand_Base",
+      "role": "airframe_or_fixture",
+      "triangles": 2556,
+      "vertices": 1280,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 442.325,
+      "manifold3d_volume_cm3": 442.325,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          142.0,
+          208.0,
+          17.6
+        ],
+        "obb_extents_sorted_mm": [
+          17.6,
+          142.0,
+          208.0
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "16_Display_Stand_Pylon.stl",
+      "part_name": "16_Display_Stand_Pylon",
+      "role": "airframe_or_fixture",
+      "triangles": 1600,
+      "vertices": 802,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 289.185,
+      "manifold3d_volume_cm3": 289.185,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          108.0,
+          99.52,
+          132.33
+        ],
+        "obb_extents_sorted_mm": [
+          99.52,
+          108.71,
+          132.61
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    },
+    {
+      "file": "17_Nose_Sensor_Pod.stl",
+      "part_name": "17_Nose_Sensor_Pod",
+      "role": "airframe_or_fixture",
+      "triangles": 1104,
+      "vertices": 554,
+      "submesh_count": 1,
+      "watertight": true,
+      "winding_consistent": true,
+      "manifold3d_ok": true,
+      "manifold3d_status": "Error.NoError",
+      "genus": 0,
+      "trimesh_volume_cm3": 3.722,
+      "manifold3d_volume_cm3": 3.722,
+      "edge_defects": {
+        "boundary_edges": 0,
+        "non_manifold_edges": 0
+      },
+      "topology_pass": true,
+      "bambu_bed_check": {
+        "extents_mm": [
+          13.6,
+          18.2,
+          28.9
+        ],
+        "obb_extents_sorted_mm": [
+          13.6,
+          18.2,
+          28.9
+        ],
+        "fits_256_as_exported": true,
+        "fits_256_rot90_xy": true,
+        "fits_256_obb": true,
+        "x1c_centered_overlaps_18x28": false,
+        "x1c_clear_shifted_0deg": true,
+        "x1c_clear_shifted_90deg": true,
+        "x1c_exclusion_status": "PASS_CLEAR",
+        "recommended_placement": "Safe centered on 256x256 bed"
+      },
+      "cavity_analysis": null
+    }
+  ]
+}

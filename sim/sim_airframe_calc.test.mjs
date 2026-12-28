@@ -10,13 +10,14 @@ import {
   WINGTIP_TYPES,
   FUSELAGE_TYPES,
   SURFACE_FINISHES,
+  VISUAL_MODELS,
   AIRFRAME_TEMPLATES,
   computeIsaAtmosphere,
   solveBrushlessPropPoint,
   deriveAeroFromGeometry,
   computeAirframeSummary,
 } from './sim_airframe_calc.js';
-import { computePerformanceMetrics, VTailFlightSim } from './sim_physics.js';
+import { buildAircraftParams, computePerformanceMetrics, VTailFlightSim } from './sim_physics.js';
 import { VTailRenderer } from './sim_renderer.js';
 
 function makeCompactMockGlCanvas(w = 1024, h = 576) {
@@ -444,4 +445,46 @@ test('Integrated flap lift agrees with the profile stall-speed increment; ground
   const thrust = m.motorCount * m.staticThrustPerMotorN * Math.max(0, 1 - (v / m.propPitchSpeedMs) ** 1.75);
   const accel = (thrust - drag - 0.035 * Math.max(0, weight - qS * p.cl0)) / m.effectiveMassKg;
   assert.ok(Math.abs(m.takeoffDistanceM - vh ** 2 / (2 * accel)) < 0.01);
+});
+
+test('SuperNova v2 and v3 CAD templates have valid parameters, zero warnings, stable flight, and preserve SuperNova v1 35-key manifest', () => {
+  assert.ok(Object.hasOwn(VISUAL_MODELS, 'classic'));
+  assert.ok(Object.hasOwn(VISUAL_MODELS, 'supernova_v2'));
+  assert.ok(Object.hasOwn(VISUAL_MODELS, 'supernova_v3'));
+
+  // SuperNova v1 manifest must stay untouched at 35 keys without visualModel
+  assert.equal(Object.hasOwn(AIRFRAME_TEMPLATES.supernova.params, 'visualModel'), false);
+  assert.equal(Object.keys(AIRFRAME_TEMPLATES.supernova.params).length, 35);
+
+  const ids = Object.keys(AIRFRAME_TEMPLATES);
+  assert.equal(ids[0], 'supernova');
+  assert.equal(ids[1], 'supernova_v2');
+  assert.equal(ids[2], 'supernova_v3');
+
+  for (const [id, expectedVm] of [['supernova_v2', 'supernova_v2'], ['supernova_v3', 'supernova_v3']]) {
+    const tpl = AIRFRAME_TEMPLATES[id];
+    assert.ok(tpl, `Missing template ${id}`);
+    assert.equal(tpl.params.visualModel, expectedVm);
+    assert.equal(tpl.params.gearType, 'belly_handlaunch');
+    assert.equal(tpl.params.tailType, 'v_tail');
+    assert.equal(tpl.params.motorLayout, 'twin_wing');
+    assert.equal(tpl.params.surfaceFinish, 'composite_smooth');
+
+    for (const realismMode of ['standard', 'pilot']) {
+      const params = buildAircraftParams({ ...tpl.params, propulsionMode: 'hardware', aeroMode: 'auto', realismMode });
+      assert.equal(params.visualModel, expectedVm);
+      const summary = computeAirframeSummary(params);
+      assert.deepEqual(summary.warnings, [], `${id} (${realismMode}) produced warnings: ${summary.warnings.join('; ')}`);
+      assert.ok(summary.thrustToWeight > 1.0, `${id} T/W=${summary.thrustToWeight}`);
+      assert.ok(summary.maxLiftToDrag > 11, `${id} L/D=${summary.maxLiftToDrag}`);
+
+      const sim = new VTailFlightSim('airborne', { ...tpl.params, propulsionMode: 'hardware', aeroMode: 'auto', realismMode });
+      sim.setWind('calm');
+      sim.setInput({ armedSwitch: true, modePos: 2, throttle: sim.getTrimThrottle(params.cruiseSpeedMs) });
+      for (let i = 0; i < 180; i++) sim.step(1 / 60);
+      const st = sim.getState();
+      assert.equal(st.status.crashed, false, `${id} (${realismMode}) crashed during 3s cruise`);
+      assert.ok(Number.isFinite(st.velocity.airspeedMs) && st.velocity.airspeedMs > summary.stallSpeed1gMs);
+    }
+  }
 });

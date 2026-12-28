@@ -20,6 +20,7 @@ import {
   parseFlightRecord,
   createPlaybackTrack,
   samplePlaybackAt,
+  extractPlaybackEvents,
   SessionRecorder,
   recomputeFlightSession,
 } from './sim_session.js';
@@ -674,4 +675,87 @@ test('[Session B1] Unknown event type or recomputable=false stays playback-only 
     () => recomputeFlightSession(explicitNonRecomp),
     err => err instanceof UnsupportedFlightRecordError && err.code === 'NOT_RECOMPUTABLE'
   );
+});
+
+test('[SN03] Playback preserves null gaps, real zeros, shortest-arc yaw wraparound, and edge cases', () => {
+  const track = createPlaybackTrack({
+    format: 'legacy-debrief-json',
+    samples: [
+      { timeS: 10, tasMs: 8, yawDeg: 359 },
+      { timeS: 10.1, tasMs: null, yawDeg: 1 },
+      { timeS: 10.2, tasMs: 42, yawDeg: 3 },
+    ],
+  });
+  const atGap = samplePlaybackAt(track, 10.1);
+  assert.strictEqual(atGap.tasMs, null, 'Gap at 10.1s must remain null, never bridged');
+  assert.strictEqual(atGap.sampleKind, 'measured');
+  assert.strictEqual(atGap.isInterpolated, false);
+  assert.ok(atGap.missingFields.includes('tasMs'));
+
+  const atLeft = samplePlaybackAt(track, 10.05);
+  assert.strictEqual(atLeft.tasMs, null, 'Interval touching null gap (10.05s) must return null');
+  assert.strictEqual(atLeft.sampleKind, 'interpolated');
+  assert.strictEqual(atLeft.isInterpolated, true);
+  assert.ok(atLeft.yawDeg < 0.01 || atLeft.yawDeg > 359.99, `Expected yaw ~0 deg across 359->1 wrap, got ${atLeft.yawDeg}`);
+
+  const atRight = samplePlaybackAt(track, 10.15);
+  assert.strictEqual(atRight.tasMs, null, 'Interval touching null gap (10.15s) must return null');
+
+  // Real numeric zero MUST remain 0 (not treated as missing/null).
+  const zeroTrack = createPlaybackTrack({
+    format: 'legacy-debrief-json',
+    samples: [
+      { timeS: 5.0, tasMs: 0, altitudeM: 0 },
+      { timeS: 5.2, tasMs: 10, altitudeM: 20 },
+    ],
+  });
+  assert.strictEqual(samplePlaybackAt(zeroTrack, 5.0).tasMs, 0);
+  assert.strictEqual(samplePlaybackAt(zeroTrack, 5.0).altitudeM, 0);
+  assert.ok(Math.abs(samplePlaybackAt(zeroTrack, 5.1).tasMs - 5) < 1e-9);
+  assert.strictEqual(samplePlaybackAt(zeroTrack, 4.0).sampleKind, 'clamped');
+  assert.strictEqual(samplePlaybackAt(zeroTrack, 9.0).sampleKind, 'clamped');
+
+  // Circular buffer non-zero start, single sample, empty, duplicate timestamps, rewind.
+  assert.strictEqual(zeroTrack.startTimeS, 5.0);
+  assert.strictEqual(zeroTrack.endTimeS, 5.2);
+  assert.strictEqual(samplePlaybackAt(createPlaybackTrack({ format: 'legacy-debrief-json', samples: [] }), 1), null);
+  const single = createPlaybackTrack({ format: 'legacy-debrief-json', samples: [{ timeS: 42.5, tasMs: 12 }] });
+  assert.strictEqual(samplePlaybackAt(single, 42.5).tasMs, 12);
+  assert.strictEqual(samplePlaybackAt(single, 0).sampleKind, 'clamped');
+
+  const dup = createPlaybackTrack({
+    format: 'legacy-debrief-json',
+    samples: [
+      { timeS: 1, tasMs: 10 },
+      { timeS: 1, tasMs: 14 },
+      { timeS: 2, tasMs: 20 },
+    ],
+  });
+  const atDup = samplePlaybackAt(dup, 1.0);
+  assert.ok(Number.isFinite(atDup.tasMs));
+  assert.strictEqual(atDup.sampleKind, 'measured');
+
+  // Rewind consistency A -> B -> A
+  const sA1 = samplePlaybackAt(zeroTrack, 5.1);
+  samplePlaybackAt(zeroTrack, 5.2);
+  const sA2 = samplePlaybackAt(zeroTrack, 5.1);
+  assert.deepStrictEqual(sA1, sA2);
+
+  // Missing contactTime yields disabled event marker with explanation
+  const noTimeTrack = createPlaybackTrack({
+    kind: 'crash',
+    reason: 'stall',
+    contactTime: null,
+    samples: [{ timeS: 1, tasMs: 12, aoaDeg: 14 }],
+  });
+  const evs = extractPlaybackEvents(noTimeTrack);
+  const contactEv = evs.find(e => e.id === 'contact');
+  assert.ok(contactEv);
+  assert.strictEqual(contactEv.available, false);
+  assert.strictEqual(contactEv.timeS, null);
+  assert.ok(contactEv.reason);
+
+  // Corrupt/invalid record raises UnsupportedFlightRecordError
+  assert.throws(() => parseFlightRecord('{broken json'), UnsupportedFlightRecordError);
+  assert.throws(() => parseFlightRecord({ notSamples: 1 }), UnsupportedFlightRecordError);
 });

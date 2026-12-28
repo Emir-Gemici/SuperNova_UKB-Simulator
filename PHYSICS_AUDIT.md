@@ -57,6 +57,14 @@ Tüm testler `sim/sim_vv.test.mjs` içinde önceden tanımlanmış kabul eşikle
 
 ---
 
+### Pilot modunda stall başlangıcı ve toparlanma
+
+Kanadın kritik hücum açısına farklı hız ve yatışlarda ulaşabilmesi modelin temel varsayımıdır. [FAA Airplane Flying Handbook, Bölüm 5](https://www.faa.gov/sites/faa.gov/files/regulations_policies/handbooks_manuals/aviation/airplane_handbook/06_afh_ch5.pdf)
+
+`sim_aero.js` on kanat kesitinin yerel akışını hesaplar. Pilot modunda her kesitin kaldırma ve sürüklemesi, o kesitte zamanla gelişen ayrılmaya bağlıdır. Uçak düzeyindeki stall göstergesi, işaretli ayrılmayı yerel dinamik basınç ve kesit alanıyla ağırlıklandırır. Boyutsuz 0,35 eşiği mevcut modelin ampirik varsayımıdır. T-kuyrukta gölgelenme, pozitif hücum açısında ayrılmış kanat akışına bağlıdır.
+
+`sim_realism_validation.test.mjs` kısa elevatör girdisini, kalıcı pozitif ve negatif hücum açısını, yana yakın akışı ve T-kuyruk başlangıcını ayrı sınar. SuperNova'ya özgü kritik açıları ve ayrılma süresini doğrulamak için aynı konfigürasyona ait bağımsız, zaman eşlemeli hücum açısı, hava hızı ve normal ivme ölçümleri gerekir.
+
 ## 4. Fiziksel Geçerlemeyi Kapatmak İçin Takımdan İstenen Ölçüm Kayıtları
 
 Fiziksel model geçerlemesi ancak aşağıdaki üç bağımsız ölçüm paketi (cihaz çözünürlüğü, tekrar yayılımı ve **kalibrasyon/hold-out ayrımı** ile) teslim edildiğinde kapatılabilir:

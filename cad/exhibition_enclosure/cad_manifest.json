@@ -1,0 +1,220 @@
+{
+  "parts": {
+    "01_Fuselage_Front": {
+      "stl": "stl\\01_Fuselage_Front.stl",
+      "print_dims_mm": [
+        238.0,
+        120.0,
+        64.46
+      ],
+      "volume_cm3": 468.36,
+      "watertight": true,
+      "triangles": 11810,
+      "fits_256_bed": true
+    },
+    "02_Fuselage_Rear": {
+      "stl": "stl\\02_Fuselage_Rear.stl",
+      "print_dims_mm": [
+        234.0,
+        152.0,
+        62.2
+      ],
+      "volume_cm3": 656.33,
+      "watertight": true,
+      "triangles": 11022,
+      "fits_256_bed": true
+    },
+    "03_Hatch_Front_Battery": {
+      "stl": "stl\\03_Hatch_Front_Battery.stl",
+      "print_dims_mm": [
+        126.0,
+        70.0,
+        17.45
+      ],
+      "volume_cm3": 38.16,
+      "watertight": true,
+      "triangles": 2776,
+      "fits_256_bed": true
+    },
+    "04_Canopy_Rear_Avionics": {
+      "stl": "stl\\04_Canopy_Rear_Avionics.stl",
+      "print_dims_mm": [
+        226.0,
+        96.52,
+        29.99
+      ],
+      "volume_cm3": 98.72,
+      "watertight": true,
+      "triangles": 15962,
+      "fits_256_bed": true
+    },
+    "05_Wing_Left": {
+      "stl": "stl\\05_Wing_Left.stl",
+      "print_dims_mm": [
+        154.09,
+        34.65,
+        226.0
+      ],
+      "volume_cm3": 299.99,
+      "watertight": true,
+      "triangles": 3908,
+      "fits_256_bed": true
+    },
+    "06_Wing_Right": {
+      "stl": "stl\\06_Wing_Right.stl",
+      "print_dims_mm": [
+        154.09,
+        34.65,
+        226.0
+      ],
+      "volume_cm3": 299.99,
+      "watertight": true,
+      "triangles": 3908,
+      "fits_256_bed": true
+    },
+    "07_VTail_Left": {
+      "stl": "stl\\07_VTail_Left.stl",
+      "print_dims_mm": [
+        78.0,
+        9.74,
+        126.0
+      ],
+      "volume_cm3": 40.78,
+      "watertight": true,
+      "triangles": 1780,
+      "fits_256_bed": true
+    },
+    "08_VTail_Right": {
+      "stl": "stl\\08_VTail_Right.stl",
+      "print_dims_mm": [
+        78.0,
+        9.74,
+        126.0
+      ],
+      "volume_cm3": 40.78,
+      "watertight": true,
+      "triangles": 1780,
+      "fits_256_bed": true
+    },
+    "09_Motor_Nacelle_Left": {
+      "stl": "stl\\09_Motor_Nacelle_Left.stl",
+      "print_dims_mm": [
+        31.2,
+        31.2,
+        69.04
+      ],
+      "volume_cm3": 30.7,
+      "watertight": true,
+      "triangles": 2584,
+      "fits_256_bed": true
+    },
+    "10_Motor_Nacelle_Right": {
+      "stl": "stl\\10_Motor_Nacelle_Right.stl",
+      "print_dims_mm": [
+        31.2,
+        31.2,
+        69.04
+      ],
+      "volume_cm3": 30.7,
+      "watertight": true,
+      "triangles": 2580,
+      "fits_256_bed": true
+    },
+    "11_Propeller_CW": {
+      "stl": "stl\\11_Propeller_CW.stl",
+      "print_dims_mm": [
+        120.0,
+        25.0,
+        20.0
+      ],
+      "volume_cm3": 7.61,
+      "watertight": true,
+      "triangles": 2394,
+      "fits_256_bed": true
+    },
+    "12_Propeller_CCW": {
+      "stl": "stl\\12_Propeller_CCW.stl",
+      "print_dims_mm": [
+        120.0,
+        25.0,
+        20.0
+      ],
+      "volume_cm3": 7.62,
+      "watertight": true,
+      "triangles": 2422,
+      "fits_256_bed": true
+    },
+    "13_Avionics_Insulated_Tray": {
+      "stl": "stl\\13_Avionics_Insulated_Tray.stl",
+      "print_dims_mm": [
+        109.0,
+        79.0,
+        11.0
+      ],
+      "volume_cm3": 28.74,
+      "watertight": true,
+      "triangles": 1244,
+      "fits_256_bed": true
+    },
+    "14_Structural_Joiner_Spars": {
+      "stl": "stl\\14_Structural_Joiner_Spars.stl",
+      "print_dims_mm": [
+        134.0,
+        64.8,
+        10.0
+      ],
+      "volume_cm3": 35.16,
+      "watertight": true,
+      "triangles": 1328,
+      "fits_256_bed": true
+    },
+    "15_Display_Stand_Base": {
+      "stl": "stl\\15_Display_Stand_Base.stl",
+      "print_dims_mm": [
+        142.0,
+        208.0,
+        17.6
+      ],
+      "volume_cm3": 442.33,
+      "watertight": true,
+      "triangles": 2556,
+      "fits_256_bed": true
+    },
+    "16_Display_Stand_Pylon": {
+      "stl": "stl\\16_Display_Stand_Pylon.stl",
+      "print_dims_mm": [
+        108.0,
+        99.52,
+        132.33
+      ],
+      "volume_cm3": 289.19,
+      "watertight": true,
+      "triangles": 1600,
+      "fits_256_bed": true
+    },
+    "17_Nose_Sensor_Pod": {
+      "stl": "stl\\17_Nose_Sensor_Pod.stl",
+      "print_dims_mm": [
+        13.6,
+        18.2,
+        28.9
+      ],
+      "volume_cm3": 3.72,
+      "watertight": true,
+      "triangles": 1104,
+      "fits_256_bed": true
+    }
+  },
+  "electronics_clearance_mm3": {
+    "LiPo_Battery_Pack": 0.0,
+    "JST_Balance_Plug": 0.0001,
+    "BEC_5V_Regulator": 0.0,
+    "XT60_Connector_Pair": 0.0,
+    "ESP32_WROOM_32D_WiFi": 0.0,
+    "Copper_Perfboard": 0.0,
+    "Solder_Pin_Clearance": 0.0,
+    "MPU6050_IMU": 0.0,
+    "ESP32_S3_N16R8": 0.0,
+    "RadioLink_R8EF_Vertical": 0.0
+  }
+}

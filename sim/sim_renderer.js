@@ -18,6 +18,25 @@ export const CAMERA_MODES = Object.freeze({
   CHASE: 'chase',
   FPV: 'fpv',
   HANGAR: 'hangar',
+  ORBIT: 'orbit',
+  FREE: 'free',
+});
+
+export const VISUAL_WEATHER_PRESETS = Object.freeze({
+  clear: Object.freeze({ id: 'clear', label: 'Açık (Varsayılan)', cloudCover: 0.42, wetness: 0.0, dusk: 0.0, night: 0.0, precip: 0 }),
+  overcast: Object.freeze({ id: 'overcast', label: 'Bulutlu', cloudCover: 0.85, wetness: 0.0, dusk: 0.15, night: 0.0, precip: 0 }),
+  dusk: Object.freeze({ id: 'dusk', label: 'Alacakaranlık', cloudCover: 0.52, wetness: 0.0, dusk: 1.0, night: 0.0, precip: 0 }),
+  night: Object.freeze({ id: 'night', label: 'Gece', cloudCover: 0.35, wetness: 0.0, dusk: 0.0, night: 1.0, precip: 0 }),
+  rain: Object.freeze({ id: 'rain', label: 'Yağmur (Islak Pist)', cloudCover: 0.92, wetness: 0.85, dusk: 0.35, night: 0.0, precip: 1 }),
+  snow: Object.freeze({ id: 'snow', label: 'Kar', cloudCover: 0.82, wetness: 0.25, dusk: 0.25, night: 0.0, precip: 2 }),
+});
+
+export const DIAGNOSTIC_MODES = Object.freeze({
+  final: 0,
+  clay: 1,
+  albedo: 2,
+  normal: 3,
+  shadow: 4,
 });
 
 export const GRAPHICS_QUALITIES = Object.freeze({
@@ -218,6 +237,12 @@ uniform float uModernShading;
 uniform float uFresnelStrength;
 uniform float uUseShadowMap;
 uniform float uShadowTexel;
+uniform float uTime;
+uniform float uWetness;
+uniform float uCloudCover;
+uniform float uDiagMode;
+uniform float uMaterialKind;
+uniform float uNightFactor;
 uniform sampler2D uTex;
 uniform sampler2D uShadowMap;
 
@@ -227,22 +252,61 @@ vec3 acesToneMap(vec3 x) {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+float hash21Safe(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float vNoiseSafe(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21Safe(i), hash21Safe(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21Safe(i + vec2(0.0, 1.0)), hash21Safe(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float cloudShadowWorld(vec2 xz) {
+  if (uCloudCover < 0.01) return 1.0;
+  vec2 uv = xz * 0.0022 + vec2(uTime * 0.004, uTime * 0.002) + vec2(4.7, 9.3);
+  float c = 0.62 * vNoiseSafe(uv) + 0.38 * vNoiseSafe(uv * 2.13 + vec2(1.9, -2.4));
+  float thresh = mix(0.68, 0.38, clamp(uCloudCover, 0.0, 1.0));
+  float occ = smoothstep(thresh, thresh + 0.24, c);
+  return 1.0 - occ * mix(0.24, 0.44, clamp(uCloudCover, 0.0, 1.0));
+}
+
 float sampleShadow3x3(vec4 shadowPos, float ndotl) {
   if (uUseShadowMap < 0.5) return 1.0;
   vec3 proj = shadowPos.xyz / max(shadowPos.w, 1e-5) * 0.5 + 0.5;
   if (proj.x < 0.002 || proj.x > 0.998 || proj.y < 0.002 || proj.y > 0.998 || proj.z > 0.999) {
     return 1.0;
   }
-  float bias = max(0.0008, 0.0032 * (1.0 - ndotl));
+  float bias = max(0.00035, 0.0015 * (1.0 - ndotl));
+  float refZ = proj.z - bias;
+  // Rotated 9-tap Poisson-like kernel with smooth center weight (eliminates axis-aligned stair blocks)
+  const vec2 k0 = vec2( 0.00,  0.00);
+  const vec2 k1 = vec2( 0.85,  0.42);
+  const vec2 k2 = vec2(-0.85, -0.42);
+  const vec2 k3 = vec2(-0.42,  0.85);
+  const vec2 k4 = vec2( 0.42, -0.85);
+  const vec2 k5 = vec2( 1.55, -0.68);
+  const vec2 k6 = vec2(-1.55,  0.68);
+  const vec2 k7 = vec2( 0.68,  1.55);
+  const vec2 k8 = vec2(-0.68, -1.55);
   float vis = 0.0;
-  for (int ox = -1; ox <= 1; ox++) {
-    for (int oy = -1; oy <= 1; oy++) {
-      vec2 uv = proj.xy + vec2(float(ox), float(oy)) * uShadowTexel;
-      float d = texture(uShadowMap, uv).r;
-      vis += (proj.z - bias <= d) ? 1.0 : 0.0;
-    }
-  }
-  return mix(0.28, 1.0, vis / 9.0);
+  vis += (refZ <= texture(uShadowMap, proj.xy + k0 * uShadowTexel).r ? 1.0 : 0.0) * 0.20;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k1 * uShadowTexel).r ? 1.0 : 0.0) * 0.12;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k2 * uShadowTexel).r ? 1.0 : 0.0) * 0.12;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k3 * uShadowTexel).r ? 1.0 : 0.0) * 0.12;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k4 * uShadowTexel).r ? 1.0 : 0.0) * 0.12;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k5 * uShadowTexel).r ? 1.0 : 0.0) * 0.08;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k6 * uShadowTexel).r ? 1.0 : 0.0) * 0.08;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k7 * uShadowTexel).r ? 1.0 : 0.0) * 0.08;
+  vis += (refZ <= texture(uShadowMap, proj.xy + k8 * uShadowTexel).r ? 1.0 : 0.0) * 0.08;
+  return mix(0.28, 1.0, vis);
 }
 
 void main() {
@@ -256,23 +320,23 @@ void main() {
   float hemi = 0.5 + 0.5 * N.y;
 
   vec3 base = vColor * uTint.rgb;
+  float rwyGrain = 0.5;
   if (uRunwayMaterial > 0.5) {
-    vec2 texel = vWorldPos.xz * (uModernShading > 0.5 ? 12.0 : 22.0);
+    vec2 texel = vWorldPos.xz * (uModernShading > 0.5 ? 16.0 : 22.0);
     vec2 iuv = floor(texel);
-    float grain;
     if (uModernShading > 0.5) {
       vec2 fuv = fract(texel);
       vec2 u = fuv * fuv * (3.0 - 2.0 * fuv);
-      float a = fract(sin(dot(iuv, vec2(12.9898, 78.233))) * 43758.5453);
-      float b = fract(sin(dot(iuv + vec2(1.0, 0.0), vec2(12.9898, 78.233))) * 43758.5453);
-      float c = fract(sin(dot(iuv + vec2(0.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
-      float d = fract(sin(dot(iuv + vec2(1.0, 1.0), vec2(12.9898, 78.233))) * 43758.5453);
-      grain = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      float a = hash21Safe(iuv);
+      float b = hash21Safe(iuv + vec2(1.0, 0.0));
+      float c = hash21Safe(iuv + vec2(0.0, 1.0));
+      float d = hash21Safe(iuv + vec2(1.0, 1.0));
+      rwyGrain = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     } else {
-      grain = fract(sin(dot(iuv, vec2(12.9898, 78.233))) * 43758.5453);
+      rwyGrain = fract(sin(dot(iuv, vec2(12.9898, 78.233))) * 43758.5453);
     }
     float detail = 1.0 - smoothstep(0.25, 1.0, max(fwidth(texel.x), fwidth(texel.y)));
-    base *= 1.0 + (grain - 0.5) * detail * (uModernShading > 0.5 ? 0.08 : 0.24);
+    base *= 1.0 + (rwyGrain - 0.5) * detail * (uModernShading > 0.5 ? 0.14 : 0.24);
   }
   float texAlpha = 1.0;
   if (uUseTexture > 0.5) {
@@ -292,33 +356,139 @@ void main() {
     float fogFactor = 1.0 - exp(-uFogDensity * dist * dist);
     finalRgb = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
   } else {
-    vec3 albedoLin = pow(max(base, vec3(0.0)), vec3(2.2));
-    vec3 skyAmb = mix(vec3(0.11, 0.14, 0.11), vec3(0.24, 0.37, 0.56), hemi);
     float sunVis = sampleShadow3x3(vShadowPos, ndotl);
+    float cloudVis = cloudShadowWorld(vWorldPos.xz);
 
-    // GGX microfacet specular + Schlick Fresnel rim for crisp canopy & composite highlights
-    float rough = clamp(sqrt(2.0 / max(uSpecPower, 2.0)), 0.08, 0.85);
-    float a2 = rough * rough * rough * rough;
-    float ndoth = max(dot(N, H), 0.0);
-    float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-    float ggxD = a2 / max(3.14159265 * denom * denom, 1e-4);
-    float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 4.0);
-    vec3 specCol = vec3(1.0, 0.96, 0.88) * (ggxD * 0.085 * uSpecStrength * ndotl * sunVis);
-    vec3 reflDir = reflect(-V, N);
-    float reflSky = smoothstep(-0.08, 0.22, reflDir.y);
-    vec3 envRefl = mix(vec3(0.09, 0.14, 0.09), pow(uFogColor, vec3(2.2)) * 1.25, reflSky);
-    envRefl = mix(envRefl, vec3(0.16, 0.38, 0.82), clamp(reflDir.y, 0.0, 1.0));
-    vec3 rimCol = envRefl * (fresnel * uFresnelStrength * (0.45 + 0.55 * hemi));
+    if (uDiagMode > 1.5 && uDiagMode < 2.5) {
+      finalRgb = clamp(base, 0.0, 1.0);
+    } else if (uDiagMode > 2.5 && uDiagMode < 3.5) {
+      finalRgb = N * 0.5 + 0.5;
+    } else if (uDiagMode > 3.5) {
+      float sVal = sunVis * cloudVis;
+      finalRgb = vec3(sVal);
+    } else {
+      bool isClay = (uDiagMode > 0.5 && uDiagMode < 1.5);
+      float rough = clamp(sqrt(2.0 / max(uSpecPower, 2.0)), 0.08, 0.92);
+      float fresStr = uFresnelStrength;
+      float specStr = uSpecStrength;
+      float aoFactor = 1.0;
 
-    vec3 sunCol = vec3(1.65, 1.54, 1.38) * (ndotl * sunVis);
-    vec3 litLin = albedoLin * (skyAmb * 0.85 + sunCol) + specCol + rimCol + uEmissive * 1.15;
+      if (!isClay) {
+        if (uMaterialKind > 5.5) {
+          // Slope-aware rock strata vs grassy ridges for alpine/horizon mountains
+          float slope = abs(N.y);
+          float strata = vNoiseSafe(vec2(vWorldPos.x * 0.02 + vWorldPos.z * 0.015, vWorldPos.y * 0.14));
+          float ridgeDetail = vNoiseSafe(vWorldPos.xz * 0.035 + vec2(3.1, 7.2));
+          vec3 rockCol = mix(vec3(0.24, 0.25, 0.28), vec3(0.42, 0.39, 0.34), strata * 0.65 + ridgeDetail * 0.35);
+          vec3 mossCol = mix(vec3(0.18, 0.29, 0.15), vec3(0.29, 0.36, 0.19), ridgeDetail);
+          float rockMask = 1.0 - smoothstep(0.68, 0.92, slope);
+          float snowMask = smoothstep(58.0, 96.0, vWorldPos.y) * smoothstep(0.55, 0.85, slope);
+          base = mix(mossCol, rockCol, max(rockMask * 0.85, 0.25));
+          base = mix(base, vec3(0.84, 0.87, 0.91), snowMask * 0.82);
+          rough = 0.88;
+          specStr = 0.03;
+          fresStr = 0.02;
+        } else if (uRunwayMaterial > 0.5) {
+          float lum = dot(base, vec3(0.299, 0.587, 0.114));
+          float paintMask = smoothstep(0.32, 0.55, lum);
+          // Dry asphalt stays coarse & matte (kills bright blurry plastic hotspot), paint stays crisp
+          rough = mix(0.68 + (rwyGrain - 0.5) * 0.12, 0.78, paintMask);
+          specStr = mix(0.05, 0.03, paintMask);
+          fresStr = mix(0.04, 0.02, paintMask);
+          // Subtle world-space puddles when visual wetness > 0 (zero physics change)
+          if (uWetness > 0.01) {
+            float pNoise = 0.65 * vNoiseSafe(vWorldPos.xz * 0.085 + vec2(2.3, 5.1))
+                         + 0.35 * vNoiseSafe(vWorldPos.xz * 0.24 - vec2(1.4, 3.8));
+            float puddle = smoothstep(0.68 - uWetness * 0.36, 0.82 - uWetness * 0.28, pNoise);
+            float damp = clamp(uWetness * 0.50, 0.0, 1.0) * (1.0 - paintMask * 0.5);
+            base *= mix(1.0, 0.72, damp);
+            base *= mix(1.0, 0.68, puddle * uWetness * (1.0 - paintMask * 0.65));
+            // Keep damp asphalt matte enough to avoid blurry dusk glare ovals; puddles carry crisp reflections
+            rough = mix(rough, 0.52, damp);
+            rough = mix(rough, 0.11, puddle * clamp(uWetness, 0.0, 1.0));
+            specStr = mix(specStr, 0.08, damp);
+            specStr = mix(specStr, 0.48, puddle * clamp(uWetness, 0.0, 1.0));
+            fresStr = mix(fresStr, 0.08, damp);
+            fresStr = mix(fresStr, 0.68, puddle * clamp(uWetness, 0.0, 1.0));
+            if (uWetness > 0.55 && puddle > 0.25) {
+              // Non-repeating staggered micro raindrop ripples (no large bullseye rings)
+              vec2 rUv = vWorldPos.xz * 2.4;
+              vec2 rCell = floor(rUv);
+              vec2 rFrac = fract(rUv) - 0.5;
+              float rSeed = hash21Safe(rCell);
+              float rPhase = fract(uTime * 1.15 + rSeed * 7.31);
+              vec2 rOff = vec2(hash21Safe(rCell + 3.7), hash21Safe(rCell + 9.2)) - 0.5;
+              vec2 rVec = rFrac - rOff * 0.45;
+              float rDist = length(rVec);
+              float rRing = exp(-pow((rDist - rPhase * 0.42) * 26.0, 2.0)) * (1.0 - rPhase);
+              float rActive = step(0.55, rSeed) * puddle * (1.0 - smoothstep(18.0, 62.0, length(uCamPos - vWorldPos)));
+              vec2 rNorm = rDist > 1e-3 ? (rVec / rDist) : vec2(0.0);
+              N = normalize(vec3(N.x + rNorm.x * rRing * 0.09 * rActive, N.y, N.z + rNorm.y * rRing * 0.09 * rActive));
+            }
+          }
+        } else if (uMaterialKind > 0.5 && uMaterialKind < 1.5) {
+          // EPS closed-cell foam: high roughness, micro-grain, soft low Fresnel
+          float fg = vNoiseSafe(vWorldPos.xz * 95.0 + vWorldPos.yy * 65.0);
+          base *= 0.96 + 0.08 * fg;
+          rough = 0.72;
+          specStr = 0.09;
+          fresStr = 0.04;
+        } else if (uMaterialKind > 1.5 && uMaterialKind < 2.5) {
+          // Vulcanized rubber tires + subtle ground-contact darkening
+          rough = 0.90;
+          specStr = 0.02;
+          fresStr = 0.01;
+          aoFactor = smoothstep(-0.01, 0.14, vWorldPos.y) * 0.35 + 0.65;
+        } else if (uMaterialKind > 2.5 && uMaterialKind < 3.5) {
+          // Cockpit canopy glass
+          rough = 0.09;
+          specStr = 1.05;
+          fresStr = 0.88;
+        } else if (uMaterialKind > 3.5 && uMaterialKind < 4.5) {
+          // Metallic struts / motor bells / radar
+          rough = 0.22;
+          specStr = 0.65;
+          fresStr = 0.42;
+        } else {
+          // Subtle contact darkening near ground for grounded Hangar silhouettes
+          aoFactor = smoothstep(-0.02, 0.22, vWorldPos.y) * 0.14 + 0.86;
+        }
+      } else {
+        base = vec3(0.68, 0.67, 0.65);
+        rough = 0.80;
+        specStr = 0.06;
+        fresStr = 0.04;
+      }
 
-    float dist = length(uCamPos - vWorldPos);
-    float fogFactor = clamp(1.0 - exp(-uFogDensity * dist * dist), 0.0, 1.0);
-    float sunScatter = pow(max(dot(-V, L), 0.0), 6.0) * 0.18;
-    vec3 fogLin = pow(uFogColor, vec3(2.2)) + vec3(0.95, 0.82, 0.60) * sunScatter;
-    vec3 mergedLin = mix(litLin, fogLin, fogFactor);
-    finalRgb = pow(acesToneMap(mergedLin), vec3(1.0 / 2.2));
+      vec3 albedoLin = pow(max(base, vec3(0.0)), vec3(2.2));
+      float nightScale = 1.0 - uNightFactor * 0.78;
+      vec3 skyAmb = mix(vec3(0.11, 0.14, 0.11), vec3(0.26, 0.39, 0.58), hemi) * nightScale * aoFactor;
+
+      float a2 = rough * rough * rough * rough;
+      float ndoth = max(dot(N, H), 0.0);
+      float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+      float ggxD = a2 / max(3.14159265 * denom * denom, 1e-4);
+      float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 4.0);
+      float totalSunVis = sunVis * cloudVis;
+      vec3 sunTintCol = mix(vec3(1.62, 1.52, 1.36), vec3(0.32, 0.40, 0.62), uNightFactor);
+      vec3 specCol = vec3(1.0, 0.96, 0.88) * (ggxD * 0.075 * specStr * ndotl * totalSunVis * nightScale);
+      vec3 reflDir = reflect(-V, N);
+      float reflSky = smoothstep(-0.08, 0.22, reflDir.y);
+      vec3 envRefl = mix(vec3(0.09, 0.14, 0.09) * nightScale, pow(uFogColor, vec3(2.2)) * 1.15, reflSky);
+      envRefl = mix(envRefl, vec3(0.16, 0.38, 0.82) * nightScale, clamp(reflDir.y, 0.0, 1.0));
+      vec3 rimCol = envRefl * (fresnel * fresStr * (0.45 + 0.55 * hemi));
+
+      vec3 sunCol = sunTintCol * (ndotl * totalSunVis);
+      vec3 litLin = albedoLin * (skyAmb * 0.85 + sunCol) + specCol + rimCol + (isClay ? vec3(0.0) : uEmissive * (1.15 + uNightFactor * 0.55));
+
+      float dist = length(uCamPos - vWorldPos);
+      float heightAtten = exp(-max(0.0, vWorldPos.y) * 0.012);
+      float fogFactor = clamp(1.0 - exp(-uFogDensity * dist * dist * (0.65 + 0.35 * heightAtten)), 0.0, 1.0);
+      float sunScatter = pow(max(dot(-V, L), 0.0), 6.0) * 0.16 * nightScale;
+      vec3 fogLin = pow(uFogColor, vec3(2.2)) + vec3(0.95, 0.82, 0.60) * sunScatter;
+      vec3 mergedLin = mix(litLin, fogLin, fogFactor);
+      finalRgb = pow(acesToneMap(mergedLin), vec3(1.0 / 2.2));
+    }
   }
 
   fragColor = vec4(finalRgb, uTint.a * texAlpha);
@@ -360,10 +530,39 @@ uniform float uGraphicsQuality;
 uniform float uTime;
 uniform float uUseShadowMap;
 uniform float uShadowTexel;
+uniform float uCloudCover;
+uniform float uDiagMode;
+uniform float uNightFactor;
 uniform sampler2D uShadowMap;
 uniform vec4 uBuildings[${AIRFIELD_BUILDINGS.length * 2}];
 
 out vec4 fragColor;
+
+float hash21GroundSafe(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float vNoiseGroundSafe(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21GroundSafe(i), hash21GroundSafe(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21GroundSafe(i + vec2(0.0, 1.0)), hash21GroundSafe(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float cloudShadowGround(vec2 xz) {
+  if (uCloudCover < 0.01) return 1.0;
+  vec2 uv = xz * 0.0022 + vec2(uTime * 0.004, uTime * 0.002) + vec2(4.7, 9.3);
+  float c = 0.62 * vNoiseGroundSafe(uv) + 0.38 * vNoiseGroundSafe(uv * 2.13 + vec2(1.9, -2.4));
+  float thresh = mix(0.68, 0.38, clamp(uCloudCover, 0.0, 1.0));
+  float occ = smoothstep(thresh, thresh + 0.24, c);
+  return 1.0 - occ * mix(0.24, 0.44, clamp(uCloudCover, 0.0, 1.0));
+}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -531,14 +730,28 @@ void main() {
     float fogFactor = 1.0 - exp(-uFogDensity * dist * dist);
     finalRgb = mix(lit, uFogColor, clamp(fogFactor, 0.0, 1.0));
   } else {
-    vec3 colLin = pow(max(col, vec3(0.0)), vec3(2.2));
-    vec3 sunTint = (uMapStyle > 1.5 && uMapStyle < 2.5)
-      ? vec3(1.62, 1.38, 1.08)
-      : vec3(1.50, 1.44, 1.32);
-    vec3 litLin = colLin * (vec3(0.24, 0.30, 0.26) + sunTint * (ndotl * (1.0 - shadow))) + extraSpecLin * (1.0 - shadow);
-    float fogFactor = clamp(1.0 - exp(-uFogDensity * dist * dist), 0.0, 1.0);
-    vec3 fogLin = pow(uFogColor, vec3(2.2));
-    finalRgb = pow(acesGround(mix(litLin, fogLin, fogFactor)), vec3(1.0 / 2.2));
+    float cShadow = cloudShadowGround(xz);
+    if (uDiagMode > 1.5 && uDiagMode < 2.5) {
+      finalRgb = clamp(col, 0.0, 1.0);
+    } else if (uDiagMode > 2.5 && uDiagMode < 3.5) {
+      finalRgb = vec3(0.5, 1.0, 0.5);
+    } else if (uDiagMode > 3.5) {
+      finalRgb = vec3((1.0 - shadow) * cShadow);
+    } else {
+      bool isClay = (uDiagMode > 0.5 && uDiagMode < 1.5);
+      vec3 gBase = isClay ? vec3(0.68, 0.67, 0.65) : col;
+      vec3 colLin = pow(max(gBase, vec3(0.0)), vec3(2.2));
+      float nightScale = 1.0 - uNightFactor * 0.78;
+      vec3 sunTint = (uMapStyle > 1.5 && uMapStyle < 2.5)
+        ? vec3(1.62, 1.38, 1.08)
+        : vec3(1.50, 1.44, 1.32);
+      sunTint = mix(sunTint, vec3(0.32, 0.40, 0.62), uNightFactor);
+      float sunLit = ndotl * (1.0 - shadow) * cShadow;
+      vec3 litLin = colLin * (vec3(0.24, 0.30, 0.26) * nightScale + sunTint * sunLit) + (isClay ? vec3(0.0) : extraSpecLin * (1.0 - shadow) * cShadow);
+      float fogFactor = clamp(1.0 - exp(-uFogDensity * dist * dist), 0.0, 1.0);
+      vec3 fogLin = pow(uFogColor, vec3(2.2));
+      finalRgb = pow(acesGround(mix(litLin, fogLin, fogFactor)), vec3(1.0 / 2.2));
+    }
   }
   fragColor = vec4(finalRgb, 1.0);
 }
@@ -570,6 +783,9 @@ uniform vec3 uFogColor;
 uniform float uTime;
 uniform float uMapStyle;
 uniform float uGraphicsQuality;
+uniform float uCloudCover;
+uniform float uDuskFactor;
+uniform float uNightFactor;
 
 out vec4 fragColor;
 
@@ -577,6 +793,13 @@ float hash21(vec2 p) {
   p = fract(p * vec2(234.34, 435.345));
   p += dot(p, p + 34.23);
   return fract(p.x * p.y);
+}
+
+// Non-degenerate hash (zero-free around origin) for modern sky clouds
+float skyHashSafe(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 
 float skyValueNoise(vec2 p) {
@@ -590,12 +813,35 @@ float skyValueNoise(vec2 p) {
   );
 }
 
+float skyNoiseSafe(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(skyHashSafe(i), skyHashSafe(i + vec2(1.0, 0.0)), u.x),
+    mix(skyHashSafe(i + vec2(0.0, 1.0)), skyHashSafe(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
 float fbm(vec2 p) {
   float v = 0.0;
   float a = 0.5;
   for (int i = 0; i < 4; i++) {
     v += a * skyValueNoise(p);
     p = p * 2.04 + vec2(13.1, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+float fbmSmooth(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 5; i++) {
+    v += a * skyNoiseSafe(p);
+    p = rot * p * 2.03 + vec2(11.7, 5.3);
     a *= 0.5;
   }
   return v;
@@ -614,35 +860,55 @@ void main() {
   skyCol = mix(skyCol, zenith, smoothstep(0.22, 0.92, h));
 
   if (uGraphicsQuality > 0.5 && uMapStyle > 0.5) {
+    vec3 duskZenith = vec3(0.08, 0.11, 0.28);
+    vec3 duskHorizon = vec3(0.92, 0.50, 0.28);
+    vec3 nightZenith = vec3(0.015, 0.025, 0.07);
+    vec3 nightHorizon = vec3(0.06, 0.09, 0.16);
+    vec3 duskCol = mix(duskHorizon, duskZenith, pow(h, 0.55));
+    vec3 nightCol = mix(nightHorizon, nightZenith, pow(h, 0.50));
+    skyCol = mix(skyCol, duskCol, uDuskFactor);
+    skyCol = mix(skyCol, nightCol, uNightFactor);
     // Mie atmospheric forward horizon glow around sun
-    vec3 mieGlow = (uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(1.0, 0.72, 0.44) : vec3(1.0, 0.88, 0.68);
-    skyCol += mieGlow * pow(sunCos, 5.0) * (1.0 - smoothstep(0.0, 0.45, h)) * 0.34;
+    vec3 mieGlow = mix(
+      (uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(1.0, 0.72, 0.44) : vec3(1.0, 0.88, 0.68),
+      vec3(1.0, 0.52, 0.24),
+      uDuskFactor
+    );
+    skyCol += mieGlow * pow(sunCos, 5.0) * (1.0 - smoothstep(0.0, 0.48, h)) * 0.34 * (1.0 - uNightFactor * 0.85);
   }
 
   if (dir.y < 0.0) {
-    skyCol = mix(uFogColor, vec3(0.28, 0.39, 0.24), clamp(-dir.y * 5.0, 0.0, 1.0));
+    skyCol = mix(uFogColor, vec3(0.28, 0.39, 0.24) * (1.0 - uNightFactor * 0.75), clamp(-dir.y * 5.0, 0.0, 1.0));
   }
 
-  skyCol += vec3(1.0, 0.92, 0.72) * pow(sunCos, 16.0) * 0.26;
-  skyCol += vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9996, sunCos) * 1.4;
+  skyCol += vec3(1.0, 0.92, 0.72) * pow(sunCos, 16.0) * 0.26 * (1.0 - uNightFactor * 0.92);
+  skyCol += vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9996, sunCos) * 1.4 * (1.0 - uNightFactor * 0.90);
 
   if (dir.y > 0.03) {
-    vec2 cloudUv = dir.xz / (dir.y + 0.16) * 0.72 + vec2(uTime * 0.004, uTime * 0.002);
-    float c = fbm(cloudUv);
-    float cloudMask = smoothstep(0.50, 0.76, c) * smoothstep(0.03, 0.20, dir.y);
-    vec3 cloudCol = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.98, 0.92), pow(sunCos, 4.0) * 0.5);
     if (uGraphicsQuality > 0.5 && uMapStyle > 0.5) {
-      vec2 sunOffset = normalize(vec2(uSunDir.x, uSunDir.z) + vec2(1e-4)) * 0.12;
-      float cLit = fbm(cloudUv + sunOffset);
-      float cHigh = fbm(cloudUv * 2.1 - vec2(uTime * 0.002, 0.0));
-      float highMask = smoothstep(0.56, 0.82, cHigh) * smoothstep(0.08, 0.35, dir.y) * 0.28;
-      float rimLit = clamp((c - cLit) * 2.2 + 0.55, 0.0, 1.0);
-      vec3 shadowTint = (uMapStyle > 1.5 && uMapStyle < 2.5) ? vec3(0.74, 0.74, 0.76) : vec3(0.74, 0.81, 0.91);
-      vec3 highlightTint = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.84), pow(sunCos, 3.0) * 0.7);
-      cloudCol = mix(shadowTint, highlightTint, rimLit);
-      float hgGlow = pow(sunCos, 6.0) * 0.22 * (1.0 - smoothstep(0.15, 0.8, c));
-      skyCol = mix(skyCol, cloudCol + vec3(1.0, 0.92, 0.76) * hgGlow, clamp(cloudMask * 0.78 + highMask, 0.0, 0.88));
+      // Seam-free rotated-octave FBM clouds with zero origin artifacts
+      float invElev = 1.0 / (dir.y + 0.22);
+      vec2 cloudUv = dir.xz * invElev * 0.78 + vec2(uTime * 0.004, uTime * 0.002) + vec2(4.7, 9.3);
+      float c = fbmSmooth(cloudUv);
+      float thresh = mix(0.60, 0.34, clamp(uCloudCover, 0.0, 1.0));
+      float cloudMask = smoothstep(thresh, thresh + 0.26, c) * smoothstep(0.03, 0.22, dir.y);
+      vec2 sunOffset = normalize(vec2(uSunDir.x, uSunDir.z) + vec2(1e-4, 0.0)) * 0.14;
+      float cLit = fbmSmooth(cloudUv + sunOffset);
+      float cHigh = fbmSmooth(cloudUv * 2.05 - vec2(uTime * 0.002, 0.0) + vec2(7.1, 2.9));
+      float highMask = smoothstep(0.58, 0.84, cHigh) * smoothstep(0.09, 0.38, dir.y) * 0.22;
+      float rimLit = clamp((c - cLit) * 2.4 + 0.56, 0.0, 1.0);
+      vec3 shadowTint = mix(vec3(0.68, 0.76, 0.88), vec3(0.40, 0.32, 0.42), uDuskFactor);
+      shadowTint = mix(shadowTint, vec3(0.07, 0.09, 0.14), uNightFactor);
+      vec3 highlightTint = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.74, 0.48), max(uDuskFactor * 0.85, pow(sunCos, 3.0) * 0.5));
+      highlightTint = mix(highlightTint, vec3(0.18, 0.22, 0.32), uNightFactor);
+      vec3 cloudCol = mix(shadowTint, highlightTint, rimLit);
+      float hgGlow = pow(sunCos, 6.0) * 0.20 * (1.0 - smoothstep(0.15, 0.85, c)) * (1.0 - uNightFactor);
+      skyCol = mix(skyCol, cloudCol + vec3(1.0, 0.90, 0.72) * hgGlow, clamp(cloudMask * 0.80 + highMask, 0.0, 0.90));
     } else {
+      vec2 cloudUv = dir.xz / (dir.y + 0.16) * 0.72 + vec2(uTime * 0.004, uTime * 0.002);
+      float c = fbm(cloudUv);
+      float cloudMask = smoothstep(0.50, 0.76, c) * smoothstep(0.03, 0.20, dir.y);
+      vec3 cloudCol = mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.98, 0.92), pow(sunCos, 4.0) * 0.5);
       skyCol = mix(skyCol, cloudCol, cloudMask * 0.65);
     }
   }
@@ -1347,9 +1613,11 @@ export function hangarAvailable(s) {
   return s?.fc?.stateName === 'DISARMED' && s.status.onGround && s.status.onRunway && !s.status.crashed;
 }
 
-export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null, wingspanM = 1.4, hangarAzimuthDeg = 20) {
+export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null, wingspanM = 1.4, hangarAzimuthDeg = 20, reviewOpts = null) {
+  const isReview = Boolean(reviewOpts?.reviewMode);
   const safeMode = mode === CAMERA_MODES.LOS || mode === CAMERA_MODES.CHASE || mode === CAMERA_MODES.FPV ||
-    (mode === CAMERA_MODES.HANGAR && hangarAvailable(simState))
+    (mode === CAMERA_MODES.HANGAR && hangarAvailable(simState)) ||
+    (isReview && (mode === CAMERA_MODES.ORBIT || mode === CAMERA_MODES.FREE))
     ? mode
     : CAMERA_MODES.CHASE;
   const pose = simState?.pose;
@@ -1419,6 +1687,33 @@ export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds
     out.up[0] = 0; out.up[1] = 1; out.up[2] = 0;
     out.fovDeg = 48;
     out.near = 0.035;
+    out.far = 2500;
+    out.distanceM = Math.hypot(out.eye[0] - px, out.eye[1] - py, out.eye[2] - pz);
+  } else if (safeMode === CAMERA_MODES.ORBIT) {
+    const yawRad = finiteOr(reviewOpts?.yawDeg, 35) * DEG2RAD;
+    const pitchRad = clamp(finiteOr(reviewOpts?.pitchDeg, 22), -5, 82) * DEG2RAD;
+    const dist = clamp(finiteOr(reviewOpts?.distanceM, Math.max(3.6, wingspanM * 3.0)), 1.6, 80);
+    const ch = Math.cos(pitchRad);
+    out.eye[0] = px + dist * ch * Math.sin(yawRad);
+    out.eye[1] = Math.max(0.35, py + dist * Math.sin(pitchRad));
+    out.eye[2] = pz + dist * ch * Math.cos(yawRad);
+    out.target[0] = px; out.target[1] = py; out.target[2] = pz;
+    out.up[0] = 0; out.up[1] = 1; out.up[2] = 0;
+    out.fovDeg = clamp(finiteOr(reviewOpts?.fovDeg, 52), 20, 90);
+    out.near = 0.08;
+    out.far = 2500;
+    out.distanceM = Math.hypot(out.eye[0] - px, out.eye[1] - py, out.eye[2] - pz);
+  } else if (safeMode === CAMERA_MODES.FREE) {
+    const ox = finiteOr(reviewOpts?.offsetEast, 6.0);
+    const oy = finiteOr(reviewOpts?.offsetUp, 3.0);
+    const oz = finiteOr(reviewOpts?.offsetNorth, -6.0);
+    out.eye[0] = px + ox;
+    out.eye[1] = Math.max(0.4, py + oy);
+    out.eye[2] = pz - oz;
+    out.target[0] = px; out.target[1] = py; out.target[2] = pz;
+    out.up[0] = 0; out.up[1] = 1; out.up[2] = 0;
+    out.fovDeg = clamp(finiteOr(reviewOpts?.fovDeg, 58), 20, 95);
+    out.near = 0.1;
     out.far = 2500;
     out.distanceM = Math.hypot(out.eye[0] - px, out.eye[1] - py, out.eye[2] - pz);
   } else if (safeMode === CAMERA_MODES.CHASE) {
@@ -2346,6 +2641,276 @@ function pushAirfoilSpan(b, x0, x1, zLe, zTe, chordFull, topCol, botCol, yMid = 
   }
 }
 
+function pushAirfoilSpanTapered(b, x0, zLe0, zTe0, x1, zLe1, zTe1, topCol, botCol, yMid = 0.012, thickRatio = 0.125) {
+  let xa = x0, zLa = zLe0, zTa = zTe0;
+  let xb = x1, zLb = zLe1, zTb = zTe1;
+  if (xa > xb) {
+    xa = x1; zLa = zLe1; zTa = zTe1;
+    xb = x0; zLb = zLe0; zTb = zTe0;
+  }
+  const cA = Math.max(0.05, zTa - zLa);
+  const cB = Math.max(0.05, zTb - zLb);
+  const sSteps = [0, 0.05, 0.14, 0.30, 0.50, 0.72, 1.0];
+  const profA = sSteps.map(s => {
+    const [yt, yb] = naca4412Ys(s, cA, thickRatio);
+    return { z: zLa + s * cA, yt: yMid + yt, yb: yMid + yb };
+  });
+  const profB = sSteps.map(s => {
+    const [yt, yb] = naca4412Ys(s, cB, thickRatio);
+    return { z: zLb + s * cB, yt: yMid + yt, yb: yMid + yb };
+  });
+
+  for (let k = 0; k < sSteps.length - 1; k++) {
+    const A0 = profA[k], A1 = profA[k + 1];
+    const B0 = profB[k], B1 = profB[k + 1];
+    pushQuad(b, [xa, A1.yt, A1.z], [xb, B1.yt, B1.z], [xb, B0.yt, B0.z], [xa, A0.yt, A0.z], topCol[0], topCol[1], topCol[2]);
+    pushQuad(b, [xa, A0.yb, A0.z], [xb, B0.yb, B0.z], [xb, B1.yb, B1.z], [xa, A1.yb, A1.z], botCol[0], botCol[1], botCol[2]);
+  }
+  const TA = profA[profA.length - 1], TB = profB[profB.length - 1];
+  pushQuad(b, [xa, TA.yb, TA.z], [xb, TB.yb, TB.z], [xb, TB.yt, TB.z], [xa, TA.yt, TA.z], topCol[0], topCol[1], topCol[2]);
+  for (let k = 0; k < sSteps.length - 1; k++) {
+    const A0 = profA[k], A1 = profA[k + 1];
+    const B0 = profB[k], B1 = profB[k + 1];
+    pushQuad(b, [xa, A0.yb, A0.z], [xa, A1.yb, A1.z], [xa, A1.yt, A1.z], [xa, A0.yt, A0.z], topCol[0], topCol[1], topCol[2]);
+    pushQuad(b, [xb, B1.yb, B1.z], [xb, B0.yb, B0.z], [xb, B0.yt, B0.z], [xb, B1.yt, B1.z], topCol[0], topCol[1], topCol[2]);
+  }
+}
+
+function buildLoftedFuselage(b, sections, segs = 16) {
+  for (let s = 0; s < sections.length - 1; s++) {
+    const A = sections[s], B = sections[s + 1];
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = (j / segs) * Math.PI * 2;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const sinMid = Math.sin(0.5 * (a0 + a1));
+      const cA = sinMid >= 0.05 ? A.colTop : A.colBot;
+      const cB = sinMid >= 0.05 ? B.colTop : B.colBot;
+
+      const p0 = [c0 * A.rx, A.cy + s0 * A.ry, A.z];
+      const p1 = [c1 * A.rx, A.cy + s1 * A.ry, A.z];
+      const p2 = [c1 * B.rx, B.cy + s1 * B.ry, B.z];
+      const p3 = [c0 * B.rx, B.cy + s0 * B.ry, B.z];
+
+      const n0Len = Math.hypot(c0 / A.rx, s0 / A.ry) || 1;
+      const n1Len = Math.hypot(c1 / A.rx, s1 / A.ry) || 1;
+      const n2Len = Math.hypot(c1 / B.rx, s1 / B.ry) || 1;
+      const n3Len = Math.hypot(c0 / B.rx, s0 / B.ry) || 1;
+
+      const i0 = pushVertex(b, p0[0], p0[1], p0[2], (c0 / A.rx) / n0Len, (s0 / A.ry) / n0Len, -0.08, cA[0], cA[1], cA[2]);
+      const i1 = pushVertex(b, p1[0], p1[1], p1[2], (c1 / A.rx) / n1Len, (s1 / A.ry) / n1Len, -0.08, cA[0], cA[1], cA[2]);
+      const i2 = pushVertex(b, p2[0], p2[1], p2[2], (c1 / B.rx) / n2Len, (s1 / B.ry) / n2Len, 0.05, cB[0], cB[1], cB[2]);
+      const i3 = pushVertex(b, p3[0], p3[1], p3[2], (c0 / B.rx) / n3Len, (s0 / B.ry) / n3Len, 0.05, cB[0], cB[1], cB[2]);
+      b.idx.push(i0, i1, i2, i0, i2, i3);
+    }
+  }
+}
+
+// --- SuperNova v2 CAD (White-Black Glossy Blended-Wing-Body Twin-Motor V-Tail) ---
+function buildAircraftFuselageV2Data() {
+  const b = createMeshBuilder();
+  const whiteGloss = [0.95, 0.96, 0.98];
+  const whiteBelly = [0.87, 0.89, 0.92];
+  const silverRoot = [0.78, 0.80, 0.84];
+  const darkSlot = [0.08, 0.09, 0.11];
+
+  const sections = [
+    { z: -0.45, rx: 0.012, ry: 0.010, cy: 0.002, colTop: whiteGloss, colBot: whiteBelly },
+    { z: -0.40, rx: 0.044, ry: 0.032, cy: 0.004, colTop: whiteGloss, colBot: whiteBelly },
+    { z: -0.28, rx: 0.072, ry: 0.048, cy: 0.006, colTop: whiteGloss, colBot: whiteBelly },
+    { z: -0.10, rx: 0.086, ry: 0.054, cy: 0.008, colTop: whiteGloss, colBot: whiteBelly },
+    { z: 0.08, rx: 0.088, ry: 0.052, cy: 0.009, colTop: whiteGloss, colBot: whiteBelly },
+    { z: 0.22, rx: 0.070, ry: 0.040, cy: 0.012, colTop: whiteGloss, colBot: silverRoot },
+    { z: 0.34, rx: 0.042, ry: 0.022, cy: 0.014, colTop: whiteGloss, colBot: silverRoot },
+  ];
+  buildLoftedFuselage(b, sections, 16);
+  // Blunt rounded rear BWB bulkhead cap
+  pushBox(b, 0, 0.014, 0.342, 0.034, 0.016, 0.008, whiteGloss);
+  // Rear deck louver cooling vents (2 rows of 5 dark slots)
+  for (let r = 0; r < 5; r++) {
+    const vz = 0.165 + r * 0.024;
+    pushBox(b, -0.018, 0.047 - r * 0.0025, vz, 0.009, 0.003, 0.006, darkSlot);
+    pushBox(b, 0.018, 0.047 - r * 0.0025, vz, 0.009, 0.003, 0.006, darkSlot);
+  }
+  return b;
+}
+
+function buildAircraftCanopyV2Data() {
+  const b = createMeshBuilder();
+  const blackGloss = [0.10, 0.11, 0.13];
+  const redTray = [0.88, 0.14, 0.12];
+  const silverFc = [0.82, 0.85, 0.89];
+  const camBody = [0.14, 0.16, 0.19];
+
+  // Front & rear glossy black top hatch covers
+  pushBox(b, 0, 0.050, -0.235, 0.054, 0.012, 0.125, blackGloss);
+  pushBox(b, 0, 0.054, 0.035, 0.056, 0.013, 0.095, blackGloss);
+  // Tiny red hatch latch pins
+  pushBox(b, 0, 0.068, -0.125, 0.006, 0.008, 0.006, redTray);
+  pushBox(b, 0, 0.070, -0.045, 0.006, 0.008, 0.006, redTray);
+  // Recessed red nose FPV/FC electronics tray
+  pushBox(b, 0, 0.056, -0.305, 0.030, 0.007, 0.052, redTray);
+  // Silver FC/VTX stack + forward FPV camera + tilted red antenna
+  pushBox(b, 0, 0.069, -0.285, 0.017, 0.009, 0.018, silverFc);
+  pushBox(b, 0, 0.072, -0.335, 0.013, 0.013, 0.013, camBody);
+  pushBox(b, 0, 0.072, -0.349, 0.008, 0.008, 0.004, [0.04, 0.06, 0.10]);
+  pushBox(b, 0.016, 0.088, -0.320, 0.004, 0.024, 0.004, redTray);
+  return b;
+}
+
+function buildAircraftWingCenterV2Data() {
+  const b = createMeshBuilder();
+  pushAirfoilSpanTapered(b, -0.065, -0.11, 0.17, 0.065, -0.11, 0.17, [0.95, 0.96, 0.98], [0.87, 0.89, 0.92]);
+  return b;
+}
+
+function buildAircraftWingHalfV2Data(side) {
+  const b = createMeshBuilder();
+  const s = side === 'right' ? 1 : -1;
+  const whiteTop = [0.95, 0.96, 0.98];
+  const whiteBot = [0.87, 0.89, 0.92];
+  const carbonTop = [0.11, 0.12, 0.14];
+  const carbonBot = [0.08, 0.09, 0.11];
+  // White BWB shoulder fillet blending fuselage into glossy carbon-black swept wing
+  pushAirfoilSpanTapered(b, s * 0.055, -0.11, 0.17, s * 0.115, -0.105, 0.16, whiteTop, whiteBot);
+  pushAirfoilSpanTapered(b, s * 0.115, -0.105, 0.16, s * 0.34, -0.10, 0.135, carbonTop, carbonBot);
+  pushAirfoilSpanTapered(b, s * 0.34, -0.10, 0.082, s * 0.59, -0.088, 0.078, carbonTop, carbonBot);
+  pushAirfoilSpanTapered(b, s * 0.59, -0.088, 0.115, s * 0.70, -0.078, 0.098, carbonTop, carbonBot);
+  return b;
+}
+
+function buildAircraftNacelleV2Data() {
+  const b = createMeshBuilder();
+  const blackPod = [0.11, 0.12, 0.14];
+  const greenBell = [0.08, 0.72, 0.34];
+  const hubCol = [0.18, 0.20, 0.23];
+  pushFrustumZ(b, -0.058, 0.022, 0.055, 0.026, 12, blackPod, blackPod, true, true);
+  pushFrustumZ(b, -0.082, 0.021, -0.056, 0.022, 12, greenBell, greenBell, true, true);
+  pushFrustumZ(b, -0.094, 0.008, -0.081, 0.015, 10, hubCol, hubCol, true, true);
+  return b;
+}
+
+function buildVTailFinV2Data(side) {
+  const b = createMeshBuilder();
+  const col = [0.11, 0.12, 0.14];
+  const dir = side === 'right' ? 1 : -1;
+  pushBox(b, dir * 0.125, 0, -0.015, 0.125, 0.007, 0.052, col, col, col);
+  return b;
+}
+
+function buildWingletV2Data(side) {
+  const b = createMeshBuilder();
+  const col = [0.11, 0.12, 0.14];
+  const s = side === 'right' ? 1 : -1;
+  // Curved-upward glossy black blended winglet
+  pushBox(b, s * 0.012, 0.018, 0.0, 0.014, 0.022, 0.075, col);
+  pushBox(b, s * 0.026, 0.050, 0.012, 0.008, 0.036, 0.062, col);
+  return b;
+}
+
+// --- SuperNova v3 CAD (Matte Grey High-AR Composite Twin-Motor V-Tail with Forward Booms & GPS Mast) ---
+function buildAircraftFuselageV3Data() {
+  const b = createMeshBuilder();
+  const greyTop = [0.44, 0.46, 0.49];
+  const greyBelly = [0.34, 0.36, 0.39];
+  const lightHatch = [0.72, 0.74, 0.76];
+  const darkLens = [0.08, 0.10, 0.14];
+  const silverPitot = [0.78, 0.81, 0.85];
+  const finCol = [0.38, 0.40, 0.43];
+
+  const sections = [
+    { z: -0.52, rx: 0.016, ry: 0.014, cy: 0.002, colTop: greyTop, colBot: greyBelly },
+    { z: -0.46, rx: 0.048, ry: 0.040, cy: 0.004, colTop: greyTop, colBot: greyBelly },
+    { z: -0.32, rx: 0.068, ry: 0.054, cy: 0.005, colTop: greyTop, colBot: greyBelly },
+    { z: -0.04, rx: 0.072, ry: 0.056, cy: 0.006, colTop: greyTop, colBot: greyBelly },
+    { z: 0.20, rx: 0.058, ry: 0.048, cy: 0.010, colTop: greyTop, colBot: greyBelly },
+    { z: 0.42, rx: 0.038, ry: 0.034, cy: 0.016, colTop: greyTop, colBot: greyBelly },
+    { z: 0.58, rx: 0.018, ry: 0.018, cy: 0.020, colTop: greyTop, colBot: greyBelly },
+  ];
+  buildLoftedFuselage(b, sections, 16);
+  pushBox(b, 0, 0.020, 0.582, 0.014, 0.014, 0.008, greyBelly);
+  // Circular dorsal payload/GPS cap + rear tail hatch plate
+  pushBox(b, 0, 0.058, 0.21, 0.024, 0.005, 0.024, lightHatch);
+  pushBox(b, 0, 0.044, 0.43, 0.016, 0.004, 0.034, lightHatch);
+  // Nose EO camera housing + dark lens + slender forward pitot tube
+  pushBox(b, 0, 0.014, -0.515, 0.024, 0.020, 0.018, lightHatch);
+  pushBox(b, 0, 0.016, -0.530, 0.012, 0.012, 0.005, darkLens);
+  pushFrustumZ(b, -0.61, 0.003, -0.515, 0.004, 8, silverPitot, silverPitot, true, true);
+  // Swept ventral aft antenna fins
+  pushBox(b, -0.055, -0.028, 0.34, 0.045, 0.006, 0.014, finCol);
+  pushBox(b, 0.055, -0.028, 0.34, 0.045, 0.006, 0.014, finCol);
+  return b;
+}
+
+function buildAircraftCanopyV3Data() {
+  const b = createMeshBuilder();
+  const hatchCol = [0.36, 0.38, 0.41];
+  // Flush matte-grey dorsal avionics hatch plate (no bubble canopy)
+  pushBox(b, 0, 0.057, -0.17, 0.046, 0.007, 0.165, hatchCol);
+  pushBox(b, 0, 0.056, 0.075, 0.038, 0.006, 0.070, hatchCol);
+  return b;
+}
+
+function buildAircraftWingCenterV3Data() {
+  const b = createMeshBuilder();
+  pushAirfoilSpanTapered(b, -0.06, -0.11, 0.21, 0.06, -0.11, 0.21, [0.43, 0.45, 0.48], [0.33, 0.35, 0.38]);
+  return b;
+}
+
+function buildAircraftWingHalfV3Data(side) {
+  const b = createMeshBuilder();
+  const s = side === 'right' ? 1 : -1;
+  const topCol = [0.43, 0.45, 0.48];
+  const botCol = [0.33, 0.35, 0.38];
+  // Broad flared inboard root strake (LERX) -> slender tapered high-AR outer wing -> rounded Hoerner tip
+  pushAirfoilSpanTapered(b, s * 0.05, -0.11, 0.21, s * 0.24, -0.10, 0.115, topCol, botCol);
+  pushAirfoilSpanTapered(b, s * 0.24, -0.10, 0.115, s * 0.34, -0.095, 0.105, topCol, botCol);
+  pushAirfoilSpanTapered(b, s * 0.34, -0.095, 0.072, s * 0.59, -0.082, 0.068, topCol, botCol);
+  pushAirfoilSpanTapered(b, s * 0.59, -0.082, 0.092, s * 0.66, -0.074, 0.084, topCol, botCol);
+  pushAirfoilSpanTapered(b, s * 0.66, -0.074, 0.084, s * 0.71, -0.058, 0.064, topCol, botCol, 0.012, 0.095);
+  return b;
+}
+
+function buildAircraftNacelleV3Data() {
+  const b = createMeshBuilder();
+  const podGrey = [0.42, 0.44, 0.47];
+  const carbonBoom = [0.16, 0.18, 0.21];
+  const mountLight = [0.74, 0.76, 0.78];
+  const copperAccent = [0.62, 0.46, 0.44];
+  const motorBell = [0.20, 0.22, 0.26];
+  // Wing teardrop fairing pod
+  pushFrustumZ(b, -0.095, 0.022, 0.085, 0.016, 12, podGrey, podGrey, true, true);
+  // Forward-extending carbon motor shaft boom
+  pushFrustumZ(b, -0.215, 0.010, -0.090, 0.012, 10, carbonBoom, carbonBoom, true, true);
+  // Rectangular metallic motor/ESC mount block
+  pushBox(b, 0, 0.0, -0.195, 0.024, 0.020, 0.026, mountLight);
+  pushBox(b, 0, 0.021, -0.195, 0.015, 0.004, 0.016, copperAccent);
+  // Brushless motor bell at front of boom
+  pushFrustumZ(b, -0.238, 0.021, -0.212, 0.021, 12, motorBell, motorBell, true, true);
+  return b;
+}
+
+function buildGpsMastV3Data() {
+  const b = createMeshBuilder();
+  const mastCol = [0.68, 0.70, 0.73];
+  const domeCol = [0.84, 0.86, 0.88];
+  // Vertical mast pylon + cylindrical white/light-grey GPS mushroom dome
+  pushBox(b, 0, 0.055, 0, 0.008, 0.042, 0.008, mastCol);
+  pushBox(b, 0, 0.106, 0, 0.032, 0.018, 0.034, domeCol);
+  pushBox(b, 0, 0.122, 0, 0.024, 0.006, 0.026, domeCol);
+  return b;
+}
+
+function buildVTailFinV3Data(side) {
+  const b = createMeshBuilder();
+  const col = [0.43, 0.45, 0.48];
+  const dir = side === 'right' ? 1 : -1;
+  pushBox(b, dir * 0.135, 0, -0.015, 0.135, 0.008, 0.052, col, col, col);
+  return b;
+}
+
 function buildAircraftWingCenterData() {
   const b = createMeshBuilder();
   pushAirfoilSpan(b, -0.045, 0.045, -0.11, 0.14, 0.25, [0.19, 0.45, 0.94], [0.12, 0.23, 0.54]);
@@ -2987,32 +3552,42 @@ function buildUnitSphereData(radius, col) {
   return b;
 }
 
-function buildAileronData() {
+function buildAileronData(
+  colMain = [0.58, 0.77, 0.99],
+  colTop = [0.85, 0.92, 1.0],
+  colBot = [0.22, 0.38, 0.72]
+) {
   const b = createMeshBuilder();
   // Local to hinge line at z = 0: span x in [-0.12, +0.12], chord z in [0, +0.055]
-  pushBox(b, 0, 0, 0.0275, 0.12, 0.011, 0.0275, [0.58, 0.77, 0.99], [0.85, 0.92, 1.0], [0.22, 0.38, 0.72]);
+  pushBox(b, 0, 0, 0.0275, 0.12, 0.011, 0.0275, colMain, colTop, colBot);
   return b;
 }
 
-function buildTaileronData(side) {
+function buildTaileronData(
+  side,
+  colMain = [0.99, 0.88, 0.28],
+  colTop = [1.0, 0.95, 0.55],
+  colBot = [0.96, 0.70, 0.08]
+) {
   const b = createMeshBuilder();
   // In fin-local space centered at hinge z = +0.035 -> trailing edge z in [0.035, 0.095]
   const dir = side === 'right' ? 1 : -1;
   const cx = dir * 0.13;
-  pushBox(b, cx, 0, 0.065, 0.125, 0.008, 0.030, [0.99, 0.88, 0.28], [1.0, 0.95, 0.55], [0.96, 0.70, 0.08]);
+  pushBox(b, cx, 0, 0.065, 0.125, 0.008, 0.030, colMain, colTop, colBot);
   return b;
 }
 
-function buildPropBladesData() {
+function buildPropBladesData(carbonOnly = false) {
   const b = createMeshBuilder();
   // 2-blade propeller along X in local XY plane (radius 0.12 m), centered at [0,0,0]
-  const bladeCol = [0.14, 0.17, 0.22];
-  const tipCol = [0.98, 0.80, 0.08];
+  const bladeCol = carbonOnly ? [0.13, 0.14, 0.16] : [0.14, 0.17, 0.22];
+  const tipCol = carbonOnly ? [0.16, 0.18, 0.20] : [0.98, 0.80, 0.08];
+  const hubCol = carbonOnly ? [0.22, 0.24, 0.28] : [0.85, 0.88, 0.92];
   pushBox(b, 0, 0, 0, 0.095, 0.011, 0.004, bladeCol);
   pushBox(b, -0.108, 0, 0, 0.014, 0.010, 0.004, tipCol);
   pushBox(b, 0.108, 0, 0, 0.014, 0.010, 0.004, tipCol);
   // Hub spinner
-  pushBox(b, 0, 0, -0.008, 0.014, 0.014, 0.014, [0.85, 0.88, 0.92]);
+  pushBox(b, 0, 0, -0.008, 0.014, 0.014, 0.014, hubCol);
   return b;
 }
 
@@ -3122,6 +3697,32 @@ export class VTailRenderer {
     this.cssWidth = 0;
     this.cssHeight = 0;
     this.dpr = 1;
+    this.glWidth = 0;
+    this.glHeight = 0;
+    this.hudWidth = 0;
+    this.hudHeight = 0;
+    this._renderScale = 1.0;
+    this._visualEnv = { weather: 'clear', wetness: 0.0 };
+    this._diagMode = 'final';
+    this._reducedMotion = false;
+    this._lastSceneTimeS = null;
+    this._contextLost = false;
+    this._onContextLostBound = (e) => {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      this._contextLost = true;
+      this.glAvailable = false;
+      this._drawDiagnosticOverlay();
+    };
+    this._onContextRestoredBound = () => {
+      this._contextLost = false;
+      this._resetGlTracking();
+      this._initWebGL2();
+      this.resetTemporalState();
+      if (typeof this.onContextRestored === 'function') this.onContextRestored();
+    };
+    this.onContextRestored = null;
+    this._reviewCam = { yawDeg: 35, pitchDeg: 22, distanceM: 4.5, offsetEast: 6.0, offsetUp: 3.0, offsetNorth: -6.0, fovDeg: 52 };
+    this._lastUiOptions = {};
 
     this.scenarioObjects = { gates: [], targetPoint: null, targetUav: null, lockInfo: null };
     this._geom = {
@@ -3141,6 +3742,7 @@ export class VTailRenderer {
       wingPlanform: 'tapered',
       wingtipType: 'standard',
       fuselageType: 'streamlined',
+      visualModel: 'classic',
       tailArmRatio: 1.0,
       propDiameterIn: 11,
       propScale: 1.0,
@@ -3218,9 +3820,31 @@ export class VTailRenderer {
     this._shadowDepthTex = null;
 
     this._initWebGL2();
+    this._attachContextListeners();
     if (!this.glAvailable) {
       this._drawDiagnosticOverlay();
     }
+  }
+
+  _attachContextListeners() {
+    if (this.webglCanvas && typeof this.webglCanvas.addEventListener === 'function') {
+      this.webglCanvas.addEventListener('webglcontextlost', this._onContextLostBound, false);
+      this.webglCanvas.addEventListener('webglcontextrestored', this._onContextRestoredBound, false);
+    }
+  }
+
+  _resetGlTracking() {
+    this._framebuffers.length = 0;
+    this._vaos.length = 0;
+    this._buffers.length = 0;
+    this._textures.length = 0;
+    this._shaders.length = 0;
+    this._programs.length = 0;
+    this._hasShadowFbo = false;
+    this._shadowFbo = null;
+    this._shadowDepthTex = null;
+    this.gl = null;
+    this.glAvailable = false;
   }
 
   _initWebGL2() {
@@ -3268,6 +3892,12 @@ export class VTailRenderer {
         fresnelStrength: gl.getUniformLocation(this._progMain, 'uFresnelStrength'),
         useShadowMap: gl.getUniformLocation(this._progMain, 'uUseShadowMap'),
         shadowTexel: gl.getUniformLocation(this._progMain, 'uShadowTexel'),
+        time: gl.getUniformLocation(this._progMain, 'uTime'),
+        wetness: gl.getUniformLocation(this._progMain, 'uWetness'),
+        cloudCover: gl.getUniformLocation(this._progMain, 'uCloudCover'),
+        diagMode: gl.getUniformLocation(this._progMain, 'uDiagMode'),
+        materialKind: gl.getUniformLocation(this._progMain, 'uMaterialKind'),
+        nightFactor: gl.getUniformLocation(this._progMain, 'uNightFactor'),
         tex: gl.getUniformLocation(this._progMain, 'uTex'),
         shadowMap: gl.getUniformLocation(this._progMain, 'uShadowMap'),
       };
@@ -3293,6 +3923,9 @@ export class VTailRenderer {
         graphicsQuality: gl.getUniformLocation(this._progGround, 'uGraphicsQuality'),
         useShadowMap: gl.getUniformLocation(this._progGround, 'uUseShadowMap'),
         shadowTexel: gl.getUniformLocation(this._progGround, 'uShadowTexel'),
+        cloudCover: gl.getUniformLocation(this._progGround, 'uCloudCover'),
+        diagMode: gl.getUniformLocation(this._progGround, 'uDiagMode'),
+        nightFactor: gl.getUniformLocation(this._progGround, 'uNightFactor'),
         shadowMap: gl.getUniformLocation(this._progGround, 'uShadowMap'),
         time: gl.getUniformLocation(this._progGround, 'uTime'),
       };
@@ -3309,6 +3942,9 @@ export class VTailRenderer {
         time: gl.getUniformLocation(this._progSky, 'uTime'),
         mapStyle: gl.getUniformLocation(this._progSky, 'uMapStyle'),
         graphicsQuality: gl.getUniformLocation(this._progSky, 'uGraphicsQuality'),
+        cloudCover: gl.getUniformLocation(this._progSky, 'uCloudCover'),
+        duskFactor: gl.getUniformLocation(this._progSky, 'uDuskFactor'),
+        nightFactor: gl.getUniformLocation(this._progSky, 'uNightFactor'),
       };
 
       this._progShadow = this._createProgram(gl, SHADOW_VERTEX_SHADER_SRC, SHADOW_SHADER_SRC);
@@ -3363,6 +3999,34 @@ export class VTailRenderer {
       this._meshAircraftNacelle = this._uploadMesh(gl, buildAircraftNacelleData());
       this._meshVTailFinL = this._uploadMesh(gl, buildVTailFinData('left'));
       this._meshVTailFinR = this._uploadMesh(gl, buildVTailFinData('right'));
+      // SuperNova v2 CAD meshes
+      this._meshAircraftFuselageV2 = this._uploadMesh(gl, buildAircraftFuselageV2Data());
+      this._meshAircraftCanopyV2 = this._uploadMesh(gl, buildAircraftCanopyV2Data());
+      this._meshAircraftWingCenterV2 = this._uploadMesh(gl, buildAircraftWingCenterV2Data());
+      this._meshAircraftWingLV2 = this._uploadMesh(gl, buildAircraftWingHalfV2Data('left'));
+      this._meshAircraftWingRV2 = this._uploadMesh(gl, buildAircraftWingHalfV2Data('right'));
+      this._meshAircraftNacelleV2 = this._uploadMesh(gl, buildAircraftNacelleV2Data());
+      this._meshVTailFinLV2 = this._uploadMesh(gl, buildVTailFinV2Data('left'));
+      this._meshVTailFinRV2 = this._uploadMesh(gl, buildVTailFinV2Data('right'));
+      this._meshWingletV2L = this._uploadMesh(gl, buildWingletV2Data('left'));
+      this._meshWingletV2R = this._uploadMesh(gl, buildWingletV2Data('right'));
+      this._meshAileronV2 = this._uploadMesh(gl, buildAileronData([0.13, 0.14, 0.17], [0.16, 0.17, 0.20], [0.08, 0.09, 0.11]));
+      this._meshTaileronLV2 = this._uploadMesh(gl, buildTaileronData('left', [0.14, 0.15, 0.18], [0.18, 0.19, 0.22], [0.09, 0.10, 0.12]));
+      this._meshTaileronRV2 = this._uploadMesh(gl, buildTaileronData('right', [0.14, 0.15, 0.18], [0.18, 0.19, 0.22], [0.09, 0.10, 0.12]));
+      // SuperNova v3 CAD meshes
+      this._meshAircraftFuselageV3 = this._uploadMesh(gl, buildAircraftFuselageV3Data());
+      this._meshAircraftCanopyV3 = this._uploadMesh(gl, buildAircraftCanopyV3Data());
+      this._meshAircraftWingCenterV3 = this._uploadMesh(gl, buildAircraftWingCenterV3Data());
+      this._meshAircraftWingLV3 = this._uploadMesh(gl, buildAircraftWingHalfV3Data('left'));
+      this._meshAircraftWingRV3 = this._uploadMesh(gl, buildAircraftWingHalfV3Data('right'));
+      this._meshAircraftNacelleV3 = this._uploadMesh(gl, buildAircraftNacelleV3Data());
+      this._meshGpsMastV3 = this._uploadMesh(gl, buildGpsMastV3Data());
+      this._meshVTailFinLV3 = this._uploadMesh(gl, buildVTailFinV3Data('left'));
+      this._meshVTailFinRV3 = this._uploadMesh(gl, buildVTailFinV3Data('right'));
+      this._meshAileronV3 = this._uploadMesh(gl, buildAileronData([0.40, 0.42, 0.45], [0.46, 0.48, 0.51], [0.30, 0.32, 0.35]));
+      this._meshTaileronLV3 = this._uploadMesh(gl, buildTaileronData('left', [0.40, 0.42, 0.45], [0.46, 0.48, 0.51], [0.30, 0.32, 0.35]));
+      this._meshTaileronRV3 = this._uploadMesh(gl, buildTaileronData('right', [0.40, 0.42, 0.45], [0.46, 0.48, 0.51], [0.30, 0.32, 0.35]));
+      this._meshPropBladesCarbon = this._uploadMesh(gl, buildPropBladesData(true));
       this._meshVStab = this._uploadMesh(gl, buildVStabFinData());
       this._meshRudder = this._uploadMesh(gl, buildRudderSurfaceData());
       this._meshHStab = this._uploadMesh(gl, buildHStabData());
@@ -3830,32 +4494,138 @@ export class VTailRenderer {
 
     const rawDpr = globalThis.window?.devicePixelRatio || 1;
     const dpr = clamp(Number(rawDpr) || 1, 1, 2);
-    const pxW = Math.max(1, Math.round(w * dpr));
-    const pxH = Math.max(1, Math.round(h * dpr));
+    const hudPxW = Math.max(1, Math.round(w * dpr));
+    const hudPxH = Math.max(1, Math.round(h * dpr));
+    const glScale = clamp(this._renderScale || 1.0, 0.5, 1.0);
+    const glPxW = Math.max(1, Math.round(hudPxW * glScale));
+    const glPxH = Math.max(1, Math.round(hudPxH * glScale));
 
     this.cssWidth = w;
     this.cssHeight = h;
     this.dpr = dpr;
+    this.hudWidth = hudPxW;
+    this.hudHeight = hudPxH;
+    this.glWidth = glPxW;
+    this.glHeight = glPxH;
 
     if (this.webglCanvas) {
-      if (this.webglCanvas.width !== pxW) this.webglCanvas.width = pxW;
-      if (this.webglCanvas.height !== pxH) this.webglCanvas.height = pxH;
+      if (this.webglCanvas.width !== glPxW) this.webglCanvas.width = glPxW;
+      if (this.webglCanvas.height !== glPxH) this.webglCanvas.height = glPxH;
     }
     if (this.hudCanvas) {
-      if (this.hudCanvas.width !== pxW) this.hudCanvas.width = pxW;
-      if (this.hudCanvas.height !== pxH) this.hudCanvas.height = pxH;
+      if (this.hudCanvas.width !== hudPxW) this.hudCanvas.width = hudPxW;
+      if (this.hudCanvas.height !== hudPxH) this.hudCanvas.height = hudPxH;
     }
 
     if (this.hudCtx && typeof this.hudCtx.setTransform === 'function') {
       this.hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     if (this.glAvailable && this.gl) {
-      this.gl.viewport(0, 0, pxW, pxH);
+      this.gl.viewport(0, 0, glPxW, glPxH);
     }
     if (!this.glAvailable) {
       this._drawDiagnosticOverlay();
     }
     return true;
+  }
+
+  setRenderScale(scale) {
+    const next = clamp(finiteOr(scale, 1.0), 0.5, 1.0);
+    if (Math.abs(next - this._renderScale) < 1e-4) return this._renderScale;
+    this._renderScale = next;
+    this.resize();
+    return this._renderScale;
+  }
+
+  getRenderScale() {
+    return this._renderScale;
+  }
+
+  setVisualEnvironment(opts = {}) {
+    if (!opts || typeof opts !== 'object') return this.getVisualEnvironment();
+    if (typeof opts.weather === 'string' && Object.hasOwn(VISUAL_WEATHER_PRESETS, opts.weather)) {
+      this._visualEnv.weather = opts.weather;
+      if (opts.wetness === undefined) {
+        this._visualEnv.wetness = VISUAL_WEATHER_PRESETS[opts.weather].wetness;
+      }
+    }
+    if (opts.wetness !== undefined && Number.isFinite(Number(opts.wetness))) {
+      this._visualEnv.wetness = clamp(Number(opts.wetness), 0, 1);
+    }
+    return this.getVisualEnvironment();
+  }
+
+  getVisualEnvironment() {
+    return { ...this._visualEnv };
+  }
+
+  setDiagnosticMode(mode) {
+    if (typeof mode === 'string' && Object.hasOwn(DIAGNOSTIC_MODES, mode)) {
+      this._diagMode = mode;
+      return true;
+    }
+    return false;
+  }
+
+  getDiagnosticMode() {
+    return this._diagMode;
+  }
+
+  setReducedMotion(value) {
+    this._reducedMotion = Boolean(value);
+    if (this._reducedMotion) this._camState.initialized = false;
+    return this._reducedMotion;
+  }
+
+  getReducedMotion() {
+    return this._reducedMotion;
+  }
+
+  setReviewCamera(opts = {}) {
+    if (!opts || typeof opts !== 'object') return { ...this._reviewCam };
+    for (const k of ['yawDeg', 'pitchDeg', 'distanceM', 'offsetEast', 'offsetUp', 'offsetNorth', 'fovDeg']) {
+      if (opts[k] !== undefined && Number.isFinite(Number(opts[k]))) {
+        this._reviewCam[k] = Number(opts[k]);
+      }
+    }
+    return { ...this._reviewCam };
+  }
+
+  resetTemporalState() {
+    this._camState.initialized = false;
+    this._impactStart = null;
+    this._fxTrailTimer = 0;
+    this._wasOnGroundFx = true;
+    this._lastSceneTimeS = null;
+    for (let i = 0; i < this._fxSlots.length; i++) {
+      this._fxSlots[i].active = false;
+    }
+  }
+
+  getMetrics() {
+    return {
+      cssWidth: this.cssWidth,
+      cssHeight: this.cssHeight,
+      dpr: this.dpr,
+      glWidth: this.glWidth || this.webglCanvas?.width || 0,
+      glHeight: this.glHeight || this.webglCanvas?.height || 0,
+      hudWidth: this.hudWidth || this.hudCanvas?.width || 0,
+      hudHeight: this.hudHeight || this.hudCanvas?.height || 0,
+      renderScale: this._renderScale,
+      mapId: this.mapId,
+      graphicsQuality: this.graphicsQuality,
+      cameraMode: this.cameraMode,
+      diagMode: this._diagMode,
+      visualEnv: { ...this._visualEnv },
+      contextLost: this._contextLost,
+      glAvailable: this.glAvailable,
+      programs: this._programs.length,
+      vaos: this._vaos.length,
+      buffers: this._buffers.length,
+      textures: this._textures.length,
+      framebuffers: this._framebuffers.length,
+      sceneTimeS: this._timeS,
+    };
   }
 
   setMap(mapId) {
@@ -3907,6 +4677,7 @@ export class VTailRenderer {
       this._geom.wingPlanform = 'tapered';
       this._geom.wingtipType = 'standard';
       this._geom.fuselageType = 'streamlined';
+      this._geom.visualModel = 'classic';
       this._geom.tailArmRatio = 1.0;
       this._geom.propDiameterIn = 11;
       this._geom.propScale = 1.0;
@@ -3938,6 +4709,9 @@ export class VTailRenderer {
     if (typeof cfg.wingPlanform === 'string') this._geom.wingPlanform = cfg.wingPlanform;
     if (typeof cfg.wingtipType === 'string') this._geom.wingtipType = cfg.wingtipType;
     if (typeof cfg.fuselageType === 'string') this._geom.fuselageType = cfg.fuselageType;
+    if (cfg.visualModel === 'classic' || cfg.visualModel === 'supernova_v2' || cfg.visualModel === 'supernova_v3') {
+      this._geom.visualModel = cfg.visualModel;
+    }
     if (Number.isFinite(cfg.tailArmRatio)) this._geom.tailArmRatio = clamp(cfg.tailArmRatio, 0.70, 1.45);
     if (Number.isFinite(cfg.propDiameterIn)) {
       this._geom.propDiameterIn = clamp(cfg.propDiameterIn, 3, 36);
@@ -3964,6 +4738,7 @@ export class VTailRenderer {
       wingPlanform: this._geom.wingPlanform,
       wingtipType: this._geom.wingtipType,
       fuselageType: this._geom.fuselageType,
+      visualModel: this._geom.visualModel,
       tailArmRatio: this._geom.tailArmRatio,
       propDiameterIn: this._geom.propDiameterIn,
       propScale: this._geom.propScale,
@@ -4059,14 +4834,38 @@ export class VTailRenderer {
     }
 
     const dt = clamp(Number(dtSeconds) || 0, 0, 0.1);
-    this._timeS += dt;
+    const reviewMode = Boolean(uiOptions?.reviewMode);
+    const hasSceneTime = Number.isFinite(uiOptions?.sceneTimeS);
+    const resetTemporal = Boolean(uiOptions?.resetTemporal);
+    let camDt = this._reducedMotion ? 0 : dt;
+    if (hasSceneTime) {
+      const st = Number(uiOptions.sceneTimeS);
+      if (resetTemporal || this._lastSceneTimeS === null || Math.abs(st - this._lastSceneTimeS) > 0.25) {
+        this._camState.initialized = false;
+        this._impactStart = null;
+        for (let i = 0; i < this._fxSlots.length; i++) this._fxSlots[i].active = false;
+        this._fxTrailTimer = 0;
+        camDt = 0;
+      }
+      this._timeS = st;
+      this._lastSceneTimeS = st;
+    } else {
+      if (resetTemporal) this.resetTemporalState();
+      this._timeS += dt;
+      this._lastSceneTimeS = null;
+    }
+    this._lastUiOptions = uiOptions || {};
     const impact = simState?.status?.impact;
     if (!impact) this._impactStart = null;
     else if (this._impactStart === null) this._impactStart = this._timeS;
 
     // Update camera state regardless of GL availability so getCameraInfo() stays accurate
     if (this.cameraMode === CAMERA_MODES.HANGAR && !hangarAvailable(simState)) this.setCameraMode(CAMERA_MODES.CHASE);
-    computeCameraPose(this.cameraMode, simState, this._camState, dt, this._camState, this._geom.wingspanM, this.hangarAzimuthDeg);
+    if (!reviewMode && (this.cameraMode === CAMERA_MODES.ORBIT || this.cameraMode === CAMERA_MODES.FREE)) {
+      this.setCameraMode(CAMERA_MODES.CHASE);
+    }
+    const reviewCamOpts = reviewMode ? { reviewMode: true, ...this._reviewCam } : null;
+    computeCameraPose(this.cameraMode, simState, this._camState, camDt, this._camState, this._geom.wingspanM, this.hangarAzimuthDeg, reviewCamOpts);
 
     if (!this.glAvailable || !this.gl) {
       this._drawDiagnosticOverlay();
@@ -4098,7 +4897,7 @@ export class VTailRenderer {
     this._camTargetScratch[1] = this._camState.target[1];
     this._camTargetScratch[2] = this._camState.target[2];
 
-    if (isChaseOrFpv && !impact && tas > 2) {
+    if (isChaseOrFpv && !impact && !this._reducedMotion && !reviewMode && tas > 2) {
       let shakeX = 0;
       let shakeY = 0;
       if (onGroundFx) {
@@ -4127,6 +4926,22 @@ export class VTailRenderer {
     this._vCamPos[2] = this._camEyeScratch[2];
 
     const useModernLighting = Boolean(this.graphicsQuality === 'advanced' && mapCfg.modernShading > 0.5);
+    const weatherCfg = Object.hasOwn(VISUAL_WEATHER_PRESETS, this._visualEnv.weather)
+      ? VISUAL_WEATHER_PRESETS[this._visualEnv.weather]
+      : VISUAL_WEATHER_PRESETS.clear;
+    const effCloudCover = useModernLighting ? weatherCfg.cloudCover : 0.0;
+    const effWetness = useModernLighting ? clamp(this._visualEnv.wetness, 0, 1) : 0.0;
+    const effDusk = useModernLighting ? weatherCfg.dusk : 0.0;
+    const effNight = useModernLighting ? weatherCfg.night : 0.0;
+    const effDiag = useModernLighting ? (DIAGNOSTIC_MODES[this._diagMode] ?? 0) : 0;
+    if (useModernLighting && (effDusk > 0.01 || effNight > 0.01)) {
+      const duskFog = [0.68, 0.44, 0.34];
+      const nightFog = [0.06, 0.09, 0.16];
+      this._vFogColor[0] = lerp(lerp(this._vFogColor[0], duskFog[0], effDusk), nightFog[0], effNight);
+      this._vFogColor[1] = lerp(lerp(this._vFogColor[1], duskFog[1], effDusk), nightFog[1], effNight);
+      this._vFogColor[2] = lerp(lerp(this._vFogColor[2], duskFog[2], effDusk), nightFog[2], effNight);
+      gl.clearColor(this._vFogColor[0], this._vFogColor[1], this._vFogColor[2], 1.0);
+    }
     const useShadowMap = Boolean(this._hasShadowFbo && useModernLighting);
     if (useShadowMap) {
       this._renderShadowPass(gl, simState, mapCfg, impact);
@@ -4155,6 +4970,15 @@ export class VTailRenderer {
     }
     if (this._uSky.graphicsQuality !== null && this._uSky.graphicsQuality !== undefined) {
       gl.uniform1f(this._uSky.graphicsQuality, useModernLighting ? 1.0 : 0.0);
+    }
+    if (this._uSky.cloudCover !== null && this._uSky.cloudCover !== undefined) {
+      gl.uniform1f(this._uSky.cloudCover, effCloudCover);
+    }
+    if (this._uSky.duskFactor !== null && this._uSky.duskFactor !== undefined) {
+      gl.uniform1f(this._uSky.duskFactor, effDusk);
+    }
+    if (this._uSky.nightFactor !== null && this._uSky.nightFactor !== undefined) {
+      gl.uniform1f(this._uSky.nightFactor, effNight);
     }
     gl.bindVertexArray(this._meshSky.vao);
     gl.drawElements(gl.TRIANGLES, this._meshSky.count, this._meshSky.indexType, 0);
@@ -4185,6 +5009,15 @@ export class VTailRenderer {
     if (this._uGround.time !== null && this._uGround.time !== undefined) {
       gl.uniform1f(this._uGround.time, this._timeS);
     }
+    if (this._uGround.cloudCover !== null && this._uGround.cloudCover !== undefined) {
+      gl.uniform1f(this._uGround.cloudCover, effCloudCover);
+    }
+    if (this._uGround.diagMode !== null && this._uGround.diagMode !== undefined) {
+      gl.uniform1f(this._uGround.diagMode, effDiag);
+    }
+    if (this._uGround.nightFactor !== null && this._uGround.nightFactor !== undefined) {
+      gl.uniform1f(this._uGround.nightFactor, effNight);
+    }
     gl.bindVertexArray(this._meshGround.vao);
     gl.drawElements(gl.TRIANGLES, this._meshGround.count, this._meshGround.indexType, 0);
 
@@ -4204,6 +5037,24 @@ export class VTailRenderer {
     if (this._uMain.useShadowMap !== null && this._uMain.useShadowMap !== undefined) {
       gl.uniform1f(this._uMain.useShadowMap, useShadowMap ? 1.0 : 0.0);
       gl.uniform1f(this._uMain.shadowTexel, 1.0 / this._shadowSize);
+    }
+    if (this._uMain.time !== null && this._uMain.time !== undefined) {
+      gl.uniform1f(this._uMain.time, this._timeS);
+    }
+    if (this._uMain.wetness !== null && this._uMain.wetness !== undefined) {
+      gl.uniform1f(this._uMain.wetness, effWetness);
+    }
+    if (this._uMain.cloudCover !== null && this._uMain.cloudCover !== undefined) {
+      gl.uniform1f(this._uMain.cloudCover, effCloudCover);
+    }
+    if (this._uMain.diagMode !== null && this._uMain.diagMode !== undefined) {
+      gl.uniform1f(this._uMain.diagMode, effDiag);
+    }
+    if (this._uMain.nightFactor !== null && this._uMain.nightFactor !== undefined) {
+      gl.uniform1f(this._uMain.nightFactor, effNight);
+    }
+    if (this._uMain.materialKind !== null && this._uMain.materialKind !== undefined) {
+      gl.uniform1f(this._uMain.materialKind, 0.0);
     }
 
     mat4Identity(this._mModel);
@@ -4258,7 +5109,13 @@ export class VTailRenderer {
       mat4Identity(this._mModel);
     } else {
       const isValley = mapCfg.mapStyle === 2;
+      if (this._uMain.materialKind !== null && this._uMain.materialKind !== undefined && useModernLighting) {
+        gl.uniform1f(this._uMain.materialKind, isValley ? 6.0 : 0.0);
+      }
       this._drawMainMesh(gl, isValley ? this._meshValleyMountains : this._meshModernMountains, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 10, 0.05, false);
+      if (this._uMain.materialKind !== null && this._uMain.materialKind !== undefined) {
+        gl.uniform1f(this._uMain.materialKind, 0.0);
+      }
 
       if (useModernLighting) {
         gl.activeTexture(tex0);
@@ -4282,7 +5139,7 @@ export class VTailRenderer {
       this._vec3Scratch[0] = -44; this._vec3Scratch[1] = 14.85; this._vec3Scratch[2] = 12;
       mat4Translate(this._mModel, this._vec3Scratch, this._mPart);
       mat4RotateY(this._mPart, (this._timeS * 0.9) % (Math.PI * 2), this._mPart);
-      this._drawMainMesh(gl, this._meshModernRadar, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.45, false, 0.20);
+      this._drawMainMesh(gl, this._meshModernRadar, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.45, false, 0.20, 4.0);
 
       // PAPI glideslope housing & live RED/WHITE lamps at runway left touchdown abeam
       mat4Identity(this._mModel);
@@ -4369,8 +5226,13 @@ export class VTailRenderer {
     const rpmL = hasSplitRpm ? Math.max(0, finiteOr(rawRpmL, 0)) : propRpm;
     const rpmR = hasSplitRpm ? Math.max(0, finiteOr(rawRpmR, 0)) : propRpm;
     const spinRate = rpm => Math.min((rpm / 60) * Math.PI * 2, 34.0);
-    this._propAngleL = (this._propAngleL + spinRate(rpmL) * dt) % (Math.PI * 2);
-    this._propAngleR = (this._propAngleR + spinRate(rpmR) * dt) % (Math.PI * 2);
+    if (hasSceneTime) {
+      this._propAngleL = (spinRate(rpmL) * this._timeS) % (Math.PI * 2);
+      this._propAngleR = (spinRate(rpmR) * this._timeS) % (Math.PI * 2);
+    } else {
+      this._propAngleL = (this._propAngleL + spinRate(rpmL) * dt) % (Math.PI * 2);
+      this._propAngleR = (this._propAngleR + spinRate(rpmR) * dt) % (Math.PI * 2);
+    }
     this._propAngleRad = this._propAngleL;
 
     if (!impact && this.cameraMode !== CAMERA_MODES.FPV) {
@@ -4386,10 +5248,44 @@ export class VTailRenderer {
       const wingMount = simState?.aero?.wingMount || g.wingMount || 'mid';
       const mountY = wingMount === 'high' ? 0.040 : wingMount === 'low' ? -0.032 : 0.0;
       const propScale = g.propScale || 1.0;
+      const visualModel = g.visualModel || 'classic';
+      const isV2 = visualModel === 'supernova_v2';
+      const isV3 = visualModel === 'supernova_v3';
 
-      // Fuselage (unscaled) & glossy reflective canopy
-      this._drawMainMesh(gl, this._meshAircraftFuselage, this._mModel, WHITE_TINT, ZERO_EMISSIVE, useModernLighting ? 54 : 36, useModernLighting ? 0.45 : 0.30, false, useModernLighting ? 0.22 : 0.0);
-      this._drawMainMesh(gl, this._meshAircraftCanopy, this._mModel, WHITE_TINT, ZERO_EMISSIVE, useModernLighting ? 128 : 48, useModernLighting ? 1.15 : 0.40, false, useModernLighting ? 0.88 : 0.0);
+      const meshFuselage = isV2 ? this._meshAircraftFuselageV2 : isV3 ? this._meshAircraftFuselageV3 : this._meshAircraftFuselage;
+      const meshCanopy = isV2 ? this._meshAircraftCanopyV2 : isV3 ? this._meshAircraftCanopyV3 : this._meshAircraftCanopy;
+      const meshWingCenter = isV2 ? this._meshAircraftWingCenterV2 : isV3 ? this._meshAircraftWingCenterV3 : this._meshAircraftWingCenter;
+      const meshWingL = isV2 ? this._meshAircraftWingLV2 : isV3 ? this._meshAircraftWingLV3 : this._meshAircraftWingL;
+      const meshWingR = isV2 ? this._meshAircraftWingRV2 : isV3 ? this._meshAircraftWingRV3 : this._meshAircraftWingR;
+      const meshAileron = isV2 ? this._meshAileronV2 : isV3 ? this._meshAileronV3 : this._meshAileron;
+      const meshVTailFinL = isV2 ? this._meshVTailFinLV2 : isV3 ? this._meshVTailFinLV3 : this._meshVTailFinL;
+      const meshVTailFinR = isV2 ? this._meshVTailFinRV2 : isV3 ? this._meshVTailFinRV3 : this._meshVTailFinR;
+      const meshTaileronL = isV2 ? this._meshTaileronLV2 : isV3 ? this._meshTaileronLV3 : this._meshTaileronL;
+      const meshTaileronR = isV2 ? this._meshTaileronRV2 : isV3 ? this._meshTaileronRV3 : this._meshTaileronR;
+      const meshNacelle = isV2 ? this._meshAircraftNacelleV2 : isV3 ? this._meshAircraftNacelleV3 : this._meshAircraftNacelle;
+      const meshProp = (isV2 || isV3) ? this._meshPropBladesCarbon : this._meshPropBlades;
+
+      const bodySpecPow = isV2 ? 72 : isV3 ? 26 : (useModernLighting ? 54 : 36);
+      const bodySpecStr = isV2 ? 0.62 : isV3 ? 0.24 : (useModernLighting ? 0.45 : 0.30);
+      const bodyFresnel = isV2 ? (useModernLighting ? 0.30 : 0.0) : isV3 ? (useModernLighting ? 0.08 : 0.0) : (useModernLighting ? 0.22 : 0.0);
+      const wingSpecPow = isV2 ? 68 : isV3 ? 24 : 48;
+      const wingSpecStr = isV2 ? 0.56 : isV3 ? 0.22 : 0.42;
+
+      // Fuselage (unscaled) & canopy / dorsal hatches
+      const bodyMatKind = isV2 ? 0.0 : isV3 ? 1.0 : (useModernLighting ? 1.0 : 0.0);
+      this._drawMainMesh(gl, meshFuselage, this._mModel, WHITE_TINT, ZERO_EMISSIVE, bodySpecPow, bodySpecStr, false, bodyFresnel, bodyMatKind);
+      this._drawMainMesh(
+        gl,
+        meshCanopy,
+        this._mModel,
+        WHITE_TINT,
+        ZERO_EMISSIVE,
+        isV3 ? 28 : (useModernLighting ? 128 : 48),
+        isV3 ? 0.22 : (useModernLighting ? 1.15 : 0.40),
+        false,
+        isV3 ? 0.08 : (useModernLighting ? 0.88 : 0.0),
+        isV3 ? 1.0 : 3.0
+      );
 
       // Main Wing at selected wingMount height and wingDihedralDeg (scaled by spanScale in X and chordScale in Z)
       const dmg = simState?.damage;
@@ -4402,31 +5298,31 @@ export class VTailRenderer {
       const sweep = Math.tan(sweepRad) * Math.cos(wingDihRad);
       mat4Translate(this._mModel, [0, mountY, 0], this._mTmpA);
       mat4Scale(this._mTmpA, [1, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAircraftWingCenter, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+      this._drawMainMesh(gl, meshWingCenter, this._mPart, WHITE_TINT, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
 
       mat4Translate(this._mModel, [0, mountY, 0], this._mWingL);
       mat4RotateZ(this._mWingL, -wingDihRad, this._mWingL);
       this._mPanelL.set(this._mWingL);
       if (sweep) for (let i = 0; i < 3; i++) this._mPanelL[i] += -sweep * this._mWingL[8 + i];
       mat4Scale(this._mPanelL, [wingLBroken ? spanScale * 0.42 : spanScale, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAircraftWingL, this._mPart, wingLTint, ZERO_EMISSIVE, 48, 0.42, false);
+      this._drawMainMesh(gl, meshWingL, this._mPart, wingLTint, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
 
       mat4Translate(this._mModel, [0, mountY, 0], this._mWingR);
       mat4RotateZ(this._mWingR, wingDihRad, this._mWingR);
       this._mPanelR.set(this._mWingR);
       if (sweep) for (let i = 0; i < 3; i++) this._mPanelR[i] += sweep * this._mWingR[8 + i];
       mat4Scale(this._mPanelR, [wingRBroken ? spanScale * 0.42 : spanScale, 1, chordScale], this._mPart);
-      this._drawMainMesh(gl, this._meshAircraftWingR, this._mPart, wingRTint, ZERO_EMISSIVE, 48, 0.42, false);
+      this._drawMainMesh(gl, meshWingR, this._mPart, wingRTint, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
 
       const tailShiftZ = ((g.tailArmRatio || 1.0) - 1.0) * 0.24;
       const gearCollapsed = dmg?.gear === 'collapsed';
       if (!gearCollapsed) {
         if (g.gearType === 'tricycle') {
-          this._drawMainMesh(gl, this._meshNoseGear, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+          this._drawMainMesh(gl, this._meshNoseGear, this._mModel, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false, 0.02, 2.0);
         } else if (g.gearType === 'taildragger') {
           mat4Translate(this._mModel, [0, -0.06, 0.50 + tailShiftZ], this._mTmpA);
           mat4Scale(this._mTmpA, [0.65, 0.65, 0.65], this._mPart);
-          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false, 0.02, 2.0);
         }
 
         // Landing gear main wheels & tailwheel (tricycle or taildragger; none for belly_handlaunch)
@@ -4434,9 +5330,9 @@ export class VTailRenderer {
           const gearX = 0.22 * spanScale;
           const gearZ = g.gearType === 'taildragger' ? -0.14 : 0.12;
           mat4Translate(this._mModel, [-gearX, -0.14, gearZ], this._mPart);
-          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false, 0.02, 2.0);
           mat4Translate(this._mModel, [gearX, -0.14, gearZ], this._mPart);
-          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false);
+          this._drawMainMesh(gl, this._meshGearWheel, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.3, false, 0.02, 2.0);
         }
       }
 
@@ -4459,17 +5355,17 @@ export class VTailRenderer {
       const flapRad = clamp(Number(simState?.surfaces?.flapPos ?? simState?.aero?.flapPos) || 0, 0, 1) * 0.65;
 
       if (!wingLBroken) {
-        mat4Translate(this._mPanelL, [-0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
+        mat4Translate(this._mPanelL, [-0.465 * spanScale, 0.023, (isV3 ? 0.072 : 0.085) * chordScale], this._mPart);
         mat4RotateX(this._mPart, angles.leftAileronRad, this._mPart);
         mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
-        this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+        this._drawMainMesh(gl, meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
       }
 
       if (!wingRBroken) {
-        mat4Translate(this._mPanelR, [0.465 * spanScale, 0.023, 0.085 * chordScale], this._mPart);
+        mat4Translate(this._mPanelR, [0.465 * spanScale, 0.023, (isV3 ? 0.072 : 0.085) * chordScale], this._mPart);
         mat4RotateX(this._mPart, angles.rightAileronRad, this._mPart);
         mat4Scale(this._mPart, [spanScale, 1, chordScale], this._mPart);
-        this._drawMainMesh(gl, this._meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+        this._drawMainMesh(gl, meshAileron, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
       }
 
       // Optional Inboard Flaps
@@ -4491,36 +5387,39 @@ export class VTailRenderer {
 
       if (g.wingtipType === 'winglet' || g.wingtipType === 'endplate') {
         const wY = g.wingtipType === 'endplate' ? -0.025 : 0.022;
+        const wMeshL = isV2 && g.wingtipType === 'winglet' ? this._meshWingletV2L : this._meshWinglet;
+        const wMeshR = isV2 && g.wingtipType === 'winglet' ? this._meshWingletV2R : this._meshWinglet;
         if (!wingLBroken) {
           mat4Translate(this._mWingL, [-tipX, wY, tipZ + 0.02], this._mPart);
-          this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+          this._drawMainMesh(gl, wMeshL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
         }
         if (!wingRBroken) {
           mat4Translate(this._mWingR, [tipX, wY, tipZ + 0.02], this._mPart);
-          this._drawMainMesh(gl, this._meshWinglet, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 42, 0.35, false);
+          this._drawMainMesh(gl, wMeshR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
         }
       }
 
       if (tailType === 'v_tail') {
+        const vTailZShift = tailShiftZ + (isV2 ? -0.22 : 0);
         getVTailHingeTransform('left', 0, dihedralDeg, this._mTmpA);
-        mat4Translate(this._mModel, [0, 0, tailShiftZ], this._mPart);
+        mat4Translate(this._mModel, [0, 0, vTailZShift], this._mPart);
         mat4Multiply(this._mPart, this._mTmpA, this._mPart);
-        this._drawMainMesh(gl, this._meshVTailFinL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+        this._drawMainMesh(gl, meshVTailFinL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
 
         getVTailHingeTransform('right', 0, dihedralDeg, this._mTmpA);
-        mat4Translate(this._mModel, [0, 0, tailShiftZ], this._mPart);
+        mat4Translate(this._mModel, [0, 0, vTailZShift], this._mPart);
         mat4Multiply(this._mPart, this._mTmpA, this._mPart);
-        this._drawMainMesh(gl, this._meshVTailFinR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 48, 0.42, false);
+        this._drawMainMesh(gl, meshVTailFinR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, wingSpecPow, wingSpecStr, false);
 
         getVTailHingeTransform('left', angles.leftTaileronRad, dihedralDeg, this._mTmpA);
-        mat4Translate(this._mModel, [0, 0, tailShiftZ], this._mPart);
+        mat4Translate(this._mModel, [0, 0, vTailZShift], this._mPart);
         mat4Multiply(this._mPart, this._mTmpA, this._mPart);
-        this._drawMainMesh(gl, this._meshTaileronL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+        this._drawMainMesh(gl, meshTaileronL, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
 
         getVTailHingeTransform('right', angles.rightTaileronRad, dihedralDeg, this._mTmpA);
-        mat4Translate(this._mModel, [0, 0, tailShiftZ], this._mPart);
+        mat4Translate(this._mModel, [0, 0, vTailZShift], this._mPart);
         mat4Multiply(this._mPart, this._mTmpA, this._mPart);
-        this._drawMainMesh(gl, this._meshTaileronR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
+        this._drawMainMesh(gl, meshTaileronR, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 24, 0.25, false);
       } else if (tailType === 'inverted_v_tail') {
         const hz = VTAIL_GEOMETRY.tailHingeZLocal;
         const drawInvPanel = (isRight, deflRad, mesh) => {
@@ -4619,13 +5518,25 @@ export class VTailRenderer {
         propPositions.push({ frame: this._mWingL, pos: [-nacelleX, 0.022, propZ], angle: this._propAngleL, rpm: rpmL, broken: mLBroken });
         propPositions.push({ frame: this._mWingR, pos: [nacelleX, 0.022, propZ], angle: -this._propAngleR, rpm: rpmR, broken: mRBroken });
       } else {
-        const nacelleX = 0.28 * spanScale;
-        const nacelleZ = -0.10 - 0.11 * (chordScale - 1) + sweep * nacelleX;
-        const propZ = nacelleZ - 0.115;
+        const nacelleX = (isV3 ? 0.27 : 0.28) * spanScale;
+        const nacelleZ = isV2
+          ? (-0.075 - 0.10 * (chordScale - 1) + sweep * nacelleX)
+          : isV3
+            ? (-0.06 - 0.09 * (chordScale - 1) + sweep * nacelleX)
+            : (-0.10 - 0.11 * (chordScale - 1) + sweep * nacelleX);
+        const propZ = isV2
+          ? (nacelleZ - 0.096)
+          : isV3
+            ? (nacelleZ - 0.245)
+            : (nacelleZ - 0.115);
         mat4Translate(this._mWingL, [-nacelleX, 0.022, nacelleZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintL, nacEmisL, 48, 0.42, false);
+        this._drawMainMesh(gl, meshNacelle, this._mPart, nacTintL, nacEmisL, wingSpecPow, wingSpecStr, false);
+        if (isV3) {
+          mat4Translate(this._mWingL, [-nacelleX, 0.022, nacelleZ + 0.01], this._mPart);
+          this._drawMainMesh(gl, this._meshGpsMastV3, this._mPart, WHITE_TINT, ZERO_EMISSIVE, 36, 0.30, false);
+        }
         mat4Translate(this._mWingR, [nacelleX, 0.022, nacelleZ], this._mPart);
-        this._drawMainMesh(gl, this._meshAircraftNacelle, this._mPart, nacTintR, nacEmisR, 48, 0.42, false);
+        this._drawMainMesh(gl, meshNacelle, this._mPart, nacTintR, nacEmisR, wingSpecPow, wingSpecStr, false);
         propPositions.push({ frame: this._mWingL, pos: [-nacelleX, 0.022, propZ], angle: this._propAngleL, rpm: rpmL, broken: mLBroken });
         propPositions.push({ frame: this._mWingR, pos: [nacelleX, 0.022, propZ], angle: -this._propAngleR, rpm: rpmR, broken: mRBroken });
       }
@@ -4635,7 +5546,7 @@ export class VTailRenderer {
         mat4Translate(mp.frame, mp.pos, this._mTmpA);
         mat4RotateZ(this._mTmpA, mp.angle, this._mTmpA);
         mat4Scale(this._mTmpA, [pScale, pScale, 1], this._mPart);
-        this._drawMainMesh(gl, this._meshPropBlades, this._mPart, mp.broken ? BROKEN_WING_TINT : WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
+        this._drawMainMesh(gl, meshProp, this._mPart, mp.broken ? BROKEN_WING_TINT : WHITE_TINT, ZERO_EMISSIVE, 32, 0.3, false);
       }
 
       // Prop blur discs (transparent pass)
@@ -4898,12 +5809,19 @@ export class VTailRenderer {
       px = clamp(wp[0], -160, 160);
       pz = clamp(wp[2], -160, 160);
     }
-    this._lightTargetScratch[0] = px; this._lightTargetScratch[1] = 0; this._lightTargetScratch[2] = pz;
-    this._lightEyeScratch[0] = px + mapCfg.sunDir[0] * 140;
+    const isHangar = this.cameraMode === CAMERA_MODES.HANGAR;
+    const halfExtent = isHangar ? 10 : (pose?.up ?? 0) < 12 ? 32 : 75;
+    const nearClip = isHangar ? 80 : 10;
+    const farClip = isHangar ? 200 : 320;
+    const texelWorld = (halfExtent * 2) / Math.max(1, this._shadowSize);
+    const snapPx = Math.round(px / texelWorld) * texelWorld;
+    const snapPz = Math.round(pz / texelWorld) * texelWorld;
+    this._lightTargetScratch[0] = snapPx; this._lightTargetScratch[1] = 0; this._lightTargetScratch[2] = snapPz;
+    this._lightEyeScratch[0] = snapPx + mapCfg.sunDir[0] * 140;
     this._lightEyeScratch[1] = Math.max(20, mapCfg.sunDir[1] * 140);
-    this._lightEyeScratch[2] = pz + mapCfg.sunDir[2] * 140;
+    this._lightEyeScratch[2] = snapPz + mapCfg.sunDir[2] * 140;
 
-    mat4Ortho(-75, 75, -75, 75, 10, 320, this._mLightProj);
+    mat4Ortho(-halfExtent, halfExtent, -halfExtent, halfExtent, nearClip, farClip, this._mLightProj);
     mat4LookAt(this._lightEyeScratch, this._lightTargetScratch, DEFAULT_UNIT_AXIS_Y, this._mLightView);
     mat4Multiply(this._mLightProj, this._mLightView, this._mLightViewProj);
 
@@ -4929,15 +5847,21 @@ export class VTailRenderer {
 
     if (!impact) {
       buildAircraftBasisMatrix(pose, this._mModel);
-      this._drawDepthMesh(gl, this._meshAircraftFuselage, this._mModel);
       const g = this._geom;
+      const isV2 = g.visualModel === 'supernova_v2';
+      const isV3 = g.visualModel === 'supernova_v3';
+      const shadowFuse = isV2 ? this._meshAircraftFuselageV2 : isV3 ? this._meshAircraftFuselageV3 : this._meshAircraftFuselage;
+      const shadowWingC = isV2 ? this._meshAircraftWingCenterV2 : isV3 ? this._meshAircraftWingCenterV3 : this._meshAircraftWingCenter;
+      const shadowWingL = isV2 ? this._meshAircraftWingLV2 : isV3 ? this._meshAircraftWingLV3 : this._meshAircraftWingL;
+      const shadowWingR = isV2 ? this._meshAircraftWingRV2 : isV3 ? this._meshAircraftWingRV3 : this._meshAircraftWingR;
+      this._drawDepthMesh(gl, shadowFuse, this._mModel);
       const mountY = g.wingMount === 'high' ? 0.040 : g.wingMount === 'low' ? -0.032 : 0.0;
       mat4Translate(this._mModel, [0, mountY, 0], this._mTmpA);
       mat4Scale(this._mTmpA, [1, 1, g.chordScale], this._mPart);
-      this._drawDepthMesh(gl, this._meshAircraftWingCenter, this._mPart);
+      this._drawDepthMesh(gl, shadowWingC, this._mPart);
       mat4Scale(this._mTmpA, [g.spanScale, 1, g.chordScale], this._mPart);
-      this._drawDepthMesh(gl, this._meshAircraftWingL, this._mPart);
-      this._drawDepthMesh(gl, this._meshAircraftWingR, this._mPart);
+      this._drawDepthMesh(gl, shadowWingL, this._mPart);
+      this._drawDepthMesh(gl, shadowWingR, this._mPart);
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -4945,7 +5869,7 @@ export class VTailRenderer {
     gl.viewport(0, 0, this.webglCanvas.width, this.webglCanvas.height);
   }
 
-  _drawMainMesh(gl, mesh, modelMat, tint, emissive, specPower, specStrength, useTexture, fresnelStrength = 0.08) {
+  _drawMainMesh(gl, mesh, modelMat, tint, emissive, specPower, specStrength, useTexture, fresnelStrength = 0.08, materialKind = 0.0) {
     mat3NormalFromMat4(modelMat, this._mNormal);
     gl.uniformMatrix4fv(this._uMain.model, false, modelMat);
     gl.uniformMatrix3fv(this._uMain.normalMat, false, this._mNormal);
@@ -4956,6 +5880,9 @@ export class VTailRenderer {
     gl.uniform1f(this._uMain.useTexture, useTexture ? 1.0 : 0.0);
     if (this._uMain.fresnelStrength !== null && this._uMain.fresnelStrength !== undefined) {
       gl.uniform1f(this._uMain.fresnelStrength, fresnelStrength);
+    }
+    if (this._uMain.materialKind !== null && this._uMain.materialKind !== undefined) {
+      gl.uniform1f(this._uMain.materialKind, materialKind);
     }
     gl.bindVertexArray(mesh.vao);
     gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
@@ -5075,6 +6002,75 @@ export class VTailRenderer {
 
     if (lockModel && lockModel.active) {
       this._drawLockOnHud(ctx, w, h, lockModel);
+    }
+
+    // Deterministic visual-only rain/snow streaks (never uses Math.random(), skipped on classic)
+    const mapCfg = Object.hasOwn(AIRFIELD_MAPS, this.mapId) ? AIRFIELD_MAPS[this.mapId] : AIRFIELD_MAPS.classic;
+    const wCfg = VISUAL_WEATHER_PRESETS[this._visualEnv.weather] || VISUAL_WEATHER_PRESETS.clear;
+    if (this.graphicsQuality === 'advanced' && mapCfg.modernShading > 0.5 && wCfg.precip > 0 && !this._reducedMotion) {
+      const t = this._timeS;
+      const isRain = wCfg.precip === 1;
+      const count = isRain ? 68 : 42;
+      ctx.save();
+      ctx.strokeStyle = isRain ? 'rgba(205, 228, 250, 0.34)' : 'rgba(244, 248, 255, 0.55)';
+      ctx.fillStyle = 'rgba(244, 248, 255, 0.55)';
+      ctx.lineWidth = isRain ? 1.2 : 1.0;
+      for (let i = 0; i < count; i++) {
+        const s1 = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+        const s2 = Math.sin(i * 269.5 + 183.3) * 43758.5453;
+        const fx = s1 - Math.floor(s1);
+        const fy = s2 - Math.floor(s2);
+        if (isRain) {
+          const x = ((fx + t * 0.14) % 1) * w;
+          const y = ((fy + t * 1.9) % 1) * h;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + 4, y + 18);
+          ctx.stroke();
+        } else {
+          const x = ((fx + Math.sin(t * 0.8 + i) * 0.03 + 1) % 1) * w;
+          const y = ((fy + t * 0.18) % 1) * h;
+          ctx.beginPath();
+          ctx.arc(x, y, 1.5 + (i % 2) * 0.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Explicit Review Mode & Visual-Only Weather badges (keeps live vs replay vs visual clear)
+    const opts = this._lastUiOptions || {};
+    if (opts.reviewMode) {
+      const lbl = `KAYIT İNCELEME • t=${finiteOr(opts.sceneTimeS, 0).toFixed(2)} s`;
+      ctx.save();
+      ctx.font = 'bold 11.5px Consolas, monospace';
+      const bw = Math.min(w - 24, Math.max(220, (ctx.measureText?.(lbl)?.width || lbl.length * 7.2) + 24));
+      ctx.fillStyle = 'rgba(120, 53, 15, 0.88)';
+      ctx.fillRect(12, 48, bw, 24);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(12, 48, bw, 24);
+      ctx.fillStyle = '#fde68a';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, 22, 60);
+      ctx.restore();
+    }
+    if (this.graphicsQuality === 'advanced' && mapCfg.modernShading > 0.5 && (this._visualEnv.weather !== 'clear' || this._visualEnv.wetness > 0.02)) {
+      const lbl = `YALNIZ GÖRSEL: ${wCfg.label}${this._visualEnv.wetness > 0.02 ? ` · Islak %${Math.round(this._visualEnv.wetness * 100)}` : ''}`;
+      ctx.save();
+      ctx.font = 'bold 10.5px Consolas, monospace';
+      const bw = Math.min(w - 24, Math.max(190, (ctx.measureText?.(lbl)?.width || lbl.length * 6.5) + 20));
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.fillRect(w - bw - 12, 48, bw, 22);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(w - bw - 12, 48, bw, 22);
+      ctx.fillStyle = '#bae6fd';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, w - 20, 59);
+      ctx.restore();
     }
   }
 
@@ -5757,6 +6753,10 @@ export class VTailRenderer {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.webglCanvas && typeof this.webglCanvas.removeEventListener === 'function') {
+      this.webglCanvas.removeEventListener('webglcontextlost', this._onContextLostBound, false);
+      this.webglCanvas.removeEventListener('webglcontextrestored', this._onContextRestoredBound, false);
+    }
     const gl = this.gl;
     if (gl) {
       for (const fb of this._framebuffers) gl.deleteFramebuffer?.(fb);
@@ -5766,16 +6766,6 @@ export class VTailRenderer {
       for (const sh of this._shaders) gl.deleteShader?.(sh);
       for (const prog of this._programs) gl.deleteProgram?.(prog);
     }
-    this._framebuffers.length = 0;
-    this._vaos.length = 0;
-    this._buffers.length = 0;
-    this._textures.length = 0;
-    this._shaders.length = 0;
-    this._programs.length = 0;
-    this._hasShadowFbo = false;
-    this._shadowFbo = null;
-    this._shadowDepthTex = null;
-    this.gl = null;
-    this.glAvailable = false;
+    this._resetGlTracking();
   }
 }

@@ -9,11 +9,12 @@ import {
   WINGTIP_TYPES,
   FUSELAGE_TYPES,
   SURFACE_FINISHES,
+  VISUAL_MODELS,
   AIRFRAME_TEMPLATES,
   computeAirframeSummary,
 } from './sim_airframe_calc.js';
 import { mountDebrief } from './sim_debrief.js';
-import { AIRFIELD_MAPS, GRAPHICS_QUALITIES, VTailRenderer, hangarAvailable } from './sim_renderer.js';
+import { AIRFIELD_MAPS, GRAPHICS_QUALITIES, VISUAL_WEATHER_PRESETS, VTailRenderer, hangarAvailable } from './sim_renderer.js';
 import { GamepadSource } from './sim_gamepad.js';
 import { FlightAudio } from './sim_audio.js';
 import { SCENARIOS, getScenariosForScope, FlightLesson, lessonAircraftOverrides } from './sim_scenarios.js';
@@ -46,6 +47,7 @@ const enumFields = [
   ['fuselageType', 'Gövde Geometrisi', Object.values(FUSELAGE_TYPES).map(x => [x.id, x.label])],
   ['surfaceFinish', 'Yüzey Kaplaması', Object.values(SURFACE_FINISHES).map(x => [x.id, x.label])],
   ['gearType', 'İniş Takımı', Object.values(GEAR_TYPES).map(g => [g.id, g.label])],
+  ['visualModel', '3D Gövde Görünümü (CAD)', Object.values(VISUAL_MODELS).map(v => [v.id, v.label])],
 ];
 
 const geomFields = [
@@ -163,13 +165,18 @@ root.innerHTML = `
         <label class="sim-inline-field">Harita<select id="simMap">${options(Object.values(AIRFIELD_MAPS).map(m => [m.id, m.label]))}</select></label>
         <label class="sim-inline-field">Grafik<select id="simGraphics">${options(Object.values(GRAPHICS_QUALITIES).map(g => [g.id, g.label]))}</select></label>
         <button id="simReset">Uçuşu Sıfırla</button>
+        <button type="button" id="simOpenReview">Kayıt İncele</button>
+        <button type="button" id="simFullscreen" title="Tam ekran">Tam Ekran</button>
       </div>
       <div class="sim-row sim-cam-bar" aria-label="Kamera">${Object.entries(cameras).map(([id, label], i) => {
         const short = id === 'los' ? 'LOS' : id === 'chase' ? 'Takip' : id === 'fpv' ? 'FPV' : 'Hangar';
         return `<button data-camera="${id}" title="${label}">${i + 1}·${short}</button>`;
       }).join('')}
+        <button type="button" data-review-cam="orbit" class="sim-rv-only-cam" hidden title="İnceleme yörünge kamerası">Yörünge</button>
+        <button type="button" data-review-cam="free" class="sim-rv-only-cam" hidden title="İnceleme serbest kamerası">Serbest</button>
         <button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
         <label class="sim-check sim-vol-wrap">Ses<input id="simVolume" type="range" min="0" max="100" value="100" style="width:72px"><output id="simVolOut">100%</output></label>
+        <span id="simStatePill" class="sim-mode-pill" data-state="live">CANLI</span>
         <span class="sim-note sim-gpu-tag">GPU · <output id="simGpu">Bekleniyor</output></span>
       </div>
     </div>
@@ -191,10 +198,25 @@ root.innerHTML = `
       <p id="simResult" class="sim-status sim-result-pill"></p>
     </div>
     <details open class="sim-em-details"><summary>Enerji ve manevra göstergeleri (E-M)</summary><dl class="sim-metrics sim-em-grid">${metricCells(energy)}</dl></details>
+    <details id="simVisualDetails" class="sim-em-details"><summary>Görsel &amp; Erişilebilirlik (Yalnız Görsel Efektler)</summary>
+      <div class="sim-row sim-compact-row">
+        <label class="sim-inline-field">Görsel Hava<select id="simVisualWeather">${options(Object.values(VISUAL_WEATHER_PRESETS).map(w => [w.id, w.label]))}</select></label>
+        <label class="sim-inline-field">Islak Pist <output id="simWetnessOut">0%</output><input id="simWetness" type="range" min="0" max="100" value="0" style="width:90px"></label>
+        <label class="sim-inline-field">3B Ölçek<select id="simRenderScale"><option value="1" selected>100% (Tam)</option><option value="0.85">85%</option><option value="0.75">75%</option></select></label>
+        <label class="sim-check"><input id="simReducedMotion" type="checkbox">Hareketi Azalt</label>
+      </div>
+      <div id="simReviewCamControls" class="sim-row sim-compact-row" hidden>
+        <label class="sim-inline-field">Yörünge Yön<input id="simOrbitYaw" type="range" min="-180" max="180" value="35" style="width:80px"></label>
+        <label class="sim-inline-field">Eğim<input id="simOrbitPitch" type="range" min="0" max="75" value="22" style="width:70px"></label>
+        <label class="sim-inline-field">Mesafe<input id="simOrbitDist" type="range" min="2" max="40" step="0.5" value="4.5" style="width:75px"></label>
+        <label class="sim-inline-field">FOV<input id="simReviewFov" type="range" min="25" max="85" value="52" style="width:70px"></label>
+      </div>
+      <p class="sim-note sim-micro-note">Bu ayarlar yalnızca görsel sunumu etkiler; simüle edilen rüzgâr, sürtünme ve fizik değişmez. HUD her zaman tam çözünürlükte çizilir.</p>
+    </details>
   </section>
   <section class="sim-panel sim-panel-controls"><h2>Kumanda &amp; Çevre</h2>
     <div class="sim-row sim-compact-row">
-      <label class="sim-grow">Kaynak<select id="simSource">${simOnlyMode ? '<option value="virtual">Klavye / Sanal Çubuk</option><option value="gamepad">Gamepad (PS5 DualSense / Xbox)</option>' : '<option value="virtual">Klavye / Sanal Çubuk</option><option value="rc">Gerçek Kumanda (T8FB / COM7)</option><option value="gamepad">Gamepad (PS5 DualSense / Xbox)</option>'}</select></label>
+      <label class="sim-grow">Kaynak<select id="simSource">${simOnlyMode ? '<option value="virtual">Klavye / Sanal Çubuk</option><option value="usb_rc">USB RC Kumanda (AT9S Pro / HID)</option><option value="gamepad">Oyun Kolu / Gamepad (PS5 DualSense / Xbox)</option>' : '<option value="virtual">Klavye / Sanal Çubuk</option><option value="usb_rc">USB RC Kumanda (AT9S Pro / HID)</option><option value="gamepad">Oyun Kolu / Gamepad (PS5 DualSense / Xbox)</option><option value="rc">Gerçek Kumanda (T8FB / GCS)</option>'}</select></label>
       <label class="sim-check"><input id="simInvert" type="checkbox">Pitch Tersle</label>
     </div>
     <div class="sim-status-strip"><p id="simLink" class="sim-status"></p><p id="simFc"></p></div>
@@ -210,7 +232,7 @@ root.innerHTML = `
       <div class="sim-row sim-compact-row" id="simFlapRow" hidden><button type="button" id="simFlapStep">Flap: %0</button><span class="sim-note">F/G ile %0/%50/%100</span></div>
       <p class="sim-note sim-micro-note" id="simKbHelp"></p>
     </fieldset>
-    <p id="simPadHelp" class="sim-note sim-micro-note" hidden>Gamepad bağlayıp düğmeye basın: sağ çubuk Roll/Pitch, sol Yaw, R2 gaz, L2 fren, Çarpı/A ARM.</p>
+    <p id="simPadHelp" class="sim-note sim-micro-note" hidden>USB RC kumanda veya Gamepad bağlayıp bir çubuğu oynatın / tuşa basın: USB RC (4–8 eksen AETR) otomatik tanınır; ARM için kumanda tuşu, T tuşu veya ARM düğmesi kullanılabilir.</p>
     <p id="simCommands" class="sim-note sim-micro-note"></p>
     <div class="sim-subpanel"><h3>Hava koşulları</h3>
       <label>Rüzgar<select id="simWind">${options(Object.values(WIND_PRESETS).map(w => [w.id, w.label]))}</select></label>
@@ -282,7 +304,94 @@ const show = (id, value) => {
   if (el && el.textContent !== value) el.textContent = value;
 };
 const sim = new VTailFlightSim();
-const displayDebrief = mountDebrief(elements.simDebrief);
+let lastReviewActive = false;
+let preReviewLiveCamera = 'chase';
+let reviewRafPrevNow = null;
+const reviewCamButtons = Array.from(root.querySelectorAll('[data-review-cam]'));
+const syncReviewUiChrome = (rvState) => {
+  const inReview = Boolean(rvState?.reviewMode);
+  for (const b of reviewCamButtons) b.hidden = !inReview;
+  if (elements.simReviewCamControls) elements.simReviewCamControls.hidden = !inReview;
+  if (elements.simStatePill) {
+    elements.simStatePill.dataset.state = inReview ? 'review' : 'live';
+    elements.simStatePill.textContent = inReview ? 'KAYIT İNCELEME' : 'CANLI';
+  }
+  if (inReview && !lastReviewActive) {
+    preReviewLiveCamera = (camera === 'orbit' || camera === 'free') ? 'chase' : camera;
+    simClock.pause();
+    held.clear();
+    audio.silence();
+    renderer?.resetTemporalState();
+    reviewRafPrevNow = null;
+  } else if (!inReview && lastReviewActive) {
+    simClock.pause();
+    held.clear();
+    if (camera === 'orbit' || camera === 'free') {
+      camera = preReviewLiveCamera;
+      renderer?.setCameraMode(camera);
+    }
+    renderer?.resetTemporalState();
+    reviewRafPrevNow = null;
+    lastDisplay = -Infinity;
+  }
+  lastReviewActive = inReview;
+};
+const displayDebrief = mountDebrief(elements.simDebrief, { onReviewChange: syncReviewUiChrome });
+if (elements.simOpenReview) {
+  elements.simOpenReview.onclick = () => displayDebrief.openDrawer();
+}
+if (elements.simFullscreen) {
+  elements.simFullscreen.onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await root.querySelector('.sim-stage')?.requestFullscreen?.();
+    } catch {}
+  };
+}
+for (const btn of reviewCamButtons) {
+  btn.onclick = () => {
+    if (!displayDebrief.getState().reviewMode) return;
+    camera = btn.dataset.reviewCam;
+    renderer?.setCameraMode(camera);
+    renderer?.resetTemporalState();
+    for (const b of reviewCamButtons) b.setAttribute('aria-pressed', String(b === btn));
+  };
+}
+const syncVisualEnv = () => {
+  const weather = elements.simVisualWeather?.value || 'clear';
+  const wetness = Math.max(0, Math.min(1, (+elements.simWetness?.value || 0) / 100));
+  show('simWetnessOut', `${Math.round(wetness * 100)}%`);
+  renderer?.setVisualEnvironment({ weather, wetness });
+};
+if (elements.simVisualWeather) {
+  elements.simVisualWeather.onchange = () => {
+    const preset = VISUAL_WEATHER_PRESETS[elements.simVisualWeather.value];
+    if (preset && elements.simWetness) elements.simWetness.value = String(Math.round(preset.wetness * 100));
+    syncVisualEnv();
+  };
+}
+if (elements.simWetness) elements.simWetness.oninput = syncVisualEnv;
+if (elements.simRenderScale) {
+  elements.simRenderScale.onchange = () => {
+    renderer?.setRenderScale(Number(elements.simRenderScale.value) || 1.0);
+  };
+}
+if (elements.simReducedMotion) {
+  elements.simReducedMotion.onchange = () => {
+    renderer?.setReducedMotion(elements.simReducedMotion.checked);
+  };
+}
+const syncReviewCamSliders = () => {
+  renderer?.setReviewCamera({
+    yawDeg: Number(elements.simOrbitYaw?.value) || 35,
+    pitchDeg: Number(elements.simOrbitPitch?.value) || 22,
+    distanceM: Number(elements.simOrbitDist?.value) || 4.5,
+    fovDeg: Number(elements.simReviewFov?.value) || 52,
+  });
+};
+for (const el of [elements.simOrbitYaw, elements.simOrbitPitch, elements.simOrbitDist, elements.simReviewFov]) {
+  if (el) el.oninput = syncReviewCamSliders;
+}
 const hangarButton = root.querySelector('[data-camera="hangar"]');
 let lastDebriefTime = null, originalTrainingParams = null;
 const audio = new FlightAudio();
@@ -327,12 +436,14 @@ const simClock = new SimClock();
 const sessionRecorder = new SessionRecorder();
 let camera = 'chase', armed = false, flapPos = 0;
 let simControls = loadSimControls(typeof localStorage !== 'undefined' ? localStorage : null);
-const gamepad = new GamepadSource(simControls.gamepad);
+const gamepad = new GamepadSource(simControls.gamepad, { deviceKind: 'standard' });
+const usbRc = new GamepadSource(simControls.usbRc, { deviceKind: 'usb_rc' });
 const held = new Set();
 
 const controlsUi = mountSimControlsPanel(elements.simControlsDetails, simControls, next => {
   simControls = next;
   gamepad.setConfig(simControls.gamepad);
+  usbRc.setConfig(simControls.usbRc);
   updateKbHelp();
 }, { simOnly: simOnlyMode });
 
@@ -388,6 +499,7 @@ const VALID_ENUMS = {
   fuselageType: FUSELAGE_TYPES,
   surfaceFinish: SURFACE_FINISHES,
   gearType: GEAR_TYPES,
+  visualModel: VISUAL_MODELS,
 };
 
 const TPL_PREFIX = '__tpl__:';
@@ -705,7 +817,7 @@ function handleFieldChange(changedKey) {
   if (hwPropKeys.has(changedKey) || changedKey === 'motorLayout') {
     params.propulsionMode = 'hardware';
     if (changedKey === 'motorLayout') params.aeroMode = 'auto';
-  } else if (enumFields.some(([k]) => k === changedKey) || geomAeroKeys.has(changedKey) || changedKey === 'cgOffsetMacPct') {
+  } else if ((changedKey !== 'visualModel' && enumFields.some(([k]) => k === changedKey)) || geomAeroKeys.has(changedKey) || changedKey === 'cgOffsetMacPct') {
     params.aeroMode = 'auto';
   } else if (manualPropKeys.has(changedKey)) {
     params.propulsionMode = 'manual';
@@ -912,6 +1024,7 @@ elements.simFlapStep.onclick = () => {
 function clearVirtual() {
   held.clear();
   gamepad.reset();
+  usbRc.reset();
   armed = false;
   flapPos = 0;
   for (const k of ['Gaz', 'Roll', 'Pitch', 'Yaw']) elements['sim' + k].value = 0;
@@ -1016,19 +1129,51 @@ elements.simGraphics.onchange = () => {
   renderer?.setGraphicsQuality(nextQuality);
   stage.focus({ preventScroll: true });
 };
-elements.simArm.onclick = () => { armed = !armed; show('simArm', armed ? 'DISARM' : 'ARM'); };
+const activePadSource = () => {
+  const src = elements.simSource.value;
+  return src === 'usb_rc' ? usbRc : src === 'gamepad' ? gamepad : null;
+};
+elements.simArm.onclick = () => {
+  const padSrc = activePadSource();
+  if (padSrc) {
+    armed = padSrc.toggleArm();
+  } else {
+    armed = !armed;
+  }
+  show('simArm', armed ? 'DISARM' : 'ARM');
+};
 const sourceKey = 'supernova_input_source';
+let autoSwitchedPad = false;
 try {
   const saved = localStorage.getItem(sourceKey);
-  const allowedSources = simOnlyMode ? ['virtual', 'gamepad'] : ['virtual', 'rc', 'gamepad'];
+  const allowedSources = simOnlyMode ? ['virtual', 'usb_rc', 'gamepad'] : ['virtual', 'usb_rc', 'gamepad', 'rc'];
   if (allowedSources.includes(saved)) elements.simSource.value = saved;
 } catch {}
+function connectedPads(pads) {
+  return Array.from(pads || []).filter(p => p?.connected && ((p.axes?.length || 0) > 0 || (p.buttons?.length || 0) > 0));
+}
+function preferredPadSourceFor(pads) {
+  const list = connectedPads(pads);
+  if (!list.length) return null;
+  return list.some(p => p.mapping !== 'standard') ? 'usb_rc' : 'gamepad';
+}
 function configureSource() {
   clearVirtual();
   const source = elements.simSource.value;
   elements.simVirtual.disabled = source === 'rc';
-  elements.simArm.disabled = !virtual();
-  elements.simPadHelp.hidden = source !== 'gamepad';
+  elements.simArm.disabled = source === 'rc';
+  elements.simPadHelp.hidden = source !== 'gamepad' && source !== 'usb_rc';
+  if (source === 'usb_rc') {
+    show('simPadHelp', 'USB RC Kumanda (AT9S Pro / HID): CH1 Roll, CH2 Pitch, CH3 Gaz, CH4 Yaw, CH5 ARM. Kanal/anahtar algılama ve kalibrasyon için "USB RC Kumanda (AT9S Pro)" sekmesini kullanın.');
+    controlsUi.selectTab('usb_rc');
+  } else if (source === 'gamepad') {
+    show('simPadHelp', 'Oyun Kolu (PS5 DualSense / Xbox): bir tuşa basın — sağ çubuk Roll/Pitch, sol Yaw, R2 gaz, L2 fren, Çarpı/A ARM.');
+    controlsUi.selectTab('gp');
+  } else if (source === 'rc') {
+    controlsUi.selectTab('rc');
+  } else {
+    controlsUi.selectTab('kb');
+  }
   for (const key of ['Gaz', 'Roll', 'Pitch', 'Yaw']) elements['sim' + key].disabled = !virtual();
   sim.disarm();
   sessionRecorder.recordSourceChange(simClock.tickIndex, source);
@@ -1036,9 +1181,17 @@ function configureSource() {
   lastDisplay = -Infinity;
 }
 elements.simSource.onchange = () => {
+  if (elements.simSource.value !== 'gamepad' && elements.simSource.value !== 'usb_rc') autoSwitchedPad = true;
   try { localStorage.setItem(sourceKey, elements.simSource.value); } catch {}
   configureSource();
 };
+window.addEventListener('gamepadconnected', e => {
+  if (elements.simSource.value === 'virtual' && !autoSwitchedPad) {
+    autoSwitchedPad = true;
+    elements.simSource.value = e?.gamepad?.mapping === 'standard' ? 'gamepad' : 'usb_rc';
+    configureSource();
+  }
+});
 configureSource();
 elements.simWind.add(new Option('Özel', 'custom'));
 function windChanged() {
@@ -1086,9 +1239,10 @@ window.addEventListener('keydown', e => {
   if (mode) { e.preventDefault(); setCamera(mode); }
   else if (elements.simSource.value !== 'rc' && e.code === kb.flapUp && !e.repeat) { e.preventDefault(); stepFlap(1); }
   else if (elements.simSource.value !== 'rc' && e.code === kb.flapDown && !e.repeat) { e.preventDefault(); stepFlap(-1); }
-  else if (virtual() && e.code === kb.armToggle && !e.repeat) {
+  else if ((virtual() || activePadSource()) && e.code === kb.armToggle && !e.repeat) {
     e.preventDefault();
-    armed = !armed;
+    const padSrc = activePadSource();
+    armed = padSrc ? padSrc.toggleArm() : !armed;
     show('simArm', armed ? 'DISARM' : 'ARM');
   } else if (e.code === kb.resetFlight && !e.repeat) {
     e.preventDefault();
@@ -1106,17 +1260,32 @@ function rcReady(nowMs = performance.now()) {
   return isRcPacketFresh(packet, lastPacketAt, nowMs, RC_FRESHNESS_MS);
 }
 function pollFrameSource() {
+  const curSource = elements.simSource.value;
+  const needPadPoll = curSource === 'gamepad' || curSource === 'usb_rc' || Boolean(elements.simControlsDetails?.open);
+  let pads = null;
+  if (needPadPoll) {
+    try { pads = navigator.getGamepads?.(); } catch {}
+  }
+  if (curSource === 'virtual' && !autoSwitchedPad && pads) {
+    const preferred = preferredPadSourceFor(pads);
+    if (preferred) {
+      autoSwitchedPad = true;
+      elements.simSource.value = preferred;
+      configureSource();
+    }
+  }
   const source = elements.simSource.value;
   const pitchInverted = elements.simInvert.checked;
   const motorFactors = lesson.lesson.brokenLeftProp ? [1, 1] : elements.simMotorFault.value.split(',').map(Number);
   const yawTrim = Number(elements.simYawTrim.value) / 100;
   let padInput = null;
   let didReset = false;
-  if (source === 'gamepad') {
-    let pads;
-    try { pads = navigator.getGamepads?.(); } catch {}
-    padInput = gamepad.read(pads);
-    if (padInput.modeCyclePressed) {
+  const padSrc = activePadSource();
+  if (padSrc) {
+    padInput = padSrc.read(pads);
+    if (padInput.modePosOverride !== null && padInput.modePosOverride !== undefined) {
+      elements.simMode.value = String(padInput.modePosOverride);
+    } else if (padInput.modeCyclePressed) {
       elements.simMode.value = String((+elements.simMode.value + 1) % 3);
     }
     if (padInput.cameraCyclePressed) {
@@ -1130,11 +1299,19 @@ function pollFrameSource() {
       armed = padInput.armedSwitch;
     }
   }
+  // Keep passive live calibration meters updated for whichever HID device is attached
+  if (source !== 'usb_rc') {
+    usbRc.read(connectedPads(pads).filter(p => p.mapping !== 'standard'));
+  }
+  controlsUi.sampleUsbRc(usbRc.lastRaw);
+  if (source !== 'gamepad' && connectedPads(pads).some(p => p.mapping === 'standard')) {
+    gamepad.read(pads);
+  }
   return { source, pitchInverted, motorFactors, yawTrim, padInput, didReset };
 }
 function buildTickInput(frameSource, tickDt) {
   const { source, pitchInverted, motorFactors, yawTrim, padInput } = frameSource;
-  if (source === 'gamepad') {
+  if (source === 'gamepad' || source === 'usb_rc') {
     return { ...padInput, flapPos, modePos: +elements.simMode.value, pitchInverted, motorFactors, yawTrim };
   }
   if (source === 'rc') {
@@ -1248,18 +1425,134 @@ function drawReadouts(s, input) {
   const axes = [input.roll, input.pitch * (input.pitchInverted ? -1 : 1), input.yaw, input.throttle].map(x => Math.round(x * 100));
   show('simCommands', 'Roll ' + axes[0] + '% · Pitch ' + axes[1] + '% · Yaw ' + axes[2] + '% · Gaz ' + axes[3] + '%');
   const rc = !simOnlyMode && elements.simSource.value === 'rc';
+  const isUsbRc = elements.simSource.value === 'usb_rc';
+  const telemetryPort = packet?.port || 'GCS';
   let link = virtual()
     ? (simOnlyMode ? 'Sanal kumanda · Aygıtsız Sivil Kip' : 'Sanal kumanda')
     : rc
-      ? 'COM7 · Kumanda Yok'
-      : (input.name || 'Gamepad bekleniyor');
-  if (rc && rcReady()) link = 'COM7 · ' + (packet.state_name ?? packet.stateName ?? packet.state) + ' · ' + Number(packet.hz || 0).toFixed(1) + ' Hz · #' + packet.seq +
+      ? telemetryPort + ' · Kumanda Yok'
+      : isUsbRc
+        ? (input.name ? `USB RC · ${input.name}` : 'USB RC Kumanda (AT9S Pro / HID) bekleniyor — çubuğu oynatın')
+        : (input.name || 'Gamepad bekleniyor (PS5 / Xbox) — tuşa basın');
+  if (rc && rcReady()) link = telemetryPort + ' · ' + (packet.state_name ?? packet.stateName ?? packet.state) + ' · ' + Number(packet.hz || 0).toFixed(1) + ' Hz · #' + packet.seq +
     (packet.rc_cal_active ? ' · Kalibrasyon sürüyor' : packet.rc_cal_saved ? ' · UKB özel kalibrasyonu' : ' · UKB varsayılan uçları');
   if (rc && packet?.connected && packet.state === 6) link += ' · AP_WIFI — uçuş kumandası devre dışı';
   show('simLink', link);
-  controlsUi.updateLiveMeters(elements.simSource.value === 'gamepad' ? gamepad.lastRaw : null, rcReady() ? packet.ch : null);
+  controlsUi.updateLiveMeters(gamepad.lastRaw, rcReady() ? packet.ch : null, usbRc.lastRaw);
+}
+function buildReviewPresentationSnapshot(sample) {
+  const params = sim.getAircraftParams();
+  const north = Number.isFinite(sample.northM) ? sample.northM : 0;
+  const east = Number.isFinite(sample.eastM) ? sample.eastM : 0;
+  const up = Number.isFinite(sample.altitudeM) ? sample.altitudeM : 0;
+  const tas = Number.isFinite(sample.tasMs) ? sample.tasMs : 0;
+  const throttle = Number.isFinite(sample.throttle) ? sample.throttle : 0;
+  return {
+    timeS: sample.timeS,
+    pose: {
+      north,
+      east,
+      up,
+      webglPos: [east, up, -north],
+      rollDeg: Number.isFinite(sample.rollDeg) ? sample.rollDeg : 0,
+      pitchDeg: Number.isFinite(sample.pitchDeg) ? sample.pitchDeg : 0,
+      yawDeg: Number.isFinite(sample.yawDeg) ? sample.yawDeg : 0,
+    },
+    velocity: {
+      airspeedMs: tas,
+      airspeedKmh: tas * 3.6,
+      verticalSpeedMs: 0,
+      aoaDeg: Number.isFinite(sample.aoaDeg) ? sample.aoaDeg : 0,
+      gForce: Number.isFinite(sample.nZ) ? sample.nZ : 1,
+      windSpeedMs: 0,
+      windDirDeg: 180,
+      stallProximity: 0,
+    },
+    surfaces: {
+      propRpm: throttle * 8000,
+      throttle,
+      aileron: 0,
+      elevator: 0,
+      rudder: 0,
+      flap: 0,
+      tailLeft: 0,
+      tailRight: 0,
+    },
+    propulsion: {
+      packVoltageV: sample.packVoltageV,
+      currentA: sample.currentA,
+      totalCurrentA: sample.currentA,
+      escCurrentMaxA: null,
+      powerW: null,
+      batteryRemainingPct: null,
+      escTempMaxC: sample.escTemp,
+      motorLayout: params.motorLayout || 'twin_wing',
+      motorCount: params.motorCount || 2,
+    },
+    aero: {
+      tailType: params.tailType || 'v_tail',
+      wingMount: params.wingMount || 'high',
+      wingSweepDeg: params.wingSweepDeg || 0,
+      wingDihedralDeg: params.wingDihedralDeg || 0,
+      stallAlphaDeg: params.stallAlphaDeg || 13,
+      cruiseSpeedMs: params.cruiseSpeedMs || 20,
+      stallSpeed1gMs: params.stallSpeed1gMs || 11,
+    },
+    fc: { stateName: 'KAYIT İNCELEME', modeName: 'TEKRAR', armed: false, failsafe: false },
+    status: { onGround: up <= 0.35, onRunway: up <= 0.35, crashed: false, stalled: false },
+  };
+}
+function drawReviewReadouts(sample) {
+  show('speed', Number.isFinite(sample.tasMs) ? sample.tasMs.toFixed(1) : '—');
+  show('simSpeedKmh', Number.isFinite(sample.tasMs) ? (sample.tasMs * 3.6).toFixed(1) : '—');
+  show('alt', Number.isFinite(sample.altitudeM) ? sample.altitudeM.toFixed(1) : '—');
+  show('heading', Number.isFinite(sample.yawDeg) ? sample.yawDeg.toFixed(1) : '—');
+  show('bank', Number.isFinite(sample.rollDeg) ? sample.rollDeg.toFixed(1) : '—');
+  show('nose', Number.isFinite(sample.pitchDeg) ? sample.pitchDeg.toFixed(1) : '—');
+  show('flightTime', Number.isFinite(sample.timeS) ? sample.timeS.toFixed(1) : '—');
+  show('angleOfAttack', Number.isFinite(sample.aoaDeg) ? sample.aoaDeg.toFixed(1) : '—');
+  show('loadFactor', Number.isFinite(sample.nZ) ? sample.nZ.toFixed(1) : '—');
+  show('simVoltV', Number.isFinite(sample.packVoltageV) ? sample.packVoltageV.toFixed(2) : '—');
+  show('simCurrentA', Number.isFinite(sample.currentA) ? sample.currentA.toFixed(1) : '—');
+  show('simEscTemp', Number.isFinite(sample.escTemp) ? sample.escTemp.toFixed(1) : '—');
+  for (const id of ['vz', 'simThrustN', 'simRpm', 'windSpeed', 'simPowerW', 'simEscCurrentA', 'simBattPct', 'simStallPct']) {
+    show(id, '—');
+  }
+  for (const [key] of energy) show(key, '—');
+  for (const id of ['simBattPct', 'simVoltV', 'simEscTemp', 'simEscCurrentA', 'simStallPct']) {
+    setTileAlert(id, '');
+  }
+  const kindLabel = sample.sampleKind === 'interpolated'
+    ? 'Görsel ara değer'
+    : sample.sampleKind === 'clamped'
+      ? 'Sınır örneği'
+      : 'Ölçüm';
+  show('simFc', `Kayıt İnceleme · t=${sample.timeS.toFixed(2)} sn · ${kindLabel}`);
 }
 function tick(now) {
+  const rv = displayDebrief.getState();
+  if (rv.reviewMode) {
+    const dtRv = reviewRafPrevNow === null ? 0 : Math.min(0.1, Math.max(0, (now - reviewRafPrevNow) / 1000));
+    reviewRafPrevNow = now;
+    if (rv.playing) displayDebrief.stepReview(dtRv);
+    const rvCur = displayDebrief.getState();
+    const resetTemporal = displayDebrief.consumeResetTemporal();
+    if (rvCur.sample) {
+      drawReviewReadouts(rvCur.sample);
+      if (rvCur.hasFullPose) {
+        const snapState = buildReviewPresentationSnapshot(rvCur.sample);
+        renderer.render(snapState, 0, {
+          reviewMode: true,
+          sceneTimeS: rvCur.reviewTimeS,
+          resetTemporal,
+          showStallOverlay: false,
+        });
+      }
+    }
+    frame = requestAnimationFrame(tick);
+    return;
+  }
+  reviewRafPrevNow = null;
   const stepInfo = simClock.advance(now);
   const frameSource = pollFrameSource();
   let s = sim.getState();
@@ -1294,7 +1587,7 @@ function tick(now) {
     lastDisplay = now;
   }
   renderer.render(s, renderDt, { scenarioId: lesson.lesson.id, showStallOverlay: true });
-  audio.update(s);
+  audio.update(s, { cameraMode: camera });
   if (now - lastDisplay >= 80) { drawReadouts(s, displayInput); lastDisplay = now; }
   frame = requestAnimationFrame(tick);
 }
@@ -1303,7 +1596,7 @@ function syncLoop() {
   cancelAnimationFrame(frame);
   if (!active || document.hidden) sessionRecorder.recordPause(simClock.tickIndex, document.hidden ? 'hidden' : 'tab_inactive');
   simClock.pause(); held.clear();
-  if (!active || document.hidden) { gamepad.reset(); return; }
+  if (!active || document.hidden) { gamepad.reset(); usbRc.reset(); return; }
   if (!renderer) {
     renderer = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas);
     show('simGpu', renderer.glAvailable ? renderer.gpuName : 'WebGL2 kullanılamıyor');
@@ -1317,7 +1610,7 @@ function syncLoop() {
 }
 new ResizeObserver(() => { if (active) renderer?.resize(); }).observe(stage);
 document.addEventListener('visibilitychange', syncLoop);
-window.addEventListener('pagehide', () => { cancelAnimationFrame(frame); renderer?.dispose(); });
+window.addEventListener('pagehide', () => { cancelAnimationFrame(frame); displayDebrief.dispose?.(); audio.dispose?.(); renderer?.dispose(); });
 resetFlight();
 window.__supernovaSim = {
   onTelemetry(d) {
@@ -1325,6 +1618,41 @@ window.__supernovaSim = {
     packet = d && typeof d === 'object' ? d : null;
   },
   onTabActive(value) { active = !!value; syncLoop(); },
+  loadReviewRecord(raw) { return displayDebrief.openReview(raw); },
+  seekReview(t) { return displayDebrief.seek(t, { resetTemporal: true }); },
+  exitReview() { displayDebrief.exitReview(); },
+  getReviewState() { return displayDebrief.getState(); },
+  setVisualEnvironment(opts) {
+    if (opts?.weather && elements.simVisualWeather) elements.simVisualWeather.value = opts.weather;
+    if (opts?.wetness !== undefined && elements.simWetness) elements.simWetness.value = String(Math.round(opts.wetness * 100));
+    syncVisualEnv();
+    return renderer?.getVisualEnvironment?.();
+  },
+  setDiagnosticMode(mode) { return renderer?.setDiagnosticMode?.(mode); },
+  setRenderScale(scale) { return renderer?.setRenderScale?.(scale); },
+  setCamera(mode) {
+    if (displayDebrief.getState().reviewMode && (mode === 'orbit' || mode === 'free')) {
+      camera = mode;
+      renderer?.setCameraMode(mode);
+      renderer?.resetTemporalState();
+      return true;
+    }
+    return setCamera(mode);
+  },
+  getRendererMetrics() { return renderer?.getMetrics?.() || null; },
+  getDebugState() {
+    return {
+      tickIndex: simClock.tickIndex,
+      lessonId: lesson.lesson.id,
+      lessonScore: lesson.score,
+      lessonSummary: lesson.summary,
+      camera,
+      map: elements.simMap.value,
+      graphics: elements.simGraphics.value,
+      review: displayDebrief.getState(),
+      renderer: renderer?.getMetrics?.() || null,
+    };
+  },
 };
 window.__supernovaSim.onTabActive(!root.classList.contains('hidden'));
 if (location.hash === '#sim') document.querySelector('button[data-tab="sim"]')?.click();

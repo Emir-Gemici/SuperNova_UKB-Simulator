@@ -33,6 +33,69 @@ function stepFor(sim, seconds, dt = 1 / 60) {
   return sim.getState();
 }
 
+test('A brief pitch input near critical incidence does not stall an attached wing', () => {
+  for (const [profile, pitch] of [['supernova', -0.15], ['supernova_v2', -0.13]]) {
+    const sim = makePilotSim('airborne', AIRFRAME_TEMPLATES[profile].params);
+    sim.setWind('calm');
+    const throttle = sim.getTrimThrottle(sim.getState().velocity.airspeedMs);
+    let crossedCritical = false;
+    for (let tick = 0; tick < 120; tick++) {
+      sim.setInput({ modePos: 0, armedSwitch: true, throttle, pitch: tick < 18 ? pitch : 0 });
+      sim.step(1 / 60);
+      const s = sim.getState();
+      crossedCritical ||= s.velocity.aoaDeg > s.status.stallAlphaDeg;
+      assert.equal(s.aero.leftStallFrac + s.aero.rightStallFrac, 0, profile);
+      assert.equal(s.status.stalled, false, profile);
+      assert.equal(s.status.wingDropDir, 0, profile);
+    }
+    assert.ok(crossedCritical, profile);
+  }
+});
+
+test('Sustained positive and negative incidence build separation, lose lift, and stall above 1g stall speed', () => {
+  for (const direction of [-1, 1]) {
+    const sim = makePilotSim({ up: 150, yawDeg: 270, pitchDeg: direction * 26, airspeedMs: 0 });
+    sim.setWind({ speedMs: 18, dirDeg: 90, gustEnabled: false });
+    const initial = sim.getState();
+    assert.equal(initial.status.stalled, false);
+    assert.ok(direction * initial.velocity.aoaDeg > initial.status.stallAlphaDeg);
+    const first = stepFor(sim, 1 / 240, 1 / 240);
+    const developed = stepFor(sim, 11 / 240, 1 / 240);
+    assert.ok(direction * initial.aero.cl > direction * first.aero.cl);
+    assert.ok(direction * first.aero.cl > direction * developed.aero.cl);
+    assert.ok(developed.velocity.airspeedMs > developed.status.stallSpeed1gMs);
+    assert.ok(developed.aero.leftStallFrac > 0 && developed.aero.rightStallFrac > 0);
+    assert.equal(developed.status.stalled, true);
+    assert.equal(developed.status.stallDir, direction);
+  }
+});
+
+test('Nearly spanwise airflow does not trigger wing stall or T-tail buffet', () => {
+  for (const yawDeg of [-0.1, 0.1]) {
+    const sim = makePilotSim({ up: 150, yawDeg, airspeedMs: 0 }, { tailType: 't_tail' });
+    sim.setWind({ speedMs: 10, dirDeg: 90, gustEnabled: false });
+    sim.step(0.00001);
+    const s = sim.getState();
+    assert.ok(Math.abs(s.velocity.sideslipDeg) > 89);
+    assert.equal(s.status.stalled, false);
+    assert.equal(s.velocity.stallProximity, 0);
+    assert.equal(s.aero.deepStallFactor, 0);
+    assert.equal(s.aero.leftStallFrac + s.aero.rightStallFrac, 0);
+  }
+});
+
+test('T-tail blanking needs a separated wake and a deep-stall start already has one', () => {
+  const tail = { tailType: 't_tail' };
+  const sim = makePilotSim({ up: 150, yawDeg: 270, pitchDeg: 33, airspeedMs: 0 }, tail);
+  sim.setWind({ speedMs: 18, dirDeg: 90, gustEnabled: false });
+  assert.equal(sim.getState().aero.deepStallFactor, 0);
+  const developed = stepFor(sim, 12 / 240, 1 / 240);
+  assert.ok(developed.status.stalled && developed.aero.deepStallFactor > 0);
+
+  const initial = makePilotSim('deep_stall', tail).getState();
+  assert.ok(initial.status.stalled && initial.aero.deepStallFactor > 0);
+});
+
 test('R1: Dryden MIL-F-8785C turbulence RMS matches sigma bounds & zero-mean gust parity', () => {
   const atmo = new DrydenAtmosphere(0xCAFEBABE);
   const cfg = { preset: 'moderate', gustEnabled: true, baseSpeedMs: 8, dirDeg: 180, gustMs: 2.5 };

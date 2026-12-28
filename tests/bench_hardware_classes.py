@@ -170,10 +170,20 @@ def _measure_single_config(
     chromium_args: list[str],
     quality: str,
     duration_ms: int = 3000,
+    width: int = 1280,
+    height: int = 800,
+    dpr: float = 1.0,
+    warmup_ms: int = 500,
+    map_name: str = "modern",
+    run_index: int = 1,
 ) -> dict[str, Any]:
-    browser = playwright.chromium.launch(headless=True, args=chromium_args)
+    launch_args = list(chromium_args) + [f"--window-size={width},{height}"]
+    browser = playwright.chromium.launch(headless=True, args=launch_args)
     try:
-        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        context = browser.new_context(
+            viewport={"width": width, "height": height},
+            device_scale_factor=dpr,
+        )
         # Pre-seed stale 'rc' source in localStorage to verify simOnlyMode rejects it cleanly.
         context.add_init_script("localStorage.setItem('supernova_input_source', 'rc');")
         page = context.new_page()
@@ -199,10 +209,11 @@ def _measure_single_config(
         page.goto(base_url + "/", wait_until="networkidle", timeout=20000)
         page.wait_for_selector("#simGlCanvas", timeout=10000)
 
-        # Configure quality and civil landing lesson.
+        # Configure map, quality and civil landing lesson.
+        page.locator("#simMap").select_option(map_name)
         page.locator("#simGraphics").select_option(quality)
         page.locator("#simLesson").select_option("landing")
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(max(0, warmup_ms))
 
         sample = page.evaluate(
             """async (durationMs) => {
@@ -286,6 +297,7 @@ def _measure_single_config(
                     }
 
                     const glCanvas = document.querySelector('#simGlCanvas');
+                    const hudCanvas = document.querySelector('#simHudCanvas');
                     const gl = glCanvas?.getContext('webgl2');
                     const glError = gl ? gl.getError() : -1;
                     return {
@@ -294,6 +306,12 @@ def _measure_single_config(
                         measuredSteps,
                         latencies,
                         glError,
+                        drawingBufferWidth: glCanvas ? glCanvas.width : 0,
+                        drawingBufferHeight: glCanvas ? glCanvas.height : 0,
+                        hudWidth: hudCanvas ? hudCanvas.width : 0,
+                        hudHeight: hudCanvas ? hudCanvas.height : 0,
+                        actualDpr: window.devicePixelRatio || 1,
+                        browserVersion: navigator.userAgent || '',
                         gpuName: document.querySelector('#simGpu')?.textContent?.trim() || '',
                         simSourceValue: document.querySelector('#simSource')?.value || '',
                         lessonCount: document.querySelectorAll('#simLesson option').length,
@@ -313,31 +331,57 @@ def _measure_single_config(
         sim_s = int(sample["measuredSteps"]) / 60.0
         clock_drift_ms = (sim_s - wall_s) * 1000.0
         effective_hz = int(sample["measuredSteps"]) / max(wall_s, 1e-6)
+        n_frames = len(deltas)
+        over_16 = sum(1 for d in deltas if d > 16.67)
+        over_33 = sum(1 for d in deltas if d > 33.33)
+        lat_p50 = round(_percentile(latencies, 50), 2)
+        lat_p95 = round(_percentile(latencies, 95), 2)
+        lat_max = round(max(latencies) if latencies else 0.0, 2)
 
         metrics = {
+            "run_index": run_index,
             "gpu_class": gpu_class,
+            "map": map_name,
             "quality": quality,
             "gpu_name": sample["gpuName"],
-            "frames": len(deltas),
-            "mean_fps": round(len(deltas) / max(wall_s, 1e-6), 2),
+            "browser_version": sample["browserVersion"],
+            "css_width": width,
+            "css_height": height,
+            "dpr": float(sample["actualDpr"]),
+            "drawing_buffer_width": int(sample["drawingBufferWidth"]),
+            "drawing_buffer_height": int(sample["drawingBufferHeight"]),
+            "hud_width": int(sample["hudWidth"]),
+            "hud_height": int(sample["hudHeight"]),
+            "warmup_ms": warmup_ms,
+            "duration_ms": duration_ms,
+            "frames": n_frames,
+            "mean_fps": round(n_frames / max(wall_s, 1e-6), 2),
             "p50_fps": round(_percentile(fps_list, 50), 2),
             "p95_fps": round(_percentile(fps_list, 95), 2),
             "p99_fps": round(_percentile(fps_list, 99), 2),
             "min_fps": round(min(fps_list) if fps_list else 0.0, 2),
             "p50_frame_ms": round(_percentile(deltas, 50), 2),
             "p95_frame_ms": round(_percentile(deltas, 95), 2),
+            "p99_frame_ms": round(_percentile(deltas, 99), 2),
             "max_gap_ms": round(max(deltas) if deltas else 0.0, 2),
-            "frames_over_33ms": sum(1 for d in deltas if d > 33.33),
+            "frames_over_16_67ms": over_16,
+            "frames_over_16_67ms_pct": round((100.0 * over_16 / n_frames) if n_frames else 0.0, 2),
+            "frames_over_33_33ms": over_33,
+            "frames_over_33_33ms_pct": round((100.0 * over_33 / n_frames) if n_frames else 0.0, 2),
+            "frames_over_33ms": over_33,
             "frames_over_50ms": sum(1 for d in deltas if d > 50.0),
             "wall_elapsed_s": round(wall_s, 4),
             "sim_elapsed_s": round(sim_s, 4),
             "step_count": int(sample["measuredSteps"]),
             "effective_hz": round(effective_hz, 2),
             "clock_drift_ms": round(clock_drift_ms, 2),
+            "synthetic_dom_to_setInput_p50_ms": lat_p50,
+            "synthetic_dom_to_setInput_p95_ms": lat_p95,
+            "synthetic_dom_to_setInput_max_ms": lat_max,
             "input_latency_trials": len(latencies),
-            "input_latency_p50_ms": round(_percentile(latencies, 50), 2),
-            "input_latency_p95_ms": round(_percentile(latencies, 95), 2),
-            "input_latency_max_ms": round(max(latencies) if latencies else 0.0, 2),
+            "input_latency_p50_ms": lat_p50,
+            "input_latency_p95_ms": lat_p95,
+            "input_latency_max_ms": lat_max,
             "gl_error": int(sample["glError"]),
             "stale_rc_sanitized_to_virtual": sample["simSourceValue"] == "virtual",
             "lesson_count": int(sample["lessonCount"]),
@@ -443,8 +487,27 @@ def _verify_dual_client_isolation(playwright: Any, base_url: str) -> dict[str, A
         browser.close()
 
 
-def run_benchmark(duration_ms: int = 3000) -> dict[str, Any]:
+def run_benchmark(
+    duration_ms: int = 3000,
+    width: int = 1280,
+    height: int = 800,
+    dpr: float = 1.0,
+    warmup_ms: int = 500,
+    runs: int = 1,
+    map_name: str = "modern",
+    qualities: list[str] | None = None,
+    gpu_classes: list[str] | None = None,
+    skip_dual: bool = False,
+) -> dict[str, Any]:
     from playwright.sync_api import sync_playwright
+
+    gpu_arg_map = {
+        "hardware_d3d11": e2e_lib.PLAYWRIGHT_GPU_HARDWARE_ARGS,
+        "software_swiftshader": e2e_lib.PLAYWRIGHT_GPU_SWIFTSHADER_ARGS,
+    }
+    selected_qualities = qualities or ["advanced", "simple"]
+    selected_gpus = gpu_classes or ["hardware_d3d11", "software_swiftshader"]
+    runs = max(1, int(runs))
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -462,17 +525,57 @@ def run_benchmark(duration_ms: int = 3000) -> dict[str, Any]:
         try:
             measurements: list[dict[str, Any]] = []
             with sync_playwright() as pw:
-                for gpu_class, args in (
-                    ("hardware_d3d11", e2e_lib.PLAYWRIGHT_GPU_HARDWARE_ARGS),
-                    ("software_swiftshader", e2e_lib.PLAYWRIGHT_GPU_SWIFTSHADER_ARGS),
-                ):
-                    for quality in ("advanced", "simple"):
-                        measurements.append(
-                            _measure_single_config(pw, base_url, gpu_class, args, quality, duration_ms=duration_ms)
-                        )
-                dual_client = _verify_dual_client_isolation(pw, base_url)
+                for gpu_class in selected_gpus:
+                    args = gpu_arg_map[gpu_class]
+                    for quality in selected_qualities:
+                        for run_idx in range(1, runs + 1):
+                            measurements.append(
+                                _measure_single_config(
+                                    pw,
+                                    base_url,
+                                    gpu_class,
+                                    args,
+                                    quality,
+                                    duration_ms=duration_ms,
+                                    width=width,
+                                    height=height,
+                                    dpr=dpr,
+                                    warmup_ms=warmup_ms,
+                                    map_name=map_name,
+                                    run_index=run_idx,
+                                )
+                            )
+                dual_client = (
+                    {"scope": "same_host_dual_client", "skipped": True, "ok": True}
+                    if skip_dual
+                    else _verify_dual_client_isolation(pw, base_url)
+                )
         finally:
             _stop_server(proc)
+
+    summary: list[dict[str, Any]] = []
+    for gpu_class in selected_gpus:
+        for quality in selected_qualities:
+            group = [m for m in measurements if m["gpu_class"] == gpu_class and m["quality"] == quality]
+            if not group:
+                continue
+            summary.append({
+                "gpu_class": gpu_class,
+                "map": map_name,
+                "quality": quality,
+                "css_width": width,
+                "css_height": height,
+                "dpr": group[0]["dpr"],
+                "runs": len(group),
+                "median_mean_fps": round(float(statistics.median(m["mean_fps"] for m in group)), 2),
+                "median_p50_fps": round(float(statistics.median(m["p50_fps"] for m in group)), 2),
+                "median_p95_frame_ms": round(float(statistics.median(m["p95_frame_ms"] for m in group)), 2),
+                "median_p99_frame_ms": round(float(statistics.median(m["p99_frame_ms"] for m in group)), 2),
+                "median_max_gap_ms": round(float(statistics.median(m["max_gap_ms"] for m in group)), 2),
+                "median_clock_drift_ms": round(float(statistics.median(m["clock_drift_ms"] for m in group)), 2),
+                "median_input_latency_p95_ms": round(float(statistics.median(m["input_latency_p95_ms"] for m in group)), 2),
+                "all_runs_pass": all(m["pass"] for m in group),
+            })
 
     all_measured_pass = all(m["pass"] for m in measurements) and dual_client["ok"]
     return {
@@ -483,6 +586,7 @@ def run_benchmark(duration_ms: int = 3000) -> dict[str, Any]:
             "fileCount": build_res["fileCount"],
         },
         "predeclared_thresholds": PREDECLARED_THRESHOLDS,
+        "summary": summary,
         "measurements": measurements,
         "dual_client_isolation": dual_client,
         "open_target_classes": OPEN_TARGET_CLASSES,
@@ -493,13 +597,37 @@ def run_benchmark(duration_ms: int = 3000) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration-ms", type=int, default=3000, help="Steady-state measurement window per config (ms)")
+    parser.add_argument("--width", type=int, default=1280, help="Viewport CSS width")
+    parser.add_argument("--height", type=int, default=800, help="Viewport CSS height")
+    parser.add_argument("--dpr", type=float, default=1.0, help="Device pixel ratio")
+    parser.add_argument("--warmup-ms", type=int, default=500, help="Warmup duration before measurement (ms)")
+    parser.add_argument("--runs", type=int, default=1, help="Number of runs per (gpu_class, quality) config")
+    parser.add_argument("--map", dest="map_name", default="modern", help="Airfield map id")
+    parser.add_argument("--qualities", default="advanced,simple", help="Comma-separated graphics qualities")
+    parser.add_argument("--gpu-classes", default="hardware_d3d11,software_swiftshader", help="Comma-separated GPU classes")
+    parser.add_argument("--skip-dual", action="store_true", help="Skip dual-client isolation check")
     parser.add_argument("--json", dest="json_path", default="", help="Optional output path for JSON report")
     args = parser.parse_args(argv)
 
-    report = run_benchmark(duration_ms=max(1000, args.duration_ms))
+    qualities = [q.strip() for q in args.qualities.split(",") if q.strip()]
+    gpu_classes = [g.strip() for g in args.gpu_classes.split(",") if g.strip()]
+    report = run_benchmark(
+        duration_ms=max(1000, args.duration_ms),
+        width=max(320, args.width),
+        height=max(240, args.height),
+        dpr=max(0.5, args.dpr),
+        warmup_ms=max(0, args.warmup_ms),
+        runs=max(1, args.runs),
+        map_name=args.map_name,
+        qualities=qualities,
+        gpu_classes=gpu_classes,
+        skip_dual=args.skip_dual,
+    )
     rendered = json.dumps(report, indent=2, ensure_ascii=False)
     if args.json_path:
-        Path(args.json_path).write_text(rendered + "\n", encoding="utf-8")
+        out_p = Path(args.json_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
     return 0 if report["ok"] else 1
 

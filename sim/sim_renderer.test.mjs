@@ -293,11 +293,12 @@ function makeSampleSimState(overrides = {}) {
   };
 }
 
-test('T0: Pure offline module guarantees (no CDN URLs, no static import of sim_physics.js)', () => {
+test('T0: Pure offline module guarantees (no CDN URLs, no static import of sim_physics.js or sim_session.js)', () => {
   const src = fs.readFileSync(path.join(__dirname, 'sim_renderer.js'), 'utf8');
   assert.equal(/https?:\/\//i.test(src), false, 'Must not contain external CDN URLs');
   assert.equal(/^\s*import\b.*sim_physics/im.test(src), false, 'Must not statically import sim_physics.js');
-  assert.deepEqual(CAMERA_MODES, { LOS: 'los', CHASE: 'chase', FPV: 'fpv', HANGAR: 'hangar' });
+  assert.equal(/^\s*import\b.*sim_session/im.test(src), false, 'Must not statically import sim_session.js');
+  assert.deepEqual(CAMERA_MODES, { LOS: 'los', CHASE: 'chase', FPV: 'fpv', HANGAR: 'hangar', ORBIT: 'orbit', FREE: 'free' });
   assert.deepEqual(LOS_PILOT_POS.webglPos, [-28, 1.7, 110]);
   assert.equal(RUNWAY_SPEC.lengthM, 240);
   assert.equal(RUNWAY_SPEC.widthM, 18);
@@ -1123,7 +1124,6 @@ test('Selectable maps preserve classic map intact, switch to modern/marmara_kull
   assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
   assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
 });
-
 test('T14: Prototype-property guards, gForce wingtip/touchdown FX, FPV HUD non-overlap, and Shadow FBO dispose', () => {
   const canvas = makeMockWebGL2Canvas(845, 368);
   const gl = canvas.getContext('webgl2');
@@ -1220,4 +1220,148 @@ test('T14: Prototype-property guards, gForce wingtip/touchdown FX, FPV HUD non-o
   assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
   assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
   assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+test('T15: SuperNova v2 and v3 CAD visual models render cleanly in Hangar/Chase across qualities with full WebGL2 disposal', () => {
+  const canvas = makeMockWebGL2Canvas(1280, 720);
+  const hud = makeHudCanvasSpy(1280, 720);
+  const renderer = new VTailRenderer(canvas, hud);
+
+  const configs = [
+    { visualModel: 'classic', wingspanM: 1.4, wingAreaM2: 0.35, wingtipType: 'standard', gearType: 'tricycle', tailArmRatio: 1.0 },
+    { visualModel: 'supernova_v2', wingspanM: 1.45, wingAreaM2: 0.35, wingtipType: 'winglet', gearType: 'belly_handlaunch', tailArmRatio: 0.72, wingSweepDeg: 14, vTailDihedralDeg: 42 },
+    { visualModel: 'supernova_v3', wingspanM: 1.80, wingAreaM2: 0.43, wingtipType: 'hoerner', gearType: 'belly_handlaunch', tailArmRatio: 1.05, wingSweepDeg: 3.5, vTailDihedralDeg: 38 },
+  ];
+
+  for (const cfg of configs) {
+    const applied = renderer.setAircraftGeometry(cfg);
+    assert.equal(applied.visualModel, cfg.visualModel);
+    assert.equal(renderer.getAircraftGeometry().visualModel, cfg.visualModel);
+
+    for (const quality of ['advanced', 'classic']) {
+      renderer.setGraphicsQuality(quality);
+      for (const cam of [CAMERA_MODES.HANGAR, CAMERA_MODES.CHASE]) {
+        renderer.setCameraMode(cam);
+        renderer.render(makeSampleSimState({
+          aero: { tailType: 'v_tail', wingMount: 'mid', wingSweepDeg: cfg.wingSweepDeg || 0, wingDihedralDeg: 2 },
+          propulsion: { motorLayout: 'twin_wing', motorCount: 2, rotorRpmL: 9200, rotorRpmR: 9200 },
+        }), 1 / 60);
+      }
+    }
+  }
+
+  // Resetting geometry resets visualModel back to classic
+  assert.equal(renderer.setAircraftGeometry(null).visualModel, 'classic');
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  assert.ok(canvas._stats.drawCalls > 100);
+
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T16: SN05 deterministic sceneTimeS replay, resetTemporalState invariance, and review-only cameras', () => {
+  const canvas = makeMockWebGL2Canvas(1280, 720);
+  const hud = makeHudCanvasSpy(1280, 720);
+  const renderer = new VTailRenderer(canvas, hud);
+  renderer.setMap('modern');
+
+  // Review-only cameras MUST fall back safely to CHASE during live flight
+  renderer.setCameraMode(CAMERA_MODES.ORBIT);
+  renderer.render(makeSampleSimState(), 1 / 60, { reviewMode: false });
+  assert.equal(renderer.getCameraInfo().mode, CAMERA_MODES.CHASE);
+
+  // In review mode, ORBIT & FREE stay active and sceneTimeS drives deterministic state
+  renderer.setCameraMode(CAMERA_MODES.ORBIT);
+  renderer.setReviewCamera({ yawDeg: 45, pitchDeg: 25, distanceM: 6 });
+  const stateA = makeSampleSimState({ pose: { north: 10, east: 2, up: 12, yawDeg: 15, pitchDeg: 3, rollDeg: -5 } });
+  const stateB = makeSampleSimState({ pose: { north: 80, east: -30, up: 40, yawDeg: 120, pitchDeg: -8, rollDeg: 18 } });
+
+  renderer.render(stateA, 0.5, { reviewMode: true, sceneTimeS: 4.2, resetTemporal: true });
+  const mA1 = renderer.getMetrics();
+  const camA1 = { ...renderer.getCameraInfo(), eye: [...renderer._camState.eye] };
+
+  renderer.render(stateB, 0.9, { reviewMode: true, sceneTimeS: 9.8 });
+  renderer.render(stateA, 0.016, { reviewMode: true, sceneTimeS: 4.2 });
+  const mA2 = renderer.getMetrics();
+  const camA2 = { ...renderer.getCameraInfo(), eye: [...renderer._camState.eye] };
+
+  assert.equal(mA1.sceneTimeS, 4.2);
+  assert.equal(mA2.sceneTimeS, 4.2);
+  assert.equal(camA1.mode, CAMERA_MODES.ORBIT);
+  assert.deepEqual(camA1.eye, camA2.eye);
+
+  renderer.dispose();
+});
+
+test('T17: SN06 renderScale decouples WebGL buffer from full-DPR crisp HUD canvas', () => {
+  const prevWin = globalThis.window;
+  globalThis.window = { devicePixelRatio: 2 };
+  try {
+    const canvas = makeMockWebGL2Canvas(1000, 600);
+    const hud = makeHudCanvasSpy(1000, 600);
+    const renderer = new VTailRenderer(canvas, hud);
+    renderer.setRenderScale(0.75);
+    const m = renderer.getMetrics();
+    assert.equal(m.hudWidth, 2000);
+    assert.equal(m.hudHeight, 1200);
+    assert.equal(m.glWidth, 1500);
+    assert.equal(m.glHeight, 900);
+    assert.equal(canvas.width, 1500);
+    assert.equal(hud.width, 2000);
+    renderer.dispose();
+  } finally {
+    globalThis.window = prevWin;
+  }
+});
+
+test('T18: WebGL context loss/recovery re-inits cleanly and classic ignores visual weather/clay flags', () => {
+  const listeners = new Map();
+  const canvas = makeMockWebGL2Canvas(800, 500);
+  canvas.addEventListener = (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, new Set());
+    listeners.get(type).add(fn);
+  };
+  canvas.removeEventListener = (type, fn) => {
+    listeners.get(type)?.delete(fn);
+  };
+  const hud = makeHudCanvasSpy(800, 500);
+  const renderer = new VTailRenderer(canvas, hud);
+
+  let restoredNotified = false;
+  renderer.onContextRestored = () => { restoredNotified = true; };
+
+  assert.equal(listeners.get('webglcontextlost')?.size, 1);
+  assert.equal(listeners.get('webglcontextrestored')?.size, 1);
+
+  let prevented = false;
+  for (const fn of listeners.get('webglcontextlost')) fn({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(renderer.glAvailable, false);
+  assert.equal(renderer.getMetrics().contextLost, true);
+
+  for (const fn of listeners.get('webglcontextrestored')) fn({});
+  assert.equal(restoredNotified, true);
+  assert.equal(renderer.glAvailable, true);
+  assert.equal(renderer.getMetrics().contextLost, false);
+
+  // Classic map ignores visual weather & clay mode (identical draw calls)
+  renderer.setMap('classic');
+  renderer.setVisualEnvironment({ weather: 'clear', wetness: 0 });
+  renderer.setDiagnosticMode('final');
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  const classicClear = canvas._stats.drawCalls;
+
+  renderer.setVisualEnvironment({ weather: 'rain', wetness: 1.0 });
+  renderer.setDiagnosticMode('clay');
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(canvas._stats.drawCalls, classicClear);
+
+  renderer.dispose();
+  assert.equal(listeners.get('webglcontextlost')?.size, 0);
+  assert.equal(listeners.get('webglcontextrestored')?.size, 0);
 });

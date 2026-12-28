@@ -88,7 +88,18 @@ export class FlightAudio {
   async setEnabled(value, { playConfirm = false } = {}) {
     const enable = Boolean(value);
     const wasEnabled = this.enabled;
-    if (enable && !this.ctx) this.build();
+    if (enable && !this.ctx) {
+      if (typeof globalThis.AudioContext !== 'function' && typeof globalThis.webkitAudioContext !== 'function' && this.createContext.toString().includes('AudioContext')) {
+        this.enabled = false;
+        return;
+      }
+      try {
+        this.build();
+      } catch {
+        this.enabled = false;
+        return;
+      }
+    }
     this.enabled = enable;
     await this.sync();
     if (enable && !wasEnabled && playConfirm && this.enabled && this.active && this.ctx?.state === 'running') {
@@ -198,7 +209,19 @@ export class FlightAudio {
     try { burst.stop?.(t + 0.18); } catch {}
   }
 
-  update(state) {
+  dispose() {
+    this.enabled = false;
+    this.active = false;
+    if (!this.ctx) return;
+    this.silence();
+    for (const osc of (this.props || [])) { try { osc.stop?.(); osc.disconnect?.(); } catch {} }
+    try { this.whine?.stop?.(); this.whine?.disconnect?.(); } catch {}
+    try { this.stallOsc?.stop?.(); this.stallOsc?.disconnect?.(); } catch {}
+    try { this.ctx.close?.(); } catch {}
+    this.ctx = null;
+  }
+
+  update(state, { cameraMode = 'chase' } = {}) {
     const crashed = Boolean(state.status?.crashed);
     const firstImpact = crashed && !this.crashed;
     this.crashed = crashed;
@@ -237,13 +260,15 @@ export class FlightAudio {
     const stallProx = (hasOnGround && onGround) ? 0 : Math.min(1, Math.max(0, finiteOr(state.velocity?.stallProximity, 0)));
     const preStallBuffet = stallProx > 0.45 ? (stallProx - 0.45) / 0.55 : 0;
     const bladeHz = Math.max(25, blades * rpm / 60);
+    const camGain = cameraMode === 'fpv' ? 0.85 : cameraMode === 'los' ? 0.72 : 1.0;
+    const camLpOffset = cameraMode === 'fpv' ? -300 : cameraMode === 'los' ? -600 : 0;
     for (const osc of this.props) osc.frequency.setTargetAtTime(bladeHz, t, 0.03);
-    this.propFilter.frequency.setTargetAtTime(550 + 3600 * power, t, 0.04);
-    this.motor.gain.setTargetAtTime(rpm > 10 ? 0.18 + 0.72 * power ** 0.85 : 0, t, 0.03);
+    this.propFilter.frequency.setTargetAtTime(Math.max(220, 550 + 3600 * power + camLpOffset), t, 0.04);
+    this.motor.gain.setTargetAtTime((rpm > 10 ? 0.18 + 0.72 * power ** 0.85 : 0) * camGain, t, 0.03);
     this.whine.frequency.setTargetAtTime(Math.max(75, 3 * bladeHz), t, 0.03);
-    this.whineGain.gain.setTargetAtTime(rpm > 10 ? 0.24 * power : 0, t, 0.03);
-    this.windFilter.frequency.setTargetAtTime(Math.max(150, 600 + 3800 * speed - preStallBuffet * 900), t, 0.1);
-    const baseWindGain = airspeed > 0.5 ? 1.15 * speed ** 1.2 : 0;
+    this.whineGain.gain.setTargetAtTime((rpm > 10 ? 0.24 * power : 0) * camGain, t, 0.03);
+    this.windFilter.frequency.setTargetAtTime(Math.max(150, 600 + 3800 * speed - preStallBuffet * 900 + camLpOffset * 0.5), t, 0.1);
+    const baseWindGain = airspeed > 0.5 ? 1.15 * speed ** 1.2 * camGain : 0;
     this.wind.gain.setTargetAtTime(baseWindGain + preStallBuffet * 0.35 * (0.5 + 0.5 * Math.sin(t * 28)), t, 0.08);
     const stalled = Boolean(state.status?.stalled);
     const beepOn = stalled && (Math.floor(t * 6) % 2 === 0);

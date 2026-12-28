@@ -519,8 +519,14 @@ def check_plain_flight_controller_protection() -> dict[str, Any]:
     except Exception as exc:
         errors.append(f"git check failed: {exc}")
 
-    # Verify no file inside plainFlightController was modified after simulator/test artifacts began
-    pfc_mtimes = [p.stat().st_mtime for p in PFC_DIR.rglob("*") if p.is_file() and ".git" not in p.parts]
+    # Verify no source/tracked file inside plainFlightController was modified after simulator/test artifacts began.
+    # Gitignored Arduino `build/` outputs are excluded here; `git status --porcelain` above still catches any untracked source files.
+    pfc_source_files = [
+        p
+        for p in PFC_DIR.rglob("*")
+        if p.is_file() and ".git" not in p.parts and "build" not in p.relative_to(PFC_DIR).parts
+    ]
+    pfc_mtimes = [p.stat().st_mtime for p in pfc_source_files]
     max_pfc_mtime = max(pfc_mtimes) if pfc_mtimes else 0.0
 
     ref_files = []
@@ -531,11 +537,7 @@ def check_plain_flight_controller_protection() -> dict[str, Any]:
     min_ref_mtime = min((p.stat().st_mtime for p in ref_files), default=float("inf"))
 
     if max_pfc_mtime > min_ref_mtime:
-        newer = [
-            str(p)
-            for p in PFC_DIR.rglob("*")
-            if p.is_file() and ".git" not in p.parts and p.stat().st_mtime > min_ref_mtime
-        ]
+        newer = [str(p) for p in pfc_source_files if p.stat().st_mtime > min_ref_mtime]
         errors.append(f"plainFlightController files modified after simulator/test creation: {newer}")
 
     return {

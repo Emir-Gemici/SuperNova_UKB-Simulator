@@ -8,6 +8,7 @@ import {
   formatKeyCode,
   loadSimControls,
   mapRcChannelsForSim,
+  measureUsbRcAxis,
   normalizeSimControls,
   saveSimControls,
 } from './sim_controls.js';
@@ -40,6 +41,54 @@ test('applyAxisCalibration handles offset centers, asymmetric bounds, deadzone a
   close(linHalf, 0.5);
   close(expHalf, 0.3125);
   close(applyAxisCalibration(0.5, { min: -1, center: 0, max: 1 }, { invert: true }), -0.5);
+});
+
+test('USB stick calibration requires travel on both sides and accepts offset or unipolar HID axes', () => {
+  assert.equal(measureUsbRcAxis(-1, 0, 0.01, true), null);
+  assert.equal(measureUsbRcAxis(0, 0, 1, true), null);
+  assert.equal(measureUsbRcAxis(0.2, NaN, 1, true), null);
+  assert.deepEqual(measureUsbRcAxis(0.15, 0.65, 0.94, true), { min: 0.15, center: 0.65, max: 0.94 });
+  assert.deepEqual(measureUsbRcAxis(0, 0, 1, false), { min: 0, center: 0.5, max: 1 });
+});
+
+test('Loading a legacy one-sided USB calibration repairs only the collapsed side of a mapped stick', () => {
+  const valid = { min: -0.7, center: -0.1, max: 0.85 };
+  const cfg = cloneDefaultControls();
+  cfg.usbRc.rollAxis = 6;
+  cfg.usbRc.cal[6] = { min: -0.05, center: 0, max: 0.8 };
+  cfg.usbRc.cal[1] = valid;
+  cfg.usbRc.expo = 0;
+  const loaded = loadSimControls({ getItem: () => JSON.stringify(cfg) }).usbRc;
+  assert.deepEqual(loaded.cal[6], { min: -1, center: 0, max: 0.8 });
+  assert.deepEqual(loaded.cal[1], valid);
+  assert.equal(loaded.expo, 0);
+  const src = new GamepadSource(loaded, { deviceKind: 'usb_rc' });
+  const pad = { id: 'RC', index: 0, mapping: '', connected: true, axes: [0, -0.1, -1, 0, -1, 0, -0.05], buttons: [] };
+  close(src.read([pad]).roll, -(0.05 - 0.04) / 0.96);
+});
+
+test('USB center response is monotone across its range and leaves throttle, switches and full stick travel intact', () => {
+  const pad = { id: 'RC', index: 0, mapping: '', connected: true, axes: [0, 0, -1, 0, 1, -1], buttons: [] };
+  for (const expo of [0.8, 0.3, 0, -0.5]) {
+    const src = new GamepadSource({ deadzone: 0, expo, pitchInvert: true }, { deviceKind: 'usb_rc' });
+    pad.axes[2] = -1;
+    assert.equal(src.read([pad]).armedSwitch, true);
+    let previous = -Infinity;
+    for (let i = -100; i <= 100; i++) {
+      const x = i / 100;
+      pad.axes[0] = pad.axes[1] = pad.axes[3] = x;
+      pad.axes[2] = 0.2;
+      const result = src.read([pad]);
+      assert.ok(result.roll > previous);
+      previous = result.roll;
+      close(result.roll, x * (1 - expo) + x ** 3 * expo);
+      close(result.pitch, -result.roll);
+      close(result.yaw, result.roll);
+      close(result.throttle, 0.6);
+      assert.equal(result.modePosOverride, 0);
+      if (i === 0 || Math.abs(i) === 100) close(result.roll, x);
+    }
+  }
 });
 
 test('mapRcChannelsForSim preserves identity on defaults and remaps/calibrates channels for sim only', () => {
@@ -137,4 +186,79 @@ test('RC throttle and arm midpoint survive remapping, missing and nonfinite inpu
     assert.equal(s.ch[6], arm);
     assert.equal(s.armRawNorm, arm);
   }
+});
+
+test('usbRc settings normalize and persist independently of gamepad settings', () => {
+  const cfg = normalizeSimControls({
+    gamepad: { rollAxis: 2, pitchInvert: true, deadzone: 0.1 },
+    usbRc: { rollAxis: 1, pitchAxis: 2, throttleAxis: 0, yawAxis: 3, armType: 'axis', armAxis: 4, armInvert: true, deadzone: 0.03 },
+  });
+  // Gamepad untouched
+  assert.equal(cfg.gamepad.rollAxis, 2);
+  assert.equal(cfg.gamepad.pitchInvert, true);
+  assert.equal(cfg.gamepad.throttleType, 'button');
+  // USB RC independent
+  assert.equal(cfg.usbRc.rollAxis, 1);
+  assert.equal(cfg.usbRc.pitchAxis, 2);
+  assert.equal(cfg.usbRc.throttleAxis, 0);
+  assert.equal(cfg.usbRc.throttleIndex, 0);
+  assert.equal(cfg.usbRc.throttleType, 'axis');
+  assert.equal(cfg.usbRc.armType, 'axis');
+  assert.equal(cfg.usbRc.armAxis, 4);
+  assert.equal(cfg.usbRc.armInvert, true);
+  assert.equal(cfg.usbRc.deadzone, 0.03);
+  assert.equal(cfg.usbRc.cal.length, 8);
+});
+
+test('usbRc defaults to CH5 ARM / CH6 Mode (no gamepad buttons) and auto-migrates legacy gamepad-button usbRc storage', () => {
+  const def = DEFAULT_SIM_CONTROLS.usbRc;
+  assert.equal(def.rollAxis, 0);
+  assert.equal(def.pitchAxis, 1);
+  assert.equal(def.throttleAxis, 2);
+  assert.equal(def.yawAxis, 3);
+  assert.equal(def.armType, 'axis');
+  assert.equal(def.armAxis, 4);
+  assert.equal(def.armButton, -1);
+  assert.equal(def.modeType, 'axis');
+  assert.equal(def.modeAxis, 5);
+  assert.equal(def.modeCycleButton, -1);
+  assert.equal(def.cameraCycleButton, -1);
+  assert.equal(def.resetButton, -1);
+
+  // Old untouched localStorage preset with button:0 ARM -> migrates to CH5 axis while keeping calibration
+  const migrated = normalizeSimControls({
+    usbRc: {
+      rollAxis: 0,
+      pitchAxis: 1,
+      throttleAxis: 2,
+      yawAxis: 3,
+      armType: 'button',
+      armButton: 0,
+      armAxis: -1,
+      modeType: 'button',
+      modeCycleButton: 1,
+      modeAxis: -1,
+      cameraCycleButton: 2,
+      resetButton: 3,
+      deadzone: 0.06,
+      cal: [{ min: -0.9, center: 0.05, max: 0.92 }],
+    },
+  });
+  assert.equal(migrated.usbRc.armType, 'axis');
+  assert.equal(migrated.usbRc.armAxis, 4);
+  assert.equal(migrated.usbRc.armButton, -1);
+  assert.equal(migrated.usbRc.modeType, 'axis');
+  assert.equal(migrated.usbRc.modeAxis, 5);
+  assert.equal(migrated.usbRc.cameraCycleButton, -1);
+  assert.equal(migrated.usbRc.resetButton, -1);
+  close(migrated.usbRc.cal[0].center, 0.05);
+  close(migrated.usbRc.deadzone, 0.06);
+
+  // modeAltButton normalizes and persists on both usbRc and gamepad
+  const dual = normalizeSimControls({
+    usbRc: { modeType: 'button', modeCycleButton: 0, modeAltButton: 1 },
+    gamepad: { modeType: 'button', modeCycleButton: 3, modeAltButton: 4 },
+  });
+  assert.equal(dual.usbRc.modeAltButton, 1);
+  assert.equal(dual.gamepad.modeAltButton, 4);
 });

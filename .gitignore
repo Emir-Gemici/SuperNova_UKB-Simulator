@@ -1,6 +1,10 @@
-# Arduino CLI, compiler cache & local toolchains
+# Arduino CLI, compiler caches & firmware build artifacts
 .arduino/
 build/
+build_wifi/
+build_stm32/
+build_stm32_swd/
+firmware_wifi/**/build/
 tools/
 tmp/
 
@@ -14,9 +18,25 @@ __pycache__/
 .venv/
 venv/
 
-# Generated test reports & logs
+# Generated test reports & runtime logs
 tests/*_report*.json
 *.log
+
+# Large media & rendered deliverables (kept local on disk, excluded from git)
+deliverables/
+proje/
+*.mp4
+
+# Personal workspace, course templates, BOM & exported binary submission artifacts
+Edit/
+YunusEmirGemici_*.pdf
+BLM3007*.docx
+SuperNova_Malzeme_Listesi*.xlsx
+Proje Poster A4.pdf
+SuperNova_Proje_Poster_A4.pdf
+Grup_13_*.docx
+Grup_13_*.pdf
+Grup_13_*.pptx
 
 # Private repo helper script
 supernova-davet.ps1
@@ -27,3 +47,8 @@ Thumbs.db
 
 # Local agent/audit prompt packs (kept local, excluded from git)
 docs/agent-prompts/
+
+# Transient test/script scratch outputs
+result.json
+.pytest_cache/
+*.tmp

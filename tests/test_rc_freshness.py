@@ -19,6 +19,35 @@ class EndOfStream(BaseException):
 
 
 class TestRcFreshness(unittest.TestCase):
+    def test_wifi_socket_waits_for_a_valid_frame_after_each_connect(self):
+        stream = imu_web._TcpGcsStream("127.0.0.1", 14550)
+        frame = b"GCS R:1 P:2 S:9 A:0 M:0 FS:0 LC:0 TH:0 CH:0,0,0,0,0,0,0,0"
+        replies = iter([b"", b"RELAY ok=1", frame, OSError("peer closed"), b"", EndOfStream()])
+        samples = []
+
+        def read():
+            samples.append(imu_web._snapshot_unlocked())
+            item = next(replies)
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        with (
+            patch.object(imu_web, "_open_gcs_stream", return_value=(stream, "WIFI 127.0.0.1:14550")),
+            patch.object(stream, "readline", side_effect=read),
+            patch.object(imu_web.time, "sleep", return_value=None),
+            patch.dict(imu_web.state, connected=True, hz=20.0, seq=0),
+            patch.object(imu_web, "raw_roll_buf", []),
+            patch.object(imu_web, "raw_pitch_buf", []),
+            patch.object(imu_web, "minmax_initialized", False),
+            self.assertRaises(EndOfStream),
+        ):
+            imu_web.serial_reader_loop()
+
+        self.assertEqual([s["connected"] for s in samples], [False, False, False, True, False, False])
+        self.assertEqual([s["seq"] for s in samples], [0, 0, 0, 1, 1, 1])
+        self.assertEqual(samples[0]["hz"], 0.0)
+
     def test_imu_only_packets_expire_rc_and_next_rc_restores_it(self):
         rc = b"GCS R:1 P:2 S:0 A:1 M:0 FS:0 LC:0 TH:1 CH:512,-256,256,0,-1024,0,1024,0"
         imu = b"Roll: 3, Pitch: 4"

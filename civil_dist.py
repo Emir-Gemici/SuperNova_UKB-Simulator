@@ -84,7 +84,7 @@ FORBIDDEN_DIST_SUFFIXES: tuple[str, ...] = (
 
 _FIXED_ZIP_DATE = (2026, 12, 4, 0, 0, 0)
 _EXTERNAL_URL_RE = re.compile(r"https?://(?!127\.0\.0\.1|localhost\b)", re.IGNORECASE)
-_UPPER_VERSION_RE = re.compile(r"\bv1\.[3-9]\b", re.IGNORECASE)
+_UPPER_VERSION_RE = re.compile(r"\b(?:v1\.[3-9]|v2\.[1-9])\b", re.IGNORECASE)
 
 
 def expected_civil_payload_paths() -> tuple[str, ...]:

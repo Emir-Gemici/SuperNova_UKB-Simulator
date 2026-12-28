@@ -198,25 +198,30 @@ export function parseFlightRecord(rawInput) {
 }
 
 function lerpNum(a, b, t) {
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.isFinite(a) ? a : Number.isFinite(b) ? b : null;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
   return a + (b - a) * t;
 }
 
 function lerpAngleDeg360(a, b, t) {
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.isFinite(a) ? a : Number.isFinite(b) ? b : null;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
   let diff = ((b - a + 540) % 360) - 180;
   if (diff < -180) diff += 360;
   return (((a + diff * t) % 360) + 360) % 360;
 }
 
 function lerpAngleDeg180(a, b, t) {
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.isFinite(a) ? a : Number.isFinite(b) ? b : null;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
   let diff = ((b - a + 540) % 360) - 180;
   if (diff < -180) diff += 360;
   let out = ((a + diff * t + 540) % 360) - 180;
   if (out <= -180) out += 360;
   return out;
 }
+
+const PLAYBACK_VALUE_FIELDS = Object.freeze([
+  'northM', 'eastM', 'altitudeM', 'rollDeg', 'pitchDeg', 'yawDeg',
+  'tasMs', 'casMs', 'aoaDeg', 'nZ', 'packVoltageV', 'currentA', 'escTemp', 'throttle',
+]);
 
 export function createPlaybackTrack(rawOrParsed) {
   const parsed = rawOrParsed && typeof rawOrParsed === 'object' && typeof rawOrParsed.format === 'string' && Array.isArray(rawOrParsed.samples)
@@ -274,9 +279,27 @@ export function createPlaybackTrack(rawOrParsed) {
 export function samplePlaybackAt(track, timeS) {
   if (!track || !Array.isArray(track.frames) || !track.frames.length) return null;
   const frames = track.frames;
-  if (!Number.isFinite(timeS) || timeS <= frames[0].timeS) return { ...frames[0] };
+  const first = frames[0];
   const last = frames[frames.length - 1];
-  if (timeS >= last.timeS) return { ...last };
+  const decorateExact = (frame, kind) => {
+    const missingFields = [];
+    for (const k of PLAYBACK_VALUE_FIELDS) {
+      if (frame[k] === null || frame[k] === undefined) missingFields.push(k);
+    }
+    return {
+      ...frame,
+      sampleKind: kind,
+      isInterpolated: false,
+      interpolatedFields: [],
+      missingFields,
+    };
+  };
+
+  if (!Number.isFinite(timeS)) return decorateExact(first, 'clamped');
+  if (timeS < first.timeS) return decorateExact(first, 'clamped');
+  if (Math.abs(timeS - first.timeS) <= 1e-12) return decorateExact(first, 'measured');
+  if (timeS > last.timeS) return decorateExact(last, 'clamped');
+  if (Math.abs(timeS - last.timeS) <= 1e-12) return decorateExact(last, 'measured');
 
   let lo = 0;
   let hi = frames.length - 1;
@@ -287,10 +310,14 @@ export function samplePlaybackAt(track, timeS) {
   }
   const a = frames[lo];
   const b = frames[hi];
-  const span = b.timeS - a.timeS;
-  const alpha = span > 1e-12 ? Math.max(0, Math.min(1, (timeS - a.timeS) / span)) : 0;
+  if (Math.abs(timeS - a.timeS) <= 1e-12) return decorateExact(a, 'measured');
+  if (Math.abs(timeS - b.timeS) <= 1e-12) return decorateExact(b, 'measured');
 
-  return {
+  const span = b.timeS - a.timeS;
+  if (!(span > 1e-12)) return decorateExact(a, 'measured');
+  const alpha = Math.max(0, Math.min(1, (timeS - a.timeS) / span));
+
+  const out = {
     timeS,
     northM: lerpNum(a.northM, b.northM, alpha),
     eastM: lerpNum(a.eastM, b.eastM, alpha),
@@ -307,6 +334,56 @@ export function samplePlaybackAt(track, timeS) {
     escTemp: lerpNum(a.escTemp, b.escTemp, alpha),
     throttle: lerpNum(a.throttle, b.throttle, alpha),
   };
+  const interpolatedFields = [];
+  const missingFields = [];
+  for (const k of PLAYBACK_VALUE_FIELDS) {
+    if (out[k] === null) missingFields.push(k);
+    else interpolatedFields.push(k);
+  }
+  out.sampleKind = 'interpolated';
+  out.isInterpolated = true;
+  out.interpolatedFields = interpolatedFields;
+  out.missingFields = missingFields;
+  return out;
+}
+
+export function extractPlaybackEvents(trackOrParsed) {
+  const track = trackOrParsed && Array.isArray(trackOrParsed.frames)
+    ? trackOrParsed
+    : createPlaybackTrack(trackOrParsed);
+  const events = [];
+  const frames = track.frames || [];
+  if (frames.length > 0) {
+    events.push({ id: 'start', label: 'Başlangıç', timeS: frames[0].timeS, available: true, reason: null });
+    let maxTas = null;
+    let maxAoa = null;
+    let minVolt = null;
+    let maxEsc = null;
+    for (const f of frames) {
+      if (Number.isFinite(f.tasMs) && (!maxTas || f.tasMs > maxTas.val)) maxTas = { val: f.tasMs, timeS: f.timeS };
+      if (Number.isFinite(f.aoaDeg) && (!maxAoa || f.aoaDeg > maxAoa.val)) maxAoa = { val: f.aoaDeg, timeS: f.timeS };
+      if (Number.isFinite(f.packVoltageV) && f.packVoltageV > 0 && (!minVolt || f.packVoltageV < minVolt.val)) minVolt = { val: f.packVoltageV, timeS: f.timeS };
+      if (Number.isFinite(f.escTemp) && (!maxEsc || f.escTemp > maxEsc.val)) maxEsc = { val: f.escTemp, timeS: f.timeS };
+    }
+    if (maxTas) events.push({ id: 'max_tas', label: `Maks. Hız (${maxTas.val.toFixed(1)} m/s)`, timeS: maxTas.timeS, available: true, reason: null });
+    if (maxAoa) events.push({ id: 'max_aoa', label: `Maks. AoA (${maxAoa.val.toFixed(1)}°)`, timeS: maxAoa.timeS, available: true, reason: null });
+    if (minVolt) events.push({ id: 'min_voltage', label: `Min. Pil (${minVolt.val.toFixed(2)} V)`, timeS: minVolt.timeS, available: true, reason: null });
+    if (maxEsc && maxEsc.val > 0) events.push({ id: 'max_esc', label: `Maks. ESC (${maxEsc.val.toFixed(1)} °C)`, timeS: maxEsc.timeS, available: true, reason: null });
+    events.push({ id: 'end', label: 'Bitiş', timeS: frames[frames.length - 1].timeS, available: true, reason: null });
+  }
+  const db = track.debrief;
+  if (db && (db.kind || db.reason)) {
+    const label = db.kind === 'crash' ? `Kırım${db.reason ? ' (' + db.reason + ')' : ''}` : db.reason === 'soft' ? 'Yumuşak İniş' : 'Temas';
+    const hasTime = Number.isFinite(db.contactTime);
+    events.push({
+      id: 'contact',
+      label,
+      timeS: hasTime ? db.contactTime : null,
+      available: hasTime,
+      reason: hasTime ? null : 'Kayıtta olay zaman damgası eksik (contactTime yok).',
+    });
+  }
+  return events;
 }
 
 export class SessionRecorder {

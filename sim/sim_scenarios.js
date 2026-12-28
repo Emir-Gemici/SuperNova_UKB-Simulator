@@ -67,30 +67,53 @@ export function evaluateStallWarning(simState, { scenarioId = null } = {}) {
   const stalled = Boolean(status.stalled);
   const deepStall = !onGround && !crashed && Number(aero.deepStallFactor ?? 0) > 0.35;
 
-  let thrustAvailable;
-  if (
-    scenarioId === 'dead_stick' ||
-    fc.failsafe === true ||
-    fc.lostComms === true ||
-    fc.state === 10 ||
-    prop.batteryDepleted === true ||
-    dmg.battery === 'depleted'
-  ) {
-    thrustAvailable = false;
-  } else if (typeof prop.thrustAvailable === 'boolean') {
-    thrustAvailable = prop.thrustAvailable;
+  const fcState = Number.isFinite(Number(fc.state)) ? Number(fc.state) : null;
+  const fcStateName = typeof fc.stateName === 'string' ? fc.stateName : '';
+  const isFailsafe = fc.failsafe === true || fc.lostComms === true || fcState === 10 || fcStateName === 'FAILSAFE';
+  const isWaitingToDisarm = !isFailsafe && (fcState === 5 || fcStateName === 'WAITING_TO_DISARM');
+  const isDisarmed = !isFailsafe && !isWaitingToDisarm && (
+    fcState === 9 ||
+    fcStateName === 'DISARMED' ||
+    (fcState === null && fc.armed === false)
+  );
+  const fcLockedOut = isFailsafe || isWaitingToDisarm || isDisarmed || (fcState !== null && fcState >= 5);
+
+  let hardwareMotorsAvailable;
+  if (scenarioId === 'dead_stick' || prop.batteryDepleted === true || dmg.battery === 'depleted') {
+    hardwareMotorsAvailable = false;
   } else if (Array.isArray(prop.effectiveMotorFactors)) {
-    thrustAvailable = prop.effectiveMotorFactors.some(f => Number(f) > 0.001);
+    hardwareMotorsAvailable = prop.effectiveMotorFactors.some(f => Number(f) > 0.001);
   } else if (Array.isArray(prop.motorFactors)) {
     const count = prop.motorCount === 1 ? 1 : prop.motorFactors.length;
     const factorsOk = prop.motorFactors.slice(0, count).some(f => Number(f) > 0.001);
     const motorsDestroyed = prop.motorCount === 1
       ? (dmg.motorL !== undefined && dmg.motorL !== 'ok')
       : (dmg.motorL !== undefined && dmg.motorL !== 'ok' && dmg.motorR !== undefined && dmg.motorR !== 'ok');
-    thrustAvailable = factorsOk && !motorsDestroyed;
+    hardwareMotorsAvailable = factorsOk && !motorsDestroyed;
+  } else if (typeof prop.thrustAvailable === 'boolean') {
+    hardwareMotorsAvailable = prop.thrustAvailable;
+  } else {
+    hardwareMotorsAvailable = true;
+  }
+
+  let thrustAvailable;
+  if (fcLockedOut || !hardwareMotorsAvailable) {
+    thrustAvailable = false;
+  } else if (typeof prop.thrustAvailable === 'boolean') {
+    thrustAvailable = prop.thrustAvailable;
   } else {
     thrustAvailable = true;
   }
+
+  const powerLockReason = thrustAvailable
+    ? 'powered'
+    : (!hardwareMotorsAvailable || isFailsafe)
+      ? 'unpowered'
+      : isWaitingToDisarm
+        ? 'waiting_to_disarm'
+        : isDisarmed
+          ? 'disarmed'
+          : 'unpowered';
 
   if (onGround || crashed || (!stalled && !deepStall)) {
     return {
@@ -98,6 +121,7 @@ export function evaluateStallWarning(simState, { scenarioId = null } = {}) {
       kind: 'none',
       direction: 0,
       thrustAvailable,
+      powerLockReason,
       hudText: '',
       coachText: '',
     };
@@ -113,19 +137,37 @@ export function evaluateStallWarning(simState, { scenarioId = null } = {}) {
   let text;
   if (deepStall && direction >= 0) {
     kind = thrustAvailable ? 'deep_stall' : 'deep_stall_unpowered';
-    text = thrustAvailable
-      ? 'DERİN STALL (T-KUYRUK) — BURNU İNDİR + GAZ VER!'
-      : 'DERİN STALL (T-KUYRUK · MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!';
+    if (thrustAvailable) {
+      text = 'DERİN STALL (T-KUYRUK) — BURNU İNDİR + GAZ VER!';
+    } else if (powerLockReason === 'waiting_to_disarm') {
+      text = 'DERİN STALL (T-KUYRUK · GAZ KİLİDİ) — BURNU İNDİR (DISARM + GAZ %0)!';
+    } else if (powerLockReason === 'disarmed') {
+      text = 'DERİN STALL (T-KUYRUK · DISARMED) — BURNU İNDİR, SÜZÜLÜŞE DÖN!';
+    } else {
+      text = 'DERİN STALL (T-KUYRUK · MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!';
+    }
   } else if (direction < 0) {
     kind = thrustAvailable ? 'negative_powered' : 'negative_unpowered';
-    text = thrustAvailable
-      ? 'NEGATİF STALL UYARISI — İTİŞİ BIRAK / BURNU TOPLA + GAZ VER!'
-      : 'NEGATİF STALL (MOTORSUZ) — İTİŞİ BIRAK / BURNU TOPLA, SÜZÜLÜŞE DÖN!';
+    if (thrustAvailable) {
+      text = 'NEGATİF STALL UYARISI — İTİŞİ BIRAK / BURNU TOPLA + GAZ VER!';
+    } else if (powerLockReason === 'waiting_to_disarm') {
+      text = 'NEGATİF STALL UYARISI (GAZ KİLİDİ) — İTİŞİ BIRAK / BURNU TOPLA (DISARM + GAZ %0)!';
+    } else if (powerLockReason === 'disarmed') {
+      text = 'NEGATİF STALL UYARISI (DISARMED) — İTİŞİ BIRAK / BURNU TOPLA, SÜZÜLÜŞE DÖN!';
+    } else {
+      text = 'NEGATİF STALL UYARISI (MOTORSUZ) — İTİŞİ BIRAK / BURNU TOPLA, SÜZÜLÜŞE DÖN!';
+    }
   } else {
     kind = thrustAvailable ? 'positive_powered' : 'positive_unpowered';
-    text = thrustAvailable
-      ? 'STALL UYARISI — BURNU İNDİR + GAZ VER!'
-      : 'STALL UYARISI (MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!';
+    if (thrustAvailable) {
+      text = 'STALL UYARISI — BURNU İNDİR + GAZ VER!';
+    } else if (powerLockReason === 'waiting_to_disarm') {
+      text = 'STALL UYARISI (GAZ KİLİDİ) — BURNU İNDİR, SÜZÜLÜŞE DÖN (DISARM + GAZ %0)!';
+    } else if (powerLockReason === 'disarmed') {
+      text = 'STALL UYARISI (DISARMED) — BURNU İNDİR, SÜZÜLÜŞE DÖN!';
+    } else {
+      text = 'STALL UYARISI (MOTORSUZ) — BURNU İNDİR, SÜZÜLÜŞ HIZINA DÖN!';
+    }
   }
 
   return {
@@ -133,6 +175,7 @@ export function evaluateStallWarning(simState, { scenarioId = null } = {}) {
     kind,
     direction,
     thrustAvailable,
+    powerLockReason,
     hudText: text,
     coachText: text,
   };
