@@ -24,7 +24,7 @@ Sabit kanatlı İHA pilot eğitimi için donanım tabanlı fırçasız motor/bat
 - **Sürümlü Uçuş Oturumu & Uçuş İçi Olay Tekrarı:** `sim/sim_session.js` (`supernova.flight_session` `v1`) uçuş içi `input`, `source`, `wind`, `pause`, `realism`, `failures` ve `params` değişikliklerini etkin fizik tikinde kaydeder ve iki bağımsız süreçte bit-özdeş yeniden hesaplar; eski JSON/CSV dosyaları oynatım için okunur.
 - **Tek Kaynaklı Stall Uyarıları & `stall` Eğitim Rubriği:** Pozitif/negatif hücum açısı yönüne (`status.stallDir`) ve mevcut itkiye (`propulsion.thrustAvailable`, ör. motorsuz `dead_stick`) göre hem koç hem Canvas2D HUD aynı uyarıyı üretir (`evaluateStallWarning`); `stall` dersi `STALL_RECOVERY_CRITERIA` (`1.5 s` havada kararlılık, `|yatış| < 20°`, `Vz > 0.25 m/s`, `stallMargin > 3 m/s`, `< 60 m` irtifa kaybı & `≥ 80/100`) ile değerlendirilir.
 - **Çift-ESP32 Kablosuz Telemetri Köprüsü (`firmware_wifi/` & `imu_web.py wifi`):** Kilitli `plainFlightController/` referansına dokunmadan geliştirilen kablosuz mimari (`ESP32-S3-DevKitC-1 N16R8` + `ESP32-WROOM-32D` · `UartWifiRelay.ino`): S3 `GPIO39 (TX1)` → WROOM `GPIO16 (RX2)`, S3 `GPIO21 (RX1)` ← WROOM `GPIO17 (TX2)`, `500000 baud` 8N1, ortak ESC BEC `5.17 V` (`5V`/`GND`), SoftAP `SuperNova-FC` / `12345678`, TCP `192.168.4.1:14550`, `python imu_web.py wifi` (USB yokken otomatik geçiş). Ayrıntılar için bkz. [firmware_wifi/README.md](firmware_wifi/README.md).
-- **12 Sivil Pilotaj Dersi, 4 Harita, 2 Grafik Kipi & CAD Profilleri (`SuperNova v1` / `v2` / `v3`):** `classic` (korunan ilk harita), `modern`, `marmara_kulliye` ve `valley` haritaları; `advanced`/`simple` grafik kipi; `LOS`, `Chase`, `FPV` ve `Hangar` kameraları; fabrika `SuperNova` (`v1`) profiline ek olarak `SuperNova v2` (beyaz-siyah BWB kompozit · winglet · V-kuyruk) ve `SuperNova v3` (mat gri uzun menzil kompozit · ileri motor bomlu V-kuyruk) hazır profilleri ve prosedürel 3D WebGL2 CAD görünümleri.
+- **12 Sivil Pilotaj Dersi, 5 Harita, 2 Grafik Kipi & CAD Profilleri (`SuperNova v1` / `v2` / `v3`):** `classic` (korunan ilk harita), `modern`, `marmara_kulliye`, `valley` ve yerel veriyle açılan `rte_kulliyesi` (coğrafi referanslı kampüs modeli) haritaları; `advanced`/`simple` grafik kipi; `LOS`, `Chase`, `FPV` ve `Hangar` kameraları; fabrika `SuperNova` (`v1`) profiline ek olarak `SuperNova v2` (beyaz-siyah BWB kompozit · winglet · V-kuyruk) ve `SuperNova v3` (mat gri uzun menzil kompozit · ileri motor bomlu V-kuyruk) hazır profilleri ve prosedürel 3D WebGL2 CAD görünümleri.
 - **İtki Referans Kalibrasyonu, Pil Kimyaları & Güç Aktarma Limit Denetimi (`sim/sim_calibration.js`, `sim/sim_airframe_calc.js`):** İsteğe bağlı CSV/JSON üretici/tezgâh verisiyle `A_CALIBRATED` / `B_HYBRID` / `C_THEORETICAL` ayrımı, `LiPo` / `LiHV` / `Li-Ion` / `LiFePO4` hücre gerilim eğrileri ve Motor/ESC/Batarya C/PDB/BEC/Konnektör/Kablo sınır denetimi (`evaluatePowertrainLimits`).
 - **Doğrudan USB RC Kumanda (AT9S Pro / HID) & Tüm Sekmelerde `Algıla`:** Oyun kolundan (PS5 / Xbox) tamamen ayrık `USB RC Kumanda (AT9S Pro)` kaynağı ve kalibrasyon sekmesi (`CH1–CH4` çubuklar, `CH5` veya mandallı tek-çevrimli `SW1–SW8` ARM anahtarı, analog/unipolar ve çift-buton 3 konumlu uçuş modu, canlı `µs` kanal/anahtar göstergesi); USB RC, Oyun Kolu ve COM7 RC sekmelerinin tamamında tek tıkla `Algıla` ataması.
 - **Diğer PC'ler İçin Otomatik `sim_rtx.py` Fallback:** `pyserial` veya `imu_web.py` olmayan bilgisayarlarda `sim_rtx.py` otomatik olarak saf Python stdlib `sim_server.py` (aygıtsız sivil kip) ile başlar, `127.0.0.1` IPv4 doğrulaması yapar ve tanılama kaydını `server_launch.log` dosyasına yazar.
@@ -181,7 +181,7 @@ SuperNova donanımını (**uçmayan / motorsuz / servosuz**) statik sergide kıs
   - `sim_vehicle_audit.js` — SuperNova `62` girdilik parametre köken manifesti ve analitik/hold-out V&V yardımcıları.
   - `sim_calibration.js` — İsteğe bağlı motor/pervane referans veri ayrıştırıcı (CSV/JSON) ve `A_CALIBRATED`/`B_HYBRID`/`C_THEORETICAL` kalibrasyon motoru.
   - `sim_airframe_calc.js`, `sim_propulsion.js`, `sim_aero.js`, `sim_atmosphere.js`, `sim_gear.js`, `sim_realism.js`, `sim_physics.js`, `sim_airfield.js` — 6DOF RK4 uçuş fiziği, ilk ilkelerden donanım çözücü, 4 pil kimyası, bağımsız güç aktarma limit denetimi, 10 şeritli aerodinamik, Dryden türbülans ve zemin/bina teması.
-  - `sim_renderer.js` — Saf WebGL2 3B sahne (`T0`: `sim_physics.js` statik import'u yok), 4 harita (`classic` korunur), 2 grafik kipi (`advanced`/`simple`), 4 kamera, `SuperNova v1/v2/v3` görselleri ve tek kaynaklı stall HUD.
+  - `sim_renderer.js` — Saf WebGL2 3B sahne (`T0`: `sim_physics.js` ve `sim_session.js` statik import'u yok), 5 harita (`classic` korunur; `rte_kulliyesi` yerel veri gerektirir), 2 grafik kipi (`advanced`/`simple`), 4 kamera, `SuperNova v1/v2/v3` görselleri ve tek kaynaklı stall HUD.
   - `sim_scenarios.js` — 12 sivil pilotaj dersi (`CIVIL_SCENARIOS`), tek kaynaklı `evaluateStallWarning` ve `STALL_RECOVERY_CRITERIA`.
   - `sim_blackbox.js`, `sim_debrief.js`, `sim_controls.js`, `sim_controls_ui.js`, `sim_gamepad.js`, `sim_audio.js`, `sim_ui.js`, `sim_styles.css` — Kara kutu, debrief, USB RC (AT9S Pro) + Oyun Kolu + Klavye + COM7 RC kalibrasyonu, sentez ses ve arayüz.
   - `ukb_rc_ui.js` — Yalnızca referans GCS (`imu_web.py`) içinde yüklenen gerçek uçuş UKB yapılandırma paneli (sivil arşiv dışında).
@@ -190,14 +190,24 @@ SuperNova donanımını (**uçmayan / motorsuz / servosuz**) statik sergide kıs
 - `.gitignore` kapsamı — Derleme çıktıları (`build/`, `build_wifi/`, `firmware_wifi/**/build/`, `tmp/`), büyük video ve teslim çıktıları (`deliverables/`, `*.mp4`), kişisel çalışma klasörleri (`Edit/`, `YunusEmirGemici_*.pdf`) ve ikili ders teslim belgeleri (`Grup_13_*.{docx,pdf,pptx}`, `BLM3007*.docx`, `SuperNova_Malzeme_Listesi*.xlsx`) yerel diskte korunurken Git geçmişi temiz tutulur.
 - [firmware_wifi/README.md](firmware_wifi/README.md), [CIVIL_DISTRIBUTION.md](CIVIL_DISTRIBUTION.md), [PHYSICS_AUDIT.md](PHYSICS_AUDIT.md), [VALIDATION_REPORT.md](VALIDATION_REPORT.md), [TEST_INFRA.md](TEST_INFRA.md), [HANDOFF.md](HANDOFF.md) — Kablosuz firmware, sivil kapsam, mühendislik V&V, aday doğrulama, test runbook ve devir belgeleri.
 
+### RTE Külliyesi Coğrafi Referanslı Kampüs Modeli (`rte_kulliyesi`)
+
+`rte_kulliyesi` haritası, Öncelik 1 (izinli drone/yer fotoğrafları + GCP) ve Öncelik 2 (resmî vaziyet planı / mimari çizimler) kullanıcı verisi henüz sağlanmadığından **"dijital ikiz" değil, açık lisanslı verilerle üretilmiş "coğrafi referanslı kampüs modeli"** olarak sunulur (ayrıntılı denetim: [DIGITAL_TWIN_AUDIT.md](DIGITAL_TWIN_AUDIT.md), kaynak ve lisans kayıtları: [maps/rte_kulliyesi/SOURCES.md](maps/rte_kulliyesi/SOURCES.md)).
+
+- **Açık Lisanslı Veri Kaynakları:** OpenStreetMap (`ODbL`), AWS Terrain Tiles (Terrarium z14), EOX Sentinel-2 Cloudless 2024 (`CC BY 4.0`). Çalışma anında dış ağ isteği yapılmaz (`0` external request); Esri World Imagery, Google Maps/Earth ve Yandex kullanılmaz. Arayüzde `#simMapAttribution` ile kaynak atfı yalnız `rte_kulliyesi` haritasında görünür.
+- **Üretim ve Doğrulama Araçları (`scripts/`):** `fetch_rte_kulliyesi.py` (ham OSM/DEM/ortofoto indirme veya `--from-local`), `build_rte_campus.py` (`overrides.json` kalıcı bina düzeltme katmanı, chunk batching ve `data_manifest.json`), `build_rte_details.py` (cami, ağaç/prop instancing ve `911` katı silindirik engel çarpıştırıcısı), `eval_rte_ground_truth.py` (`ground_truth.json`, `INCOMPLETE_NO_GROUND_TRUTH`, `1.0 m` kabul eşiği ve `FAIL_PROVENANCE` kilidi), `import_rte_photogrammetry.py` (isteğe bağlı OBJ→ikili fotogrametri içe aktarıcı + yüz/plaka gizlilik bulanıklaştırma).
+- **Performans, Çarpışma ve Tekrarlanabilirlik (F4–F5):** 3 kademeli chunk arazi LOD (`3 / 6 / 12 m`) ve `simple` kip ayıklaması (`1920×1080` RTX 5080 `advanced` CamA `223` draw / `766.710` üçgen / `60.00 FPS`; `simple` CamA `195` draw / `625.321` üçgen / `60.00 FPS`; zayıf iGPU **ölçülmedi**); 5 noktalı gövde-zarfı bina/saçak/engel çarpışması; `data_manifest.json` (`rte-data-1`) sürüm + SHA-256 doğrulaması ile tarayıcıda bütünlük kontrolü ve iki taze Node sürecinde bit-özdeş RTE oturum yeniden hesaplama.
+- **Sivil Dağıtım Politikası (`civil_dist.py`):** `maps/rte_kulliyesi/` ikili/görüntü önbellekleri `.gitignore` ve 25 dosyalık mühürlü sivil dağıtım arşivi (`SuperNova_CivilSim_v2.0.zip`) **dışındadır**. Yerel üretim çalıştırılmadan `rte_kulliyesi` seçilirse simülatör uyarı verip güvenle `modern` haritada kalır.
+
 ### Güncel Doğrulanmış Test Özeti (`v2.0`)
 
 | Paket | Komut | Sonuç |
 |---|---|---|
-| **Node Birim, Saat, Oturum, Kalibrasyon & V&V** | `node --test --test-isolation=none sim\*.test.mjs` | **226/226 PASS** (`15` dosya) |
-| **Node 6DOF Fizik & Senaryo E2E** | `node tests\test_physics_e2e.mjs` · `node tests\test_scenarios_e2e.mjs` | **62/62** + **11/11 PASS** (**299/299** toplam Node) |
-| **Python Sivil Giriş, İzolasyon, GCS, Wi-Fi & API** | `test_field_launcher` (7), `test_civil_entrypoint_and_dist` (6), `test_e2e_fixture_isolation` (3), `test_rc_freshness` (6), `test_v11_lan_and_ukb` (11), `test_server_api` (19) | **52/52 PASS** (`cdn_violations=0`, `plainFlightController/` 88 dosya `0` değişiklik) |
-| **Tam Tarayıcı & Oynanış E2E** | `python tests\run_e2e.py --mode full --tier all` | **148/148 PASS** (`56` tarayıcı E2E dahil, RTX 5080 `60.0 FPS`, `max gap 16.8 ms`) |
+| **Node Birim, Saat, Oturum (F5 RTE dahil), Renderer (F4 dahil) & V&V** | `node --test --test-isolation=none sim\*.test.mjs` | **256/256 PASS** (`14` dosya) |
+| **Node 6DOF Fizik & Senaryo E2E** | `node tests\test_physics_e2e.mjs` · `node tests\test_scenarios_e2e.mjs` | **62/62** + **11/11 PASS** (**329/329** toplam Node) |
+| **Python RTE, Sivil Giriş, İzolasyon, GCS, Wi-Fi & API** | `test_rte_ground_truth` (6), `test_rte_overrides` (5), `test_rte_photogrammetry` (3), `test_civil_entrypoint_and_dist` (7), `test_server_api` (20), `test_field_launcher` (7), `test_e2e_fixture_isolation` (3), `test_rc_freshness` (6), `test_v11_lan_and_ukb` (11) | **68/68 PASS** (`0` dış URL, `plainFlightController/` 88 dosya `0` değişiklik) |
+| **Sivil Arşiv Mühür Doğrulaması** | `python civil_dist.py --output ...` · `--verify ...` | **PASS** (`25` dosya, `errors: []`, `rte` önbelleği hariç) |
+| **RTE Ground Truth Değerlendiricisi** | `python scripts/eval_rte_ground_truth.py` | **EXIT 0 · `INCOMPLETE_NO_GROUND_TRUTH`** (`0/16` CP, `0/12` BH beklemede; `0` eşleşmeyen hedef) |
 
 ---
 
@@ -231,10 +241,11 @@ python -B tests\bench_hardware_classes.py
 
 # 6) Opsiyonel: RTE Külliyesi çevrimdışı harita verilerini tek seferlik üret (.gitignore kapsamındadır)
 # Önkoşul (yalnızca scripts/ üretim araçları için; sim_server.py saf Python stdlib ile çalışır):
-pip install numpy pillow
+pip install numpy pillow scipy
 python scripts/fetch_rte_kulliyesi.py
 python scripts/build_rte_campus.py
 python scripts/build_rte_details.py
+python scripts/eval_rte_ground_truth.py
 ```
 
 Ayrıntılı ortam kurulumu, sandbox sınırları ve tam test akışı için bkz. [TEST_INFRA.md](TEST_INFRA.md).

@@ -40,6 +40,7 @@ Aygıtsız sivil kipte (`data-sim-mode="sim-only"`, `data-sim-scope="civil"`) ya
 - **Firmware kaynakları ve derleme çıktıları:** `plainFlightController/` kaynak ağacı ve `build/` altındaki `.bin`, `.elf`, `.map`, `flash_args`, `partitions.csv` dosyaları sivil simülasyon arşivine **kesinlikle dahil edilmez**.
 - **Gerçek UKB / GCS arayüzleri:** `imu_web.py`, `ukb_config.py`, `sim/ukb_rc_ui.js`, `imu_viewer.py` ve `read_imu.py` sivil dağıtım arşivinin dışındadır.
 - **Geliştirici ve test dosyaları:** `tests/`, `docs/`, `tools/`, `tmp/`, `sim/*.test.mjs`, `HANDOFF.md`, `TEST_INFRA.md` sivil dağıtım arşivine alınmaz.
+- **Harici büyük RTE Külliyesi harita verileri (`maps/rte_kulliyesi/`):** Arşivin küçük, deterministik (`25` dosya) ve ek Python bağımlılığı (`numpy`/`pillow`/`scipy`) olmadan çalışır kalması için `maps/rte_kulliyesi/` ikili/görüntü dosyaları mühürlü arşive **bilinçli olarak dahil edilmez**. Gömülü `4` harita (`classic`, `modern`, `marmara_kulliye`, `valley`) arşiv içinden kutudan çıktığı gibi çalışır; yerel üretim komutları (`python scripts/fetch_rte_kulliyesi.py`, `python scripts/build_rte_campus.py`, `python scripts/build_rte_details.py`) çalıştırılmadan `rte_kulliyesi` seçilirse simülatör uyarı verip güvenle `modern` haritada kalır.
 
 ---
 
@@ -54,6 +55,16 @@ Aygıtsız sivil kipte (`data-sim-mode="sim-only"`, `data-sim-scope="civil"`) ya
 | **CPU SwiftShader · `advanced`** | `p50≥20`, `max≤300 ms`, `|Δt|≤300 ms`, `p95_in≤120 ms` | `28.90 / 30.03` | `66.7 / 83.3 ms` | `+6.17 ms` (`60.12 Hz`) | `11.75 / 31.85 ms` | **GEÇTİ** |
 | **CPU SwiftShader · `simple`** *(düşük donanım önerisi)* | `p50≥20`, `max≤300 ms`, `|Δt|≤300 ms`, `p95_in≤120 ms` | `38.50 / 44.82` | `37.53 / 66.7 ms` | `+3.57 ms` (`60.07 Hz`) | `14.60 / 30.76 ms` | **GEÇTİ** |
 | **Düşük Güçlü iGPU Dizüstü / Mobil Tarayıcı** | `simple` üzerinde `p50≥30`, `max≤80 ms`, `glErr=0` | — | — | — | — | **AÇIK** (ayrı cihazda ölçülmedi) |
+
+### Ek: `rte_kulliyesi` `1920×1080` Yerel Veri Kıyaslaması (F6, RTX 5080 D3D11, VSync)
+
+| Kip / Kamera | FPS (`mean / p50`) | `p95 / max` Kare | Draw Call | Üçgen | Görünür Chunk (`LOD 0/1/2`) | Durum |
+|---|---|---|---|---|---|---|
+| **RTX 5080 · `advanced` · CamA (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `223` | `766,710` | `127` (`2 / 38 / 87`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
+| **RTX 5080 · `advanced` · CamB (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `170` | `756,717` | `90` (`7 / 31 / 52`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
+| **RTX 5080 · `simple` · CamA (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `195` | `625,321` | `127` (`0 / 19 / 108`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
+| **RTX 5080 · `simple` · CamB (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `142` | `604,172` | `90` (`2 / 17 / 71`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
+| **Düşük Güçlü iGPU · `simple`** | — | — | — | — | — | **AÇIK (ölçülmedi)** |
 
 ---
 

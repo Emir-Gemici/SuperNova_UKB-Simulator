@@ -302,3 +302,41 @@ Doğrulanmış sonuçlar =
   - eval_rte_ground_truth.py CRLF=0; plainFlightController/ diff=boş; \bv2\.[1-9]\b=0.
 Açık kalanlar / sıradaki adım = Öncelik 1/2 verisi ve bağımsız 15 CP + 10 BH saha/resmî ölçümü bekleniyor. F2 (overrides.json + geometri + Esri lisans kararı) ve commit ayrımı için kullanıcı onayı bekleniyor.
 ```
+
+```
+CHECKPOINT — 2026-12-29 (RTE Külliyesi F0–F6 Teslim Tamamlandı — Yerel Commit Zinciri)
+Çalışılan konum = O:\SuperNova\SuperNova_UKB-Simulator (dal: main; push yapılmadı).
+Adlandırma = Öncelik 1 (izinli drone/yer fotoğrafları + GCP) ve Öncelik 2 (resmî vaziyet planı / mimari çizimler) yok -> çıktı "coğrafi referanslı kampüs modeli"dir ("dijital ikiz" değil).
+Yerel commit zinciri (Emir-Gemici <yunusgemici2007@gmail.com>, push yok) =
+  - a81894a Baseline: RTE Kulliyesi campus visuals and pipeline prep (v2.0)
+  - f3bc217 F0: RTE Kulliyesi audit report (DIGITAL_TWIN_AUDIT.md)
+  - e466895 F1: RTE Kulliyesi ground-truth schema, evaluator, SOURCES.md and OSM attribution
+  - be25f79 F2: RTE Kulliyesi overrides.json, open EOX S2 ortho and geometry fixes
+  - 6f00fb0 F3: RTE Kulliyesi photogrammetry binary importer and visual shader refinement
+  - 0327508 F4: RTE Kulliyesi chunk terrain LOD, simple-mode culling and visual-aligned collision
+  - b9da445 F5: RTE Kulliyesi versioned SHA-256 data manifest and deterministic session recompute
+  - F6: kapanış commit'i (README.md, CIVIL_DISTRIBUTION.md, HANDOFF.md)
+Öne çıkan teslimatlar =
+  - Açık lisanslı veri: OSM (ODbL), AWS Terrain Tiles (Terrarium z14), EOX Sentinel-2 Cloudless 2024 (CC BY 4.0); Esri önbelleği silindi; Google/Yandex 0 kullanım; #simMapAttribution görünür.
+  - Veri & araçlar: maps/rte_kulliyesi/SOURCES.md, ground_truth.json (16 CP + 12 BH pending_measurement), overrides.json (10 kaynaklı düzeltme, Cem Evi -> SURROUNDING), eval_rte_ground_truth.py, import_rte_photogrammetry.py (OBJ->ikili + gizlilik bulanıklaştırma).
+  - F4: 3 kademeli chunk arazi LOD (3/6/12 m), simple kip ayıklama, 911 katı silindirik engel + saçak + visualTopY + 5 noktalı gövde-zarfı çarpışması.
+  - F5: data_manifest.json (rte-data-1, physicsDataSha256=4e75ab5eff0d44fdb133004576f7f60cfa8cd9dab9ddd5383736e69c6251fdf0), Python<->JS<->tarayıcı bit-özdeş eşleşme (tarayıcıda 96.2 ms), iki taze Node sürecinde bit-özdeş RTE yeniden hesaplama, sim_ui.js çalışma-anı bütünlük kontrolü.
+Doğrulanmış F6 test sonuçları =
+  - Offline veri hattı: fetch --from-local, build_rte_campus.py (145 draw / 151,836 bina + 31,855 yüzey üçgen, takeoffPad parking:w1342387203), build_rte_details.py (9,448 cami üçgeni, 911 engel), 3 --selftest -> hepsi exit 0.
+  - eval_rte_ground_truth.py -> EXIT 0, INCOMPLETE_NO_GROUND_TRUTH, 0/16 CP, 0/12 BH, 0 eşleşmeyen hedef.
+  - Node: sim/*.test.mjs 256/256 (14 dosya, F4 T36 + F5 live disk parity & 2-process proof dahil), test_physics_e2e.mjs 62/62, test_scenarios_e2e.mjs 11/11 -> toplam 329/329 PASS.
+  - Python unittest (9 paket): rte_ground_truth (6), rte_overrides (5), rte_photogrammetry (3), civil_entrypoint_and_dist (7), server_api (20), field_launcher (7), e2e_fixture_isolation (3), rc_freshness (6), v11_lan_and_ukb (11) -> toplam 68/68 OK.
+  - civil_dist.py round-trip: 25 dosya, archiveSha256=379ef7eb431cb4c7098cef98981065e00746cceb613d142664c10f45cc93d424, treeSha256=9a16dbd2a09d9ae0bdabbae41ee20d0a1f3bcc2d228dfd60040e879e2e85025d, ok=true, errors=[].
+  - Kırmızı çizgiler: plainFlightController/ diff=boş, \bv2\.[1-9]\b=0 eşleşme, sim_renderer.js statik sim_physics/sim_session import=0, sim/ içinde http(s)://=0, scripts/*.py CRLF=False, Esri/Google/Yandex=0.
+Performans (1920x1080 RTX 5080 D3D11, VSync tavanı, 0 hata, 0 dış ağ) =
+  - F0 -> F6 advanced CamA: 247 draw / 1,663,923 tris -> 223 draw / 766,710 tris (-53.9% tris), 60.00 avg FPS (p95=16.8 ms), lod0=2/lod1=38/lod2=87.
+  - F0 -> F6 advanced CamB: 170 draw / 756,717 tris, 60.00 avg FPS (p95=16.8 ms), lod0=7/lod1=31/lod2=52.
+  - F0 -> F6 simple CamA: 247 draw / 1,663,923 tris -> 195 draw / 625,321 tris (-62.4% tris), 60.00 avg FPS (p95=16.8 ms), lod0=0/lod1=19/lod2=108.
+  - F0 -> F6 simple CamB: 142 draw / 604,172 tris, 60.00 avg FPS (p95=16.8 ms), lod0=2/lod1=17/lod2=71.
+  - Ekran görüntüleri: C:\Users\yunus\.gemini\antigravity-cli\brain\1e8df61c-b828-44fa-a5ca-e7af38693e3b\rte_f6_final\camA..E.png (+ bench_summary.json).
+Açık bırakılan kalemler =
+  - Zayıf iGPU / mobil cihaz performansı: ölçülmedi.
+  - ground_truth.json: 16 CP + 12 BH pending_measurement (INCOMPLETE_NO_GROUND_TRUTH); yatay RMSE ve bina yüksekliği hatası <= 1.0 m kabul kriteri bağımsız ölçüm gelince değerlendirilebilir.
+  - Gerçek "dijital ikiz" sınıfına geçiş için Öncelik 1 (izinli drone/yer fotoğrafları + GCP) veya Öncelik 2 (resmî vaziyet planı / mimari çizimler) kullanıcı verisi gereklidir.
+  - w1554439698 ("Cami İnşaatı") OSM'de footprint'siz olduğundan uydurma bina eklenmedi.
+```
