@@ -3,14 +3,67 @@
   "schemaVersion": 1,
   "mapId": "RTE_KULLIYESI",
   "engineVersion": "v2.0",
-  "description": "Bina bazında kalıcı, kaynak alanlı elle düzeltme katmanı (F2). scripts/build_rte_campus.py yeniden çalıştırıldığında bu düzeltmeler korunur. Uydurma bina, ad, koordinat veya ölçü eklenmez.",
+  "description": "Bina bazında kalıcı, kaynak alanlı elle düzeltme katmanı (F2). scripts/build_rte_campus.py yeniden çalıştırıldığında bu düzeltmeler korunur. Gerçek OSM parseli/bina kaydı olmayan eklemeler açıkça 'estimated_from_layout' güven etiketiyle 'injectedBuildings' altında belgelenir.",
   "constructionNotes": [
     {
       "osmId": "w1554439698",
       "name": "Cami İnşaatı",
-      "osmTags": { "landuse": "construction", "construction": "religous" },
-      "status": "excluded_no_building_footprint",
-      "note": "OSM kaydında building=* etiketi bulunmadığından uydurma ayak izi üretilmez; güncel resmi plan veya saha ölçümü sağlandığında bu dosyaya eklenecektir."
+      "osmTags": {
+        "landuse": "construction",
+        "construction": "religous"
+      },
+      "status": "injected_from_hassa_masterplan_estimate",
+      "note": "Gerçek OSM parsel poligonu w1554439698 (9,556 m²) içine kıble hizalı (151.93°) tahmini Külliye Camii (harim + avlulu revak + şadırvan + 4 minare) yerleştirilmiştir. Kesin mimari çizim veya saha ölçümü geldiğinde güncellenecektir."
+    },
+    {
+      "osmId": "w1315495923",
+      "name": "Millî Teknoloji Atölyesi (TH4)",
+      "status": "verified_official_tubitak_mta360_gps",
+      "note": "Resmi TÜBİTAK MTA360 API (mta360-backend.tubitak.gov.tr) GPS pini (40.9596281, 29.1337507 -> ENU (14.19, -6.00)) ve Marunlu TH3/TH4 harita eşleşmesi ile gerçek konum TH4 Hangarı (w1315495923, 61.1×27.3 m = 1,669 m²; 510 m² kapalı MTA bölgesi) olarak doğrulandı. Kırmızı tuğla duvar + çinko kenet alın/çatı + dış tabela/kurumsal plakalar resmi TÜBİTAK kapak fotoğrafından alındı. r18043735.._2 ise İTAM araştırma merkezi sırasıdır."
+    },
+    {
+      "osmId": "w1300093034..w1300093037",
+      "name": "Yurt İnşaatı (KYK / 16997 ada 19 parsel)",
+      "status": "estimated_construction_state",
+      "note": "Kuzeybatıdaki 10 OSM building=dormitory bloğunun doğu ucundaki 4 blok ve güneydeki 3 building=construction bloğu (w1383856194, w1383856195, w1415527482) aktif betonarme yurt inşaatı (CONSTRUCTION_YURT) olarak modellenmiştir. Kesin parsel sınırı için resmi TKGM kadastro doğrulaması beklenmektedir."
+    }
+  ],
+  "injectedBuildings": [
+    {
+      "id": "kulliye_camii_harim",
+      "parcelOsmId": "w1554439698",
+      "name": "Külliye Camii (İnşaat)",
+      "preset": "MOSQUE",
+      "role": "MOSQUE_HARIM",
+      "roofShape": "flat",
+      "centerXZ": [54.53, -190.88],
+      "qiblaAzimuthDeg": 151.93,
+      "lengthAlongQiblaM": 40.0,
+      "widthM": 54.0,
+      "heightM": 15.0,
+      "skirtFloorMaxY": 3.5,
+      "source": "osm_parcel_w1554439698_hassa_masterplan_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Hassa Mimarlık / YİKOB ihalesi ve real_9.jpg referansıyla kıble hizalı (151.93°) harim kütlesi; parsel w1554439698 kenarlarından >= 3.23 m içeride."
+    },
+    {
+      "id": "kulliye_camii_avlu",
+      "parcelOsmId": "w1554439698",
+      "name": null,
+      "preset": "MOSQUE",
+      "role": "MOSQUE_AVLU",
+      "roofShape": "flat",
+      "centerXZ": [37.59, -222.65],
+      "qiblaAzimuthDeg": 151.93,
+      "lengthAlongQiblaM": 32.0,
+      "widthM": 54.0,
+      "innerLengthM": 18.0,
+      "innerWidthM": 38.0,
+      "heightM": 7.5,
+      "skirtFloorMaxY": 3.5,
+      "source": "osm_parcel_w1554439698_hassa_masterplan_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Harime bitişik revaklı avlu kütlesi (açık orta avlu boşluğu + merkezi şadırvan); parsel w1554439698 kenarlarından >= 3.12 m içeride."
     }
   ],
   "buildings": {
@@ -22,19 +75,17 @@
       "notes": "Cem Evi kaydı ad/etiket sezgisi nedeniyle yanlışlıkla MOSQUE sınıfına düşüp cami kubbesi/minaresi alıyordu; çevre yapı (düz çatı) olarak düzeltildi."
     },
     "r18072762": {
+      "name": "Merkezi Yemekhane & Kütüphane",
       "preset": "ADMIN_GLASS",
-      "levels": 3.0,
+      "levels": 4.0,
+      "heightM": 15.2,
       "roofShape": "cantilever_flat",
-      "source": "visual_audit_estimate",
-      "confidence": "visual_audit_estimate",
-      "notes": "Yemekhane (OSM type=construction, kat etiketi yok -> 3 kat / 11.4 m tahmin)."
-    },
-    "w684465694": {
-      "preset": "ADMIN_GLASS",
-      "roofShape": "cantilever_flat",
-      "source": "osm_verified",
-      "confidence": "osm_verified",
-      "notes": "Marmara Üniversitesi Prof. Dr. Asaf Ataseven Hastanesi (OSM type=hospital)."
+      "buildingCode": "YEMEKHANE",
+      "codeSubtitle": "ÖĞRENCİ MERKEZİ",
+      "codeStyle": "yemekhane",
+      "source": "official_marmara_yem_photos_estimate",
+      "confidence": "verified_official_source",
+      "notes": "yem_1.jpg ve real_9.jpg: 4 katlı (podyum + geri çekilmiş 2. kat koyu cam kolonatlı galeri + 2 konsollu üst kat, 15.2 m), sıcak bal-traverten duvarlar, parlak fildişi kornişler, yeşil çatı + 11 cam ışıklık."
     },
     "w1041524140": {
       "preset": "FACULTY_MODERN",
@@ -42,21 +93,12 @@
       "confidence": "osm_verified",
       "notes": "Mühendislik Fakültesi M5 (OSM type=yes, building:levels=3)."
     },
-    "w1041524136": {
-      "preset": "FACULTY_MODERN",
-      "source": "osm_verified",
-      "confidence": "osm_verified",
-      "notes": "Teknoloji Fakültesi T2 (OSM type=yes, building:levels=2)."
-    },
-    "w1041524137": {
-      "preset": "FACULTY_MODERN",
-      "source": "osm_verified",
-      "confidence": "osm_verified",
-      "notes": "Teknoloji Fakültesi T4 (OSM type=yes, building:levels=2)."
-    },
     "w1315895026": {
       "preset": "FACULTY_MODERN",
       "preserveOsmLevels": true,
+      "buildingCode": "M1",
+      "codeSubtitle": "MÜHENDİSLİK FAK.",
+      "codeStyle": "eng",
       "source": "osm_levels_tag",
       "confidence": "osm_levels_tag",
       "notes": "M1 kanadı gerçek OSM building:levels=5 (19.0 m) değeri 15.2 m tavanına kırpılmadan korunur."
@@ -64,9 +106,561 @@
     "w1316170946": {
       "preset": "FACULTY_MODERN",
       "preserveOsmLevels": true,
+      "buildingCode": "M2",
+      "codeSubtitle": "MÜHENDİSLİK FAK.",
+      "codeStyle": "eng",
       "source": "osm_levels_tag",
       "confidence": "osm_levels_tag",
       "notes": "M2 kanadı gerçek OSM building:levels=5 (19.0 m) değeri 15.2 m tavanına kırpılmadan korunur."
+    },
+    "w1316170947": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "M3",
+      "codeSubtitle": "MÜHENDİSLİK FAK.",
+      "codeStyle": "eng",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Mühendislik Fakültesi M3 kanadı (Marunlu & OSM doğrulaması)."
+    },
+    "w1316170948": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "M4",
+      "codeSubtitle": "MÜHENDİSLİK FAK.",
+      "codeStyle": "eng",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Mühendislik Fakültesi M4 kanadı (Marunlu & OSM doğrulaması)."
+    },
+    "w1316170949": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "M5",
+      "codeSubtitle": "MÜHENDİSLİK FAK.",
+      "codeStyle": "eng",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Mühendislik Fakültesi M5 kanadı (Marunlu & OSM doğrulaması)."
+    },
+    "w1316170953": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "A1",
+      "codeSubtitle": "EĞİTİM FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Atatürk Eğitim Fakültesi A1 kanadı."
+    },
+    "w1316170952": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "A2",
+      "codeSubtitle": "EĞİTİM FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Atatürk Eğitim Fakültesi A2 kanadı."
+    },
+    "w1316170951": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "A3",
+      "codeSubtitle": "EĞİTİM FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Atatürk Eğitim Fakültesi A3 kanadı."
+    },
+    "w1316170954": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "A4",
+      "codeSubtitle": "EĞİTİM FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Atatürk Eğitim Fakültesi A4 kanadı."
+    },
+    "w1316170950": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "A5",
+      "codeSubtitle": "EĞİTİM FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Atatürk Eğitim Fakültesi A5 kanadı."
+    },
+    "w1316117807": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "K1",
+      "codeSubtitle": "İKTİSAT FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "İktisat Fakültesi K1 kanadı."
+    },
+    "w1316117808": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "K2",
+      "codeSubtitle": "İKTİSAT FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "İktisat Fakültesi K2 kanadı."
+    },
+    "w1316170958": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "I1",
+      "codeSubtitle": "İŞLETME FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "İşletme Fakültesi I1 kanadı."
+    },
+    "w1316170955": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "I2",
+      "codeSubtitle": "İŞLETME FAK.",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "İşletme Fakültesi I2 kanadı."
+    },
+    "w1316170957": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "S1",
+      "codeSubtitle": "SİYASAL BİLGİLER",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Siyasal Bilgiler Fakültesi S1 kanadı."
+    },
+    "w1316170956": {
+      "preset": "FACULTY_MODERN",
+      "buildingCode": "B1",
+      "codeSubtitle": "FİNANSAL BİLİMLER",
+      "codeStyle": "faculty",
+      "source": "osm_verified_marunlu",
+      "confidence": "verified_official_source",
+      "notes": "Finansal Bilimler Fakültesi B1 kanadı."
+    },
+    "w1041524152": {
+      "preset": "FACULTY_TECH",
+      "source": "osm_verified_real4",
+      "confidence": "verified_osm",
+      "notes": "Teknoloji Fakültesi Mekatronik (T1/T3 podyum) — sıcak bej/kum traverten (real_4.jpg)."
+    },
+    "w1317068723": {
+      "preset": "FACULTY_TECH",
+      "heightM": 15.2,
+      "buildingCode": "T1",
+      "codeSubtitle": "TEKNOLOJİ FAK.",
+      "codeStyle": "tech",
+      "source": "osm_verified_real4",
+      "confidence": "estimated_from_layout",
+      "notes": "Teknoloji Fakültesi Mekatronik U-avlu kanadı (~4 kat, 15.2 m, sıcak traverten)."
+    },
+    "w1041524136": {
+      "preset": "FACULTY_TECH",
+      "source": "osm_verified_real4",
+      "confidence": "verified_osm",
+      "notes": "Teknoloji Fakültesi T2 podyum — sıcak bej/kum traverten (real_4.jpg)."
+    },
+    "w1317068721": {
+      "preset": "FACULTY_TECH",
+      "heightM": 15.2,
+      "buildingCode": "T2",
+      "codeSubtitle": "TEKNOLOJİ FAK.",
+      "codeStyle": "tech",
+      "source": "real4_real9_visual_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Teknoloji Fakültesi T2 U-avlu kanadı (~4 kat, 15.2 m, OSM L=2 podyumdan ayrılmış)."
+    },
+    "w1041524137": {
+      "preset": "FACULTY_TECH",
+      "source": "osm_verified_real4",
+      "confidence": "verified_osm",
+      "notes": "Teknoloji Fakültesi T4 podyum — sıcak bej/kum traverten (real_4.jpg)."
+    },
+    "w1317068724": {
+      "preset": "FACULTY_TECH",
+      "heightM": 14.5,
+      "buildingCode": "T4",
+      "codeSubtitle": "TEKNOLOJİ FAK.",
+      "codeStyle": "tech",
+      "source": "real4_real9_visual_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Teknoloji Fakültesi T4 U-avlu kanadı (~4 kat, 14.5 m, real_4.jpg)."
+    },
+    "w1041524138": {
+      "preset": "FACULTY_TECH",
+      "source": "real4_real9_visual_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Teknoloji Fakültesi adsız avlulu blok (T1/T3) — sıcak bej/kum traverten."
+    },
+    "w1317068722": {
+      "name": "Teknoloji Fakültesi (T1–T4)",
+      "preset": "FACULTY_TECH",
+      "heightM": 15.2,
+      "buildingCode": "T3",
+      "codeSubtitle": "TEKNOLOJİ FAK.",
+      "codeStyle": "tech",
+      "source": "real4_real9_visual_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Teknoloji Fakültesi adsız U-avlu kanadı (~4 kat, 15.2 m)."
+    },
+    "r18043735_2": {
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "ridgeAxisXZ": [-0.6879, 0.7259],
+      "overhangPosV": 0.0,
+      "overhangNegV": 0.55,
+      "source": "osm_th_row_vali3",
+      "confidence": "estimated_from_layout",
+      "notes": "3'lü TH atölye hangarı sırası batı bölmesi (vali_3.jpg alt kısım): eğimli kenet metal beşik çatı (saçak 9.0 m, mahya 11.8 m); ortak duvar tarafı sıfır taşma."
+    },
+    "r18043735_1": {
+      "name": "İTAM (İstanbul Tekstil Araştırmaları Merkezi)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "ridgeAxisXZ": [-0.6879, 0.7259],
+      "overhangPosV": 0.0,
+      "overhangNegV": 0.0,
+      "buildingCode": "İTAM",
+      "codeSubtitle": "ARAŞTIRMA MERKEZİ",
+      "codeStyle": "research",
+      "source": "osm_itam_poi_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "3'lü İTAM araştırma merkezi hangarı orta bölmesi (n13344126114 İTAM düğümü ve Marunlu haritası ile doğrulandı): ortak eksende hizalı beşik çatı (saçak 9.0 m, mahya 11.8 m); her iki ortak duvar tarafı sıfır taşma."
+    },
+    "r18043735": {
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "ridgeAxisXZ": [-0.6879, 0.7259],
+      "overhangPosV": 0.55,
+      "overhangNegV": 0.0,
+      "source": "osm_itam_poi_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "3'lü İTAM araştırma merkezi hangarı doğu bölmesi (önceki tahmini MTA etiketi gerçek TÜBİTAK GPS piniyle w1315495923 TH4 binasına taşındı; saçak 9.0 m, mahya 11.8 m); ortak duvar tarafı sıfır taşma."
+    },
+    "w1315495925": {
+      "name": "NBUAM (Nanoteknoloji ve Biyomalzemeler Merkezi)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "NBUAM",
+      "codeSubtitle": "ARAŞTIRMA MERKEZİ",
+      "codeStyle": "research",
+      "source": "osm_nabuam_poi_vali3",
+      "confidence": "verified_osm",
+      "notes": "n13344126115 NABUAM düğümüne komşu 4. ayrık araştırma hangarı (vali_3.jpg)."
+    },
+    "w1315495924": {
+      "name": "Teknoloji Hangarı (TH1)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "TH1",
+      "codeSubtitle": "TEKNOLOJİ HANGARI",
+      "codeStyle": "hangar",
+      "source": "osm_th_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Teknoloji Fakültesi TH1 atölye hangarı (beşik metal çatı)."
+    },
+    "w1134215292": {
+      "name": "Teknoloji Hangarları (TH3)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "TH3",
+      "codeSubtitle": "TEKNOLOJİ HANGARI",
+      "codeStyle": "hangar",
+      "source": "osm_th_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Teknoloji Fakültesi TH3 atölye hangarı — TH4 Millî Teknoloji Atölyesi'nin paralel ikiz binası (beşik metal çatı)."
+    },
+    "w1315495923": {
+      "name": "Millî Teknoloji Atölyesi (TH4)",
+      "preset": "MTA_HANGAR",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.0,
+      "roofShape": "gable",
+      "source": "tubitak_mta360_api_40.959628_29.133751_marunlu_th4",
+      "confidence": "verified_official_source",
+      "notes": "Resmi TÜBİTAK MTA360 GPS pini (40.9596281, 29.1337507 -> ENU (14.19, -6.00), KD giriş duvarına 6.39 m) ile doğrulanan TH4 Hangarı (61.1×27.3 m = 1,669 m², 510 m² kapalı Millî Teknoloji Atölyesi alanı). Kırmızı tuğla duvar + çinko-gri kenet alın/çatı + dış ve çatı üstü logo/tabelalar resmi TÜBİTAK kapak fotoğrafı ve kurumsal kimlik kılavuzuna göre modellenmiştir."
+    },
+    "w1041524139": {
+      "name": "Tekstil Mühendisliği Atölyesi (TH5)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "TH5",
+      "codeSubtitle": "TEKSTİL ATÖLYESİ",
+      "codeStyle": "hangar",
+      "source": "osm_th_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Teknoloji Fakültesi Tekstil Mühendisliği Atölyesi (TH5, beşik metal çatı)."
+    },
+    "w1041524151": {
+      "name": "Makine Mühendisliği Atölyesi (TH2)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "TH2",
+      "codeSubtitle": "MAKİNE ATÖLYESİ",
+      "codeStyle": "hangar",
+      "source": "osm_th_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Teknoloji Fakültesi Makine Mühendisliği Atölyesi (TH2, beşik metal çatı)."
+    },
+    "w1085198661": {
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "source": "osm_workshop_footprint_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Teknoloji bölgesi dikdörtgen atölye salonu (beşik metal çatı)."
+    },
+    "w1134215287": {
+      "name": "Mühendislik Atölyesi (MH1)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "MH1",
+      "codeSubtitle": "MÜHENDİSLİK HANGARI",
+      "codeStyle": "hangar",
+      "source": "osm_mh_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Mühendislik Fakültesi Atölyesi MH1 (Çevre Müh. laboratuvarları, beşik metal çatı)."
+    },
+    "w1134215295": {
+      "name": "Mühendislik Atölyesi (MH2)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "MH2",
+      "codeSubtitle": "MÜHENDİSLİK HANGARI",
+      "codeStyle": "hangar",
+      "source": "osm_mh_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Mühendislik Fakültesi Atölyesi MH2 (Metalurji laboratuvarı, beşik metal çatı)."
+    },
+    "w1315895038": {
+      "name": "Mühendislik Atölyesi (MH3)",
+      "preset": "HANGAR_WORKSHOP",
+      "heightM": 9.0,
+      "ridgeRiseM": 2.8,
+      "roofShape": "gable",
+      "buildingCode": "MH3",
+      "codeSubtitle": "MÜHENDİSLİK HANGARI",
+      "codeStyle": "hangar",
+      "source": "osm_mh_marunlu_verified",
+      "confidence": "verified_official_source",
+      "notes": "Mühendislik Fakültesi Atölyesi MH3 (beşik metal çatı)."
+    },
+    "w1454148399": {
+      "preset": "UTILITY",
+      "heightM": 4.2,
+      "roofShape": "flat",
+      "source": "osm_layout_audit",
+      "confidence": "estimated_from_layout",
+      "notes": "Siyasal kuzeyi dar servis/sundurma şeridi (9.9x36.7 m)."
+    },
+    "w1454148400": {
+      "preset": "UTILITY",
+      "heightM": 4.2,
+      "roofShape": "flat",
+      "source": "osm_layout_audit",
+      "confidence": "estimated_from_layout",
+      "notes": "Siyasal kuzeyi dar servis/sundurma şeridi (9.9x36.7 m)."
+    },
+    "w1454148401": {
+      "preset": "UTILITY",
+      "heightM": 4.2,
+      "roofShape": "flat",
+      "source": "osm_layout_audit",
+      "confidence": "estimated_from_layout",
+      "notes": "Siyasal kuzeyi dar servis/sundurma şeridi (9.9x36.7 m)."
+    },
+    "w1454148402": {
+      "preset": "UTILITY",
+      "heightM": 4.2,
+      "roofShape": "flat",
+      "source": "osm_layout_audit",
+      "confidence": "estimated_from_layout",
+      "notes": "Siyasal kuzeyi dar servis/sundurma şeridi (9.9x36.7 m)."
+    },
+    "w1454148403": {
+      "preset": "UTILITY",
+      "heightM": 4.2,
+      "roofShape": "flat",
+      "source": "osm_layout_audit",
+      "confidence": "estimated_from_layout",
+      "notes": "Siyasal kuzeybatısı dar servis/sundurma yapısı."
+    },
+    "w1323583007": {
+      "preset": "UTILITY",
+      "heightM": 5.0,
+      "roofShape": "flat",
+      "source": "osm_layout_audit",
+      "confidence": "estimated_from_layout",
+      "notes": "AEF/Siyasal batısı teknik/yardımcı depo salonu."
+    },
+    "r9495751": {
+      "preset": "HEALTH_CHECKER",
+      "roofShape": "flat",
+      "source": "osm_verified_real8",
+      "confidence": "verified_official_source",
+      "notes": "Marmara Üniversitesi Tıp Fakültesi — beyaz kompozit + turkuaz/yeşil dama cephe (real_8.jpg)."
+    },
+    "w684465683": {
+      "preset": "HEALTH_CHECKER",
+      "roofShape": "flat",
+      "source": "osm_verified_real8",
+      "confidence": "verified_official_source",
+      "notes": "Marmara Üniversitesi Diş Hekimliği Fakültesi — Sağlık Kampüsü dama cephe."
+    },
+    "w684465689": {
+      "preset": "HEALTH_CHECKER",
+      "roofShape": "flat",
+      "source": "osm_verified_real8",
+      "confidence": "verified_official_source",
+      "notes": "Marmara Üniversitesi Hemşirelik Fakültesi — Sağlık Kampüsü dama cephe."
+    },
+    "w684465690": {
+      "preset": "HEALTH_CHECKER",
+      "roofShape": "flat",
+      "source": "osm_verified_real8",
+      "confidence": "estimated_from_layout",
+      "notes": "Sağlık Kampüsü Eczacılık / fakülte bloğu — dama cephe."
+    },
+    "w684465694": {
+      "preset": "HEALTH_CHECKER",
+      "roofShape": "flat",
+      "source": "osm_verified_real8",
+      "confidence": "verified_official_source",
+      "notes": "Marmara Üniversitesi Prof. Dr. Asaf Ataseven Hastanesi — Sağlık Kampüsü dama cephe (22.8 m)."
+    },
+    "w684465698": {
+      "preset": "HEALTH_CHECKER",
+      "roofShape": "flat",
+      "source": "osm_verified_real8",
+      "confidence": "verified_official_source",
+      "notes": "Marmara Üniversitesi Gastroenteroloji Enstitüsü — Sağlık Kampüsü dama cephe."
+    },
+    "w1300093028": {
+      "preset": "DORMITORY",
+      "heightM": 26.6,
+      "roofShape": "flat",
+      "source": "osm_dormitory_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Kuzeybatı yurt bloğu (7 kat / 26.6 m, temiz konut parapeti)."
+    },
+    "w1300093029": {
+      "preset": "DORMITORY",
+      "heightM": 26.6,
+      "roofShape": "flat",
+      "source": "osm_dormitory_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Kuzeybatı yurt bloğu (7 kat / 26.6 m)."
+    },
+    "w1300093030": {
+      "preset": "DORMITORY",
+      "heightM": 26.6,
+      "roofShape": "flat",
+      "source": "osm_dormitory_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Kuzeybatı yurt bloğu (7 kat / 26.6 m)."
+    },
+    "w1300093031": {
+      "preset": "DORMITORY",
+      "heightM": 26.6,
+      "roofShape": "flat",
+      "source": "osm_dormitory_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Kuzeybatı yurt bloğu (7 kat / 26.6 m)."
+    },
+    "w1300093032": {
+      "preset": "DORMITORY",
+      "heightM": 26.6,
+      "roofShape": "flat",
+      "source": "osm_dormitory_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Kuzeybatı yurt bloğu (7 kat / 26.6 m)."
+    },
+    "w1300093033": {
+      "preset": "DORMITORY",
+      "heightM": 26.6,
+      "roofShape": "flat",
+      "source": "osm_dormitory_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Kuzeybatı yurt bloğu (7 kat / 26.6 m)."
+    },
+    "w1300093034": {
+      "name": "Yurt İnşaatı (KYK)",
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 19.0,
+      "roofShape": "flat",
+      "source": "gsb_16997_ada_19_parsel_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Aktif yurt inşaatı (betonarme kaba yapı, 5 kat kademeli)."
+    },
+    "w1300093035": {
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 15.2,
+      "roofShape": "flat",
+      "source": "gsb_16997_ada_19_parsel_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Aktif yurt inşaatı (betonarme kaba yapı, 4 kat kademeli)."
+    },
+    "w1300093036": {
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 22.8,
+      "roofShape": "flat",
+      "source": "gsb_16997_ada_19_parsel_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Aktif yurt inşaatı (betonarme kaba yapı, 6 kat kademeli)."
+    },
+    "w1300093037": {
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 19.0,
+      "roofShape": "flat",
+      "source": "gsb_16997_ada_19_parsel_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Aktif yurt inşaatı (betonarme kaba yapı, 5 kat kademeli)."
+    },
+    "w1383856194": {
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 19.0,
+      "roofShape": "flat",
+      "source": "osm_construction_basibuyuk_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Güney Başıbüyük Tıp/16997 ada çevresi aktif inşaat bloğu (5 kat)."
+    },
+    "w1383856195": {
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 15.2,
+      "roofShape": "flat",
+      "source": "osm_construction_basibuyuk_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Güney Başıbüyük Tıp/16997 ada çevresi aktif inşaat bloğu (4 kat)."
+    },
+    "w1415527482": {
+      "preset": "CONSTRUCTION_YURT",
+      "heightM": 22.8,
+      "roofShape": "flat",
+      "source": "osm_construction_basibuyuk_estimate",
+      "confidence": "estimated_from_layout",
+      "notes": "Güney Başıbüyük Tıp/16997 ada çevresi aktif inşaat bloğu (6 kat)."
     },
     "w1134215291": {
       "preset": "UTILITY",

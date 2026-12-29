@@ -71,6 +71,36 @@ PRESET_PALETTES: dict[str, dict[str, tuple[float, float, float]]] = {
         "roof": (0.62, 0.37, 0.28),
         "skirt": (0.50, 0.47, 0.43),
     },
+    "FACULTY_TECH": {
+        "wall": (0.84, 0.77, 0.65),
+        "roof": (0.68, 0.69, 0.71),
+        "skirt": (0.45, 0.42, 0.37),
+    },
+    "HANGAR_WORKSHOP": {
+        "wall": (0.90, 0.89, 0.86),
+        "roof": (0.42, 0.47, 0.50),
+        "skirt": (0.36, 0.38, 0.41),
+    },
+    "MTA_HANGAR": {
+        "wall": (0.58, 0.29, 0.21),
+        "roof": (0.53, 0.56, 0.58),
+        "skirt": (0.26, 0.28, 0.31),
+    },
+    "HEALTH_CHECKER": {
+        "wall": (0.92, 0.94, 0.95),
+        "roof": (0.76, 0.79, 0.82),
+        "skirt": (0.50, 0.53, 0.56),
+    },
+    "DORMITORY": {
+        "wall": (0.88, 0.85, 0.79),
+        "roof": (0.70, 0.67, 0.62),
+        "skirt": (0.48, 0.46, 0.43),
+    },
+    "CONSTRUCTION_YURT": {
+        "wall": (0.62, 0.62, 0.60),
+        "roof": (0.58, 0.58, 0.56),
+        "skirt": (0.46, 0.46, 0.44),
+    },
 }
 
 SURROUNDING_WALL_PALETTES: tuple[tuple[float, float, float], ...] = (
@@ -949,17 +979,623 @@ def _try_outset_ring_xz(
     return None
 
 
+def _footprint_obb_xz(outer: list[tuple[float, float]]) -> tuple[float, float, float, float, float, float, float, float]:
+    """Return (cx, cz, ux, uz, vx, vz, half_u, half_v) aligned to PCA long axis of footprint."""
+    cx = sum(p[0] for p in outer) / len(outer)
+    cz = sum(p[1] for p in outer) / len(outer)
+    sxx = sum((p[0] - cx) ** 2 for p in outer)
+    szz = sum((p[1] - cz) ** 2 for p in outer)
+    sxz = sum((p[0] - cx) * (p[1] - cz) for p in outer)
+    theta = 0.5 * math.atan2(2.0 * sxz, sxx - szz)
+    ux, uz = math.cos(theta), math.sin(theta)
+    vx, vz = -uz, ux
+    us = [(p[0] - cx) * ux + (p[1] - cz) * uz for p in outer]
+    vs = [(p[0] - cx) * vx + (p[1] - cz) * vz for p in outer]
+    u_min, u_max = min(us), max(us)
+    v_min, v_max = min(vs), max(vs)
+    cu = 0.5 * (u_min + u_max)
+    cv = 0.5 * (v_min + v_max)
+    # Re-center on OBB midpoint (handles slightly asymmetric polygons cleanly)
+    ocx = cx + ux * cu + vx * cv
+    ocz = cz + uz * cu + vz * cv
+    half_u = 0.5 * (u_max - u_min)
+    half_v = 0.5 * (v_max - v_min)
+    # Ensure u is ALWAYS the long axis (ridge runs along u)
+    if half_v > half_u:
+        ux, uz, vx, vz = vx, vz, -ux, -uz
+        half_u, half_v = half_v, half_u
+    return ocx, ocz, ux, uz, vx, vz, half_u, half_v
+
+
+def _push_gabled_hangar_roof(
+    bkt: BatchBucket,
+    outer: list[tuple[float, float]],
+    eave_y: float,
+    ridge_rise_m: float,
+    overhang_m: float,
+    roof_col: tuple[float, float, float],
+    gable_wall_col: tuple[float, float, float],
+    fascia_col: tuple[float, float, float],
+    trim_accent_cols: tuple[tuple[float, float, float], ...] | None = None,
+    ridge_axis_xz: tuple[float, float] | None = None,
+    overhang_pos_v: float | None = None,
+    overhang_neg_v: float | None = None,
+) -> tuple[int, float]:
+    """Build true 3D low-slope gabled standing-seam metal roof aligned to PCA or locked seam axis.
+
+    Per-side overhangs (``overhang_pos_v`` / ``overhang_neg_v``) default to ``overhang_m``;
+    set a touching neighbor side to ``0.0`` so adjacent hangars never clip each other's walls.
+    Returns (tris_added, ridge_y).
+    """
+    if ridge_axis_xz is not None:
+        rax, raz = float(ridge_axis_xz[0]), float(ridge_axis_xz[1])
+        rl = math.hypot(rax, raz) or 1.0
+        ux, uz = rax / rl, raz / rl
+        vx, vz = -uz, ux
+        # Keep +v consistently pointing toward +X (matching touching seam ordering _2 -> _1 -> r18043735)
+        if vx < 0.0:
+            vx, vz = -vx, -vz
+        us = [p[0] * ux + p[1] * uz for p in outer]
+        vs = [p[0] * vx + p[1] * vz for p in outer]
+        u_min, u_max = min(us), max(us)
+        v_min, v_max = min(vs), max(vs)
+        cu = 0.5 * (u_min + u_max)
+        cv = 0.5 * (v_min + v_max)
+        ocx = ux * cu + vx * cv
+        ocz = uz * cu + vz * cv
+        half_u = 0.5 * (u_max - u_min)
+        half_v = 0.5 * (v_max - v_min)
+    else:
+        ocx, ocz, ux, uz, vx, vz, half_u, half_v = _footprint_obb_xz(outer)
+    if half_u < 1.0 or half_v < 1.0:
+        return 0, eave_y
+    ov_pos_v = overhang_m if overhang_pos_v is None else max(0.0, float(overhang_pos_v))
+    ov_neg_v = overhang_m if overhang_neg_v is None else max(0.0, float(overhang_neg_v))
+    hu = half_u + overhang_m
+    hv_pos = half_v + ov_pos_v
+    hv_neg = half_v + ov_neg_v
+    ridge_y = eave_y + ridge_rise_m
+    tris = 0
+
+    def _pt(su: float, sv: float, y: float) -> tuple[float, float, float]:
+        return (ocx + ux * su + vx * sv, y, ocz + uz * su + vz * sv)
+
+    # Ridge ends & eave corners (asymmetric per-side overhangs prevent clipping touching hangars)
+    r_neg = _pt(-hu, 0.0, ridge_y)
+    r_pos = _pt(+hu, 0.0, ridge_y)
+    e_nn = _pt(-hu, -hv_neg, eave_y)
+    e_pn = _pt(+hu, -hv_neg, eave_y)
+    e_np = _pt(-hu, +hv_pos, eave_y)
+    e_pp = _pt(+hu, +hv_pos, eave_y)
+
+    slope_len_pos = math.hypot(hv_pos, ridge_rise_m) or 1.0
+    slope_len_neg = math.hypot(hv_neg, ridge_rise_m) or 1.0
+    n_up_pos = (vx * (ridge_rise_m / slope_len_pos), hv_pos / slope_len_pos, vz * (ridge_rise_m / slope_len_pos))
+    n_up_neg = (-vx * (ridge_rise_m / slope_len_neg), hv_neg / slope_len_neg, -vz * (ridge_rise_m / slope_len_neg))
+    u_len = (2.0 * hu) * 0.25
+    v_len_pos = slope_len_pos * 0.25
+    v_len_neg = slope_len_neg * 0.25
+
+    # Two gabled standing-seam roof slopes (+v and -v)
+    bkt.push_tri_checked(e_np, e_pp, r_pos, (0.0, 0.0), (u_len, 0.0), (u_len, v_len_pos), roof_col, n_up_pos)
+    bkt.push_tri_checked(e_np, r_pos, r_neg, (0.0, 0.0), (u_len, v_len_pos), (0.0, v_len_pos), roof_col, n_up_pos)
+    bkt.push_tri_checked(e_pn, e_nn, r_neg, (0.0, 0.0), (u_len, 0.0), (u_len, v_len_neg), roof_col, n_up_neg)
+    bkt.push_tri_checked(e_pn, r_neg, r_pos, (0.0, 0.0), (u_len, v_len_neg), (0.0, v_len_neg), roof_col, n_up_neg)
+    tris += 4
+
+    # Under-soffits only on sides that actually overhang
+    soffit_col = (0.30, 0.33, 0.36)
+    if ov_pos_v > 0.02:
+        e_in_np = _pt(-hu, +half_v, eave_y)
+        e_in_pp = _pt(+hu, +half_v, eave_y)
+        bkt.push_tri_checked(e_in_np, e_np, e_pp, (0.0, -200.0), (0.0, -200.0), (u_len, -200.0), soffit_col, (0.0, -1.0, 0.0))
+        bkt.push_tri_checked(e_in_np, e_pp, e_in_pp, (0.0, -200.0), (u_len, -200.0), (u_len, -200.0), soffit_col, (0.0, -1.0, 0.0))
+        tris += 2
+    if ov_neg_v > 0.02:
+        e_in_nn = _pt(-hu, -half_v, eave_y)
+        e_in_pn = _pt(+hu, -half_v, eave_y)
+        bkt.push_tri_checked(e_in_pn, e_pn, e_nn, (0.0, -200.0), (0.0, -200.0), (u_len, -200.0), soffit_col, (0.0, -1.0, 0.0))
+        bkt.push_tri_checked(e_in_pn, e_nn, e_in_nn, (0.0, -200.0), (u_len, -200.0), (u_len, -200.0), soffit_col, (0.0, -1.0, 0.0))
+        tris += 2
+
+    # Triangular gable end walls flush with building body (+/- half_u, v=-200.0 clean cladding)
+    g_n0 = _pt(-half_u, -half_v, eave_y)
+    g_n1 = _pt(-half_u, +half_v, eave_y)
+    g_na = _pt(-half_u, 0.0, ridge_y)
+    g_p0 = _pt(+half_u, -half_v, eave_y)
+    g_p1 = _pt(+half_u, +half_v, eave_y)
+    g_pa = _pt(+half_u, 0.0, ridge_y)
+    bkt.push_tri_checked(g_n0, g_n1, g_na, (0.0, -200.0), (half_v * 0.4, -200.0), (half_v * 0.2, -200.0), gable_wall_col, (-ux, 0.0, -uz))
+    bkt.push_tri_checked(g_p1, g_p0, g_pa, (0.0, -200.0), (half_v * 0.4, -200.0), (half_v * 0.2, -200.0), gable_wall_col, (ux, 0.0, uz))
+    tris += 2
+
+    # Crisp standing-seam ridge cap bar
+    rc_half = 0.22
+    rc_n0 = _pt(-hu, -rc_half, ridge_y + 0.08)
+    rc_p0 = _pt(+hu, -rc_half, ridge_y + 0.08)
+    rc_p1 = _pt(+hu, +rc_half, ridge_y + 0.08)
+    rc_n1 = _pt(-hu, +rc_half, ridge_y + 0.08)
+    bkt.push_tri_checked(rc_n0, rc_p0, rc_p1, (0.0, -200.0), (u_len, -200.0), (u_len, -200.0), fascia_col, (0.0, 1.0, 0.0))
+    bkt.push_tri_checked(rc_n0, rc_p1, rc_n1, (0.0, -200.0), (u_len, -200.0), (0.0, -200.0), fascia_col, (0.0, 1.0, 0.0))
+    tris += 2
+
+    # Eave fascia trim boxes ONLY on exposed overhanging eaves (zero clipping into touching neighbors!)
+    fascia_y0 = eave_y - 0.38
+    fascia_y1 = eave_y + 0.14
+    if ov_pos_v > 0.02:
+        p_a = (ocx - ux * hu + vx * hv_pos, ocz - uz * hu + vz * hv_pos)
+        p_b = (ocx + ux * hu + vx * hv_pos, ocz + uz * hu + vz * hv_pos)
+        tris += _push_wall_box_extrusion(bkt, p_a, p_b, vx, vz, fascia_y0, fascia_y1, 0.18, fascia_col, -200.0)
+        if trim_accent_cols:
+            y_band = eave_y - 0.72
+            band_h = 0.34 / float(len(trim_accent_cols))
+            for idx_c, ac_col in enumerate(trim_accent_cols):
+                by0 = y_band + idx_c * band_h
+                tris += _push_wall_box_extrusion(bkt, p_a, p_b, vx, vz, by0, by0 + band_h, 0.24, ac_col, -200.0)
+    if ov_neg_v > 0.02:
+        p_a = (ocx - ux * hu - vx * hv_neg, ocz - uz * hu - vz * hv_neg)
+        p_b = (ocx + ux * hu - vx * hv_neg, ocz + uz * hu - vz * hv_neg)
+        tris += _push_wall_box_extrusion(bkt, p_b, p_a, -vx, -vz, fascia_y0, fascia_y1, 0.18, fascia_col, -200.0)
+        if trim_accent_cols:
+            y_band = eave_y - 0.72
+            band_h = 0.34 / float(len(trim_accent_cols))
+            for idx_c, ac_col in enumerate(trim_accent_cols):
+                by0 = y_band + idx_c * band_h
+                tris += _push_wall_box_extrusion(bkt, p_b, p_a, -vx, -vz, by0, by0 + band_h, 0.24, ac_col, -200.0)
+
+    # Gable rake fascia strips on +/- hu ends (clipped to exact hv_neg / hv_pos!)
+    for su_sign in (-1.0, 1.0):
+        su_edge = su_sign * hu
+        p_neg = _pt(su_edge, -hv_neg, eave_y)
+        p_mid = _pt(su_edge, 0.0, ridge_y)
+        p_pos = _pt(su_edge, +hv_pos, eave_y)
+        n_end = (su_sign * ux, 0.0, su_sign * uz)
+        drop = 0.34
+        rake_col = trim_accent_cols[0] if trim_accent_cols else fascia_col
+        bkt.push_tri_checked((p_neg[0], p_neg[1] - drop, p_neg[2]), (p_mid[0], p_mid[1] - drop, p_mid[2]), p_mid, (0.0, -200.0), (1.0, -200.0), (1.0, -200.0), rake_col, n_end)
+        bkt.push_tri_checked((p_neg[0], p_neg[1] - drop, p_neg[2]), p_mid, p_neg, (0.0, -200.0), (1.0, -200.0), (0.0, -200.0), rake_col, n_end)
+        bkt.push_tri_checked((p_mid[0], p_mid[1] - drop, p_mid[2]), (p_pos[0], p_pos[1] - drop, p_pos[2]), p_pos, (0.0, -200.0), (1.0, -200.0), (1.0, -200.0), rake_col, n_end)
+        bkt.push_tri_checked((p_mid[0], p_mid[1] - drop, p_mid[2]), p_pos, p_mid, (0.0, -200.0), (1.0, -200.0), (0.0, -200.0), rake_col, n_end)
+        tris += 4
+        if trim_accent_cols:
+            # Clean navy/crimson fascia band right across the exposed gable wall under the peak
+            ga = (ocx + ux * (su_sign * half_u) - vx * half_v, ocz + uz * (su_sign * half_u) - vz * half_v)
+            gb = (ocx + ux * (su_sign * half_u) + vx * half_v, ocz + uz * (su_sign * half_u) + vz * half_v)
+            y_band = eave_y - 0.72
+            band_h = 0.36 / float(len(trim_accent_cols))
+            for idx_c, ac_col in enumerate(trim_accent_cols):
+                by0 = y_band + idx_c * band_h
+                if su_sign > 0.0:
+                    tris += _push_wall_box_extrusion(bkt, gb, ga, ux, uz, by0, by0 + band_h, 0.24, ac_col, -200.0)
+                else:
+                    tris += _push_wall_box_extrusion(bkt, ga, gb, -ux, -uz, by0, by0 + band_h, 0.24, ac_col, -200.0)
+
+    return tris, ridge_y
+
+
+def _vec3_norm(v: tuple[float, float, float]) -> tuple[float, float, float]:
+    ln = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+    return (v[0] / ln, v[1] / ln, v[2] / ln)
+
+
+def _vec3_cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _make_sign_descriptor(
+    sign_id: str,
+    region: str,
+    center: tuple[float, float, float],
+    up: tuple[float, float, float],
+    normal: tuple[float, float, float],
+    width: float,
+    height: float,
+    emissive_dusk: float,
+) -> dict[str, Any]:
+    n = _vec3_norm(normal)
+    u0 = _vec3_norm(up)
+    r = _vec3_norm(_vec3_cross(u0, n))
+    u = _vec3_norm(_vec3_cross(n, r))
+    return {
+        "id": sign_id,
+        "region": region,
+        "center": [round(center[0], 4), round(center[1], 4), round(center[2], 4)],
+        "right": [round(r[0], 6), round(r[1], 6), round(r[2], 6)],
+        "up": [round(u[0], 6), round(u[1], 6), round(u[2], 6)],
+        "normal": [round(n[0], 6), round(n[1], 6), round(n[2], 6)],
+        "width": round(float(width), 3),
+        "height": round(float(height), 3),
+        "emissiveDusk": round(float(emissive_dusk), 3),
+    }
+
+
+def _push_mta_architectural_scope(
+    bkt: BatchBucket,
+    walkway_bkt: BatchBucket | None,
+    terrain: TerrainSampler,
+    outer: list[tuple[float, float]],
+    max_y: float,
+    eave_y: float,
+    ridge_y: float,
+    ridge_rise: float,
+) -> tuple[int, int, float, list[dict[str, Any]]]:
+    """Build real TH4 Millî Teknoloji Atölyesi 3D scope & return exact right-handed signage quads.
+
+    Adds: 2 roof skylight monitor strips, 3D rooftop standing logo frame & struts,
+    NE courtyard entrance canopy (flush posts anchored into sloped terrain),
+    and an interlocking grey paver forecourt apron (in WALKWAY surface bucket).
+    Returns (building_tris_added, surface_tris_added, visual_top_y, sign_descriptors).
+    """
+    ocx, ocz, ux, uz, vx, vz, half_u, half_v = _footprint_obb_xz(outer)
+    # Lock u = NW->SE (ux > 0) and v = SW->NE courtyard entrance (vx > 0, vz < 0)
+    if ux < 0.0:
+        ux, uz = -ux, -uz
+        vx, vz = -vx, -vz
+    if vz > 0.0:
+        vx, vz = -vx, -vz
+    if half_u < 8.0 or half_v < 5.0:
+        return 0, 0, ridge_y, []
+
+    def _pt(su: float, sv: float, y: float) -> tuple[float, float, float]:
+        return (ocx + ux * su + vx * sv, y, ocz + uz * su + vz * sv)
+
+    def _roof_y_at(sv: float) -> float:
+        return ridge_y - (abs(sv) / max(half_v, 1e-4)) * ridge_rise
+
+    b_tris = 0
+    s_tris = 0
+    dark_steel = (0.11, 0.13, 0.16)
+    red_rail = (0.89, 0.04, 0.08)
+    skylight_glass = (0.28, 0.42, 0.56)
+    zinc_trim = (0.48, 0.51, 0.54)
+    paver_col = SURFACE_COLORS["WALKWAY"]
+
+    # 1) 2 longitudinal skylight light-monitor strips flush on both roof slopes near the ridge
+    sl_len = min(22.0, half_u * 0.72)
+    sl_half_w = 1.05
+    sl_sv = 2.05
+    sl_h = 0.34
+    for side in (-1.0, 1.0):
+        sv_c = side * sl_sv
+        ry = _roof_y_at(sv_c)
+        pa = (ocx - ux * sl_len + vx * sv_c, ocz - uz * sl_len + vz * sv_c)
+        pb = (ocx + ux * sl_len + vx * sv_c, ocz + uz * sl_len + vz * sv_c)
+        b_tris += _push_wall_box_extrusion(bkt, pa, pb, vx * side, vz * side, ry - 0.18, ry + sl_h, sl_half_w, zinc_trim, -200.0)
+        b_tris += _push_wall_box_extrusion(bkt, pa, pb, vx * side, vz * side, ry + sl_h, ry + sl_h + 0.16, sl_half_w - 0.12, skylight_glass, -200.0)
+
+    # 2) 3D Rooftop Standing Signboard Frame & Struts (NE side of ridge, centered on sb_sv, zero floating)
+    sb_half_u = 11.2
+    sb_sv = 2.8
+    sb_y0 = ridge_y + 0.35
+    sb_y1 = ridge_y + 3.65
+    sb_thick = 0.28
+    sb_base_y = _roof_y_at(sb_sv) - 0.25
+    pa_s = (ocx - ux * sb_half_u + vx * (sb_sv - 0.5 * sb_thick), ocz - uz * sb_half_u + vz * (sb_sv - 0.5 * sb_thick))
+    pb_s = (ocx + ux * sb_half_u + vx * (sb_sv - 0.5 * sb_thick), ocz + uz * sb_half_u + vz * (sb_sv - 0.5 * sb_thick))
+    b_tris += _push_wall_box_extrusion(bkt, pa_s, pb_s, vx, vz, sb_y0, sb_y1, sb_thick, dark_steel, -200.0)
+    # Close -v back face explicitly so both sides are solid dark steel under CCW back-face culling
+    b_tris += _push_wall_box_extrusion(bkt, pb_s, pa_s, -vx, -vz, sb_y0, sb_y1, 0.04, dark_steel, -200.0)
+    # Crisp flag-red #E30613 top & bottom trim rails centered symmetrically on sb_sv
+    rail_thick = sb_thick + 0.08
+    pa_r = (ocx - ux * sb_half_u + vx * (sb_sv - 0.5 * rail_thick), ocz - uz * sb_half_u + vz * (sb_sv - 0.5 * rail_thick))
+    pb_r = (ocx + ux * sb_half_u + vx * (sb_sv - 0.5 * rail_thick), ocz + uz * sb_half_u + vz * (sb_sv - 0.5 * rail_thick))
+    b_tris += _push_wall_box_extrusion(bkt, pa_r, pb_r, vx, vz, sb_y1 - 0.14, sb_y1 + 0.04, rail_thick, red_rail, -200.0)
+    b_tris += _push_wall_box_extrusion(bkt, pa_r, pb_r, vx, vz, sb_y0 - 0.04, sb_y0 + 0.14, rail_thick, red_rail, -200.0)
+    # 5 dark steel vertical I-post struts anchored cleanly down into the roof slope
+    for k in range(5):
+        su_p = -sb_half_u + 0.9 + k * ((2.0 * sb_half_u - 1.8) / 4.0)
+        p_a = (ocx + ux * (su_p - 0.16) + vx * (sb_sv - 0.12), ocz + uz * (su_p - 0.16) + vz * (sb_sv - 0.12))
+        p_b = (ocx + ux * (su_p + 0.16) + vx * (sb_sv - 0.12), ocz + uz * (su_p + 0.16) + vz * (sb_sv - 0.12))
+        b_tris += _push_wall_box_extrusion(bkt, p_a, p_b, vx, vz, sb_base_y, sb_y0 + 0.10, 0.24, dark_steel, -200.0)
+    visual_top_y = ridge_y
+    crest_obstacles: list[dict[str, Any]] = []
+    for k in range(11):
+        su_o = -10.5 + k * (21.0 / 10.0)
+        ox = ocx + ux * su_o + vx * sb_sv
+        oz = ocz + uz * su_o + vz * sb_sv
+        crest_obstacles.append({
+            "id": f"mta_crest_sign_{k}",
+            "kind": "mta_crest_sign",
+            "name": "Millî Teknoloji Atölyesi (TH4)",
+            "x": round(ox, 3),
+            "z": round(oz, 3),
+            "radiusM": 0.28,
+            "minY": round(ridge_y + 0.15, 3),
+            "maxY": round(sb_y1 + 0.04, 3),
+        })
+
+    # 3) Sleek 3D Entrance Canopy (saçak) on the NE courtyard facade above SE entrance bay
+    # Placed over u in [+10.5, +19.5] so facade logo plaque (u in [-6.8, +8.8]) stays 100% unobstructed
+    can_u0, can_u1 = 10.5, 19.5
+    can_proj = 2.05
+    can_y0 = max_y + 4.82
+    can_y1 = max_y + 5.18
+    cp_a = (ocx + ux * can_u0 + vx * (half_v + 0.5 * can_proj), ocz + uz * can_u0 + vz * (half_v + 0.5 * can_proj))
+    cp_b = (ocx + ux * can_u1 + vx * (half_v + 0.5 * can_proj), ocz + uz * can_u1 + vz * (half_v + 0.5 * can_proj))
+    b_tris += _push_wall_box_extrusion(bkt, cp_a, cp_b, vx, vz, can_y0, can_y1, can_proj, dark_steel, -200.0)
+    cf_a = (ocx + ux * can_u0 + vx * (half_v + can_proj), ocz + uz * can_u0 + vz * (half_v + can_proj))
+    cf_b = (ocx + ux * can_u1 + vx * (half_v + can_proj), ocz + uz * can_u1 + vz * (half_v + can_proj))
+    b_tris += _push_wall_box_extrusion(bkt, cf_a, cf_b, vx, vz, can_y0 + 0.04, can_y1 + 0.02, 0.12, red_rail, -200.0)
+    # Support posts seated cleanly below sloped terrain (zero floating!)
+    for su_post in (can_u0 + 0.35, can_u1 - 0.35):
+        sv_post = half_v + can_proj - 0.18
+        px, pz = ocx + ux * su_post + vx * sv_post, ocz + uz * su_post + vz * sv_post
+        py_bot = terrain.get_height(px, pz) - 0.50
+        p_a = (ocx + ux * (su_post - 0.12) + vx * sv_post, ocz + uz * (su_post - 0.12) + vz * sv_post)
+        p_b = (ocx + ux * (su_post + 0.12) + vx * sv_post, ocz + uz * (su_post + 0.12) + vz * sv_post)
+        b_tris += _push_wall_box_extrusion(bkt, p_a, p_b, vx, vz, py_bot, can_y0 + 0.08, 0.22, dark_steel, -200.0)
+
+    # 4) Interlocking Light-Grey Paver Entrance Forecourt Apron along NE wall (subdivided to hug terrain)
+    if walkway_bkt is not None:
+        ap_u0, ap_u1 = -16.0, 24.0
+        ap_v0, ap_v1 = half_v + 0.05, half_v + 3.40
+        nu = 10
+        nv = 2
+        off_y = 0.06
+        for iu in range(nu):
+            su0 = ap_u0 + (ap_u1 - ap_u0) * (iu / nu)
+            su1 = ap_u0 + (ap_u1 - ap_u0) * ((iu + 1) / nu)
+            for iv in range(nv):
+                sv0 = ap_v0 + (ap_v1 - ap_v0) * (iv / nv)
+                sv1 = ap_v0 + (ap_v1 - ap_v0) * ((iv + 1) / nv)
+                q00 = _pt(su0, sv0, 0.0)
+                q10 = _pt(su1, sv0, 0.0)
+                q11 = _pt(su1, sv1, 0.0)
+                q01 = _pt(su0, sv1, 0.0)
+                p00 = (q00[0], terrain.get_height(q00[0], q00[2]) + off_y, q00[2])
+                p10 = (q10[0], terrain.get_height(q10[0], q10[2]) + off_y, q10[2])
+                p11 = (q11[0], terrain.get_height(q11[0], q11[2]) + off_y, q11[2])
+                p01 = (q01[0], terrain.get_height(q01[0], q01[2]) + off_y, q01[2])
+                walkway_bkt.push_tri_checked(p00, p10, p11, (0.0, su0), (1.0, su0), (1.0, su1), paver_col, (0.0, 1.0, 0.0))
+                walkway_bkt.push_tri_checked(p00, p11, p01, (0.0, su0), (1.0, su1), (0.0, su1), paver_col, (0.0, 1.0, 0.0))
+                s_tris += 2
+
+    # 5) Exact 7 right-handed mtaSignage quads (verified zero mirror, zero z-fighting)
+    slope_len = math.hypot(half_v, ridge_rise) or 1.0
+    n_pos = _vec3_norm((vx * (ridge_rise / slope_len), half_v / slope_len, vz * (ridge_rise / slope_len)))
+    n_neg = _vec3_norm((-vx * (ridge_rise / slope_len), half_v / slope_len, -vz * (ridge_rise / slope_len)))
+    # Up the slope toward ridge:
+    up_pos = _vec3_norm((-vx * (half_v / slope_len), ridge_rise / slope_len, -vz * (half_v / slope_len)))
+    up_neg = _vec3_norm((vx * (half_v / slope_len), ridge_rise / slope_len, vz * (half_v / slope_len)))
+
+    sv_roof = 0.56 * half_v
+    y_roof_c = _roof_y_at(sv_roof)
+    c_rne = _pt(0.0, +sv_roof, y_roof_c)
+    c_rsw = _pt(0.0, -sv_roof, y_roof_c)
+    c_rne_off = (c_rne[0] + n_pos[0] * 0.10, c_rne[1] + n_pos[1] * 0.10, c_rne[2] + n_pos[2] * 0.10)
+    c_rsw_off = (c_rsw[0] + n_neg[0] * 0.10, c_rsw[1] + n_neg[1] * 0.10, c_rsw[2] + n_neg[2] * 0.10)
+
+    sb_mid_y = 0.5 * (sb_y0 + sb_y1)
+    half_thick_lift = 0.5 * sb_thick + 0.09
+    c_cne = _pt(0.0, sb_sv + half_thick_lift, sb_mid_y)
+    c_csw = _pt(0.0, sb_sv - half_thick_lift, sb_mid_y)
+
+    # Courtyard NE brick wall logo plaque + 3 institutional plates (1.7 m clear of canopy at u=10.5)
+    c_fac = _pt(1.0, half_v + 0.12, max_y + 2.68)
+    # NW gable end (faces takeoffPad!) and SE gable end (faces Teknoloji Fakültesi T1/T3/TH5!)
+    c_gnw = _pt(-(half_u + 0.14), 0.0, max_y + 5.75)
+    c_gse = _pt(+(half_u + 0.14), 0.0, max_y + 5.75)
+
+    sign_descs = [
+        _make_sign_descriptor("roof_ne", "banner", c_rne_off, up_pos, n_pos, 32.0, 8.0, 0.25),
+        _make_sign_descriptor("roof_sw", "banner", c_rsw_off, up_neg, n_neg, 32.0, 8.0, 0.25),
+        _make_sign_descriptor("crest_ne", "banner", c_cne, (0.0, 1.0, 0.0), (vx, 0.0, vz), 21.6, 3.05, 1.0),
+        _make_sign_descriptor("crest_sw", "banner", c_csw, (0.0, 1.0, 0.0), (-vx, 0.0, -vz), 21.6, 3.05, 1.0),
+        _make_sign_descriptor("facade_ne", "facade", c_fac, (0.0, 1.0, 0.0), (vx, 0.0, vz), 15.6, 3.9, 0.35),
+        _make_sign_descriptor("gable_nw", "banner", c_gnw, (0.0, 1.0, 0.0), (-ux, 0.0, -uz), 16.0, 4.0, 0.70),
+        _make_sign_descriptor("gable_se", "banner", c_gse, (0.0, 1.0, 0.0), (ux, 0.0, uz), 16.0, 4.0, 0.70),
+    ]
+    return b_tris, s_tris, visual_top_y, sign_descs, crest_obstacles
+
+
+def _make_building_code_signs(
+    bid: str,
+    code: str,
+    subtitle: str,
+    style: str,
+    preset: str,
+    outer: list[tuple[float, float]],
+    inners: list[list[tuple[float, float]]],
+    max_y: float,
+    roof_y: float,
+    actual_deck_y: float,
+    gable_info: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Generate right-handed 2:1 building code sign descriptors (roof + facade/gable)."""
+    signs: list[dict[str, Any]] = []
+    if gable_info is not None:
+        ocx, ocz, ux, uz, vx, vz, half_u, half_v = _footprint_obb_xz(outer)
+        gvx, gvz = float(gable_info["vx"]), float(gable_info["vz"])
+        # Align (vx, vz) to match gable_info and (ux, uz) orthogonal to it
+        vx, vz = gvx, gvz
+        ux, uz = -vz, vx
+        if ux < 0.0:
+            ux, uz = -ux, -uz
+        us = [(p[0] - float(gable_info["cx"])) * ux + (p[1] - float(gable_info["cz"])) * uz for p in outer]
+        vs = [(p[0] - float(gable_info["cx"])) * vx + (p[1] - float(gable_info["cz"])) * vz for p in outer]
+        ocx = float(gable_info["cx"])
+        ocz = float(gable_info["cz"])
+        half_u = 0.5 * (max(us) - min(us))
+        half_v = float(gable_info["halfV"])
+        eave_y = float(gable_info["eaveY"])
+        ridge_y = float(gable_info["ridgeY"])
+        rise = max(0.0, ridge_y - eave_y)
+        slope_len = math.hypot(half_v, rise) or 1.0
+        sv_r = 0.52 * half_v
+        y_r = ridge_y - (sv_r / max(half_v, 1e-4)) * rise
+        n_pos = _vec3_norm((vx * (rise / slope_len), half_v / slope_len, vz * (rise / slope_len)))
+        n_neg = _vec3_norm((-vx * (rise / slope_len), half_v / slope_len, -vz * (rise / slope_len)))
+        up_pos = _vec3_norm((-vx * (half_v / slope_len), rise / slope_len, -vz * (half_v / slope_len)))
+        up_neg = _vec3_norm((vx * (half_v / slope_len), rise / slope_len, vz * (half_v / slope_len)))
+        rw = min(13.0, max(8.0, half_u * 0.65))
+        rh = rw * 0.5
+        c_pos = (ocx + vx * sv_r + n_pos[0] * 0.12, y_r + n_pos[1] * 0.12, ocz + vz * sv_r + n_pos[2] * 0.12)
+        c_neg = (ocx - vx * sv_r + n_neg[0] * 0.12, y_r + n_neg[1] * 0.12, ocz - vz * sv_r + n_neg[2] * 0.12)
+        for tag, c, up_v, n_v in (("roof_p", c_pos, up_pos, n_pos), ("roof_n", c_neg, up_neg, n_neg)):
+            d = _make_sign_descriptor(f"{bid}_{tag}", "code", c, up_v, n_v, rw, rh, 0.25)
+            d.update({"code": code, "subtitle": subtitle, "style": style, "kind": "roof"})
+            signs.append(d)
+        gw = min(8.8, max(6.0, half_v * 0.72))
+        gh = gw * 0.5
+        gy = max_y + min(5.7, max(4.2, (eave_y - max_y) * 0.63))
+        c_gn = (ocx - ux * (half_u + 0.16), gy, ocz - uz * (half_u + 0.16))
+        c_gp = (ocx + ux * (half_u + 0.16), gy, ocz + uz * (half_u + 0.16))
+        for tag, c, n_v in (("gable_n", c_gn, (-ux, 0.0, -uz)), ("gable_p", c_gp, (ux, 0.0, uz))):
+            d = _make_sign_descriptor(f"{bid}_{tag}", "code", c, (0.0, 1.0, 0.0), n_v, gw, gh, 0.55)
+            d.update({"code": code, "subtitle": subtitle, "style": style, "kind": "facade"})
+            signs.append(d)
+        return signs
+
+    # Exterior outward edges (outer is CCW in XZ => outward normal is (-ez/len, ex/len), verified by sample probe)
+    cx_m, cz_m = _ring_centroid_2d(outer)
+    ext_edges: list[tuple[float, float, float, float, float, float, float]] = []
+    rn = len(outer)
+    for i in range(rn):
+        p0, p1 = outer[i], outer[(i + 1) % rn]
+        ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+        elen = math.hypot(ex, ez)
+        if elen < 18.0:
+            continue
+        nx, nz = -ez / elen, ex / elen
+        mx, mz = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+        # Verify true outward direction (flip if sample lands inside outer)
+        if point_in_ring_2d(mx + nx * 1.5, mz + nz * 1.5, outer):
+            nx, nz = -nx, -nz
+        ext_edges.append((elen, mx, mz, nx, nz, ex / elen, ez / elen))
+    ext_edges.sort(key=lambda t: t[0], reverse=True)
+
+    is_yemek = bid == "r18072762"
+    fw = 10.0 if is_yemek else 7.6
+    fh = fw * 0.5
+    fy = (roof_y - 3.0) if is_yemek else (roof_y - 2.35)
+    f_off = 0.48
+    chosen_edges: list[tuple[float, float, float, float, float, float, float]] = []
+    for e in ext_edges:
+        if len(chosen_edges) >= 2:
+            break
+        # Prefer distinct facing sides (avoid duplicate coplanar segments)
+        if any(e[3] * c[3] + e[4] * c[4] > 0.85 for c in chosen_edges):
+            continue
+        chosen_edges.append(e)
+    if not chosen_edges and ext_edges:
+        chosen_edges = ext_edges[:1]
+
+    for idx_e, (elen, mx, mz, nx, nz, tx, tz) in enumerate(chosen_edges):
+        eff_fw = min(fw, max(5.6, elen * 0.58))
+        eff_fh = eff_fw * 0.5
+        c_fac = (mx + nx * f_off, fy, mz + nz * f_off)
+        d = _make_sign_descriptor(f"{bid}_fac_{idx_e}", "code", c_fac, (0.0, 1.0, 0.0), (nx, 0.0, nz), eff_fw, eff_fh, 0.55)
+        d.update({"code": code, "subtitle": subtitle, "style": style, "kind": "facade"})
+        signs.append(d)
+
+    # Aerial rooftop code badge (strictly skip Yemekhane green skylight roof!)
+    if not is_yemek and chosen_edges:
+        rw_r, rh_r = 11.0, 5.5
+        hrx, hrz = 0.5 * rw_r, 0.5 * rh_r
+        placed_roof = False
+        for (_, mx, mz, nx, nz, tx, tz) in ext_edges:
+            if placed_roof:
+                break
+            for inward in (5.5, 6.5, 7.5, 4.5, 8.5, 3.8):
+                rcx = mx - nx * inward
+                rcz = mz - nz * inward
+                corners_ok = True
+                for su in (-hrx, hrx):
+                    for sv in (-hrz, hrz):
+                        px = rcx + tx * su - nx * sv
+                        pz = rcz + tz * su - nz * sv
+                        if not point_in_polygon_with_holes(px, pz, outer, inners):
+                            corners_ok = False
+                            break
+                    if not corners_ok:
+                        break
+                if corners_ok:
+                    # up points inward (-n) so standing outside facing the building reads the roof badge upright!
+                    d = _make_sign_descriptor(
+                        f"{bid}_roof", "code", (rcx, actual_deck_y + 0.14, rcz),
+                        (-nx, 0.0, -nz), (0.0, 1.0, 0.0), rw_r, rh_r, 0.25,
+                    )
+                    d.update({"code": code, "subtitle": subtitle, "style": style, "kind": "roof"})
+                    signs.append(d)
+                    placed_roof = True
+                    break
+        if not placed_roof and point_in_polygon_with_holes(cx_m, cz_m, outer, inners):
+            d = _make_sign_descriptor(
+                f"{bid}_roof", "code", (cx_m, actual_deck_y + 0.14, cz_m),
+                (0.0, 0.0, -1.0), (0.0, 1.0, 0.0), 8.0, 4.0, 0.25,
+            )
+            d.update({"code": code, "subtitle": subtitle, "style": style, "kind": "roof"})
+            signs.append(d)
+    return signs
+
+
+def _qibla_rect_ring_xz(
+    cx: float,
+    cz: float,
+    azimuth_deg: float,
+    length_m: float,
+    width_m: float,
+) -> list[list[float]]:
+    rad = math.radians(azimuth_deg)
+    fx, fz = math.sin(rad), -math.cos(rad)
+    rx, rz = -fz, fx
+    hf = 0.5 * length_m
+    hr = 0.5 * width_m
+    return [
+        [round(cx + s1 * hf * fx + s2 * hr * rx, 3), round(cz + s1 * hf * fz + s2 * hr * rz, 3)]
+        for s1, s2 in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
+    ]
+
+
 # Verified real OSM ID overrides for known main campus buildings missing
 # semantic building=* tags (zero fabricated buildings or names).
 CAMPUS_BUILDING_OVERRIDES: dict[str, dict[str, Any]] = {
-    "r18072762": {"preset": "ADMIN_GLASS", "levels": 3.0},  # Yemekhane (OSM type=construction, 11.4 m est.)
-    "w684465694": {"preset": "ADMIN_GLASS"},        # Prof. Dr. Asaf Ataseven Hastanesi (OSM type=hospital, levels missing -> 22.8 m / ~6 fl)
+    "r18072762": {"preset": "ADMIN_GLASS", "levels": 4.0},  # Merkezi Yemekhane & Kütüphane (15.2 m)
     "w1041524140": {"preset": "FACULTY_MODERN"},    # M5 (OSM type=yes, levels=3.0 already present -> 11.4 m)
-    "w1041524136": {"preset": "FACULTY_MODERN"},    # T2 (OSM type=yes, levels=2.0 already present -> 7.6 m)
-    "w1041524137": {"preset": "FACULTY_MODERN"},    # T4 (OSM type=yes, levels=2.0 already present -> 7.6 m)
     "w1134215291": {"preset": "UTILITY"},           # Öğrenci ve Misafir Girişi (OSM type=roof)
     "w1315895039": {"preset": "UTILITY"},           # Güney Kapısı (Aydınevler) (OSM levels=3.0 already present -> 11.4 m)
 }
+
+
+def load_injected_buildings(data_dir: Path) -> list[dict[str, Any]]:
+    """Load transparently documented injected buildings (e.g. Külliye Camii inside w1554439698)."""
+    ov_path = Path(data_dir) / "overrides.json"
+    if not ov_path.exists():
+        return []
+    raw = json.loads(ov_path.read_text(encoding="utf-8"))
+    items = raw.get("injectedBuildings") or []
+    if not isinstance(items, list):
+        raise ValueError("overrides.json 'injectedBuildings' must be a list")
+    out: list[dict[str, Any]] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError("Each injectedBuildings entry must be an object")
+        bid = str(entry.get("id") or "").strip()
+        src = str(entry.get("source") or "").strip()
+        if not bid or not src:
+            raise ValueError(f"injectedBuildings entry requires non-empty 'id' and 'source': {entry!r}")
+        cx, cz = float(entry["centerXZ"][0]), float(entry["centerXZ"][1])
+        az = float(entry.get("qiblaAzimuthDeg", 0.0))
+        l_m = float(entry["lengthAlongQiblaM"])
+        w_m = float(entry["widthM"])
+        outer = _qibla_rect_ring_xz(cx, cz, az, l_m, w_m)
+        inners: list[list[list[float]]] = []
+        if entry.get("innerLengthM") and entry.get("innerWidthM"):
+            inners.append(_qibla_rect_ring_xz(cx, cz, az, float(entry["innerLengthM"]), float(entry["innerWidthM"])))
+        out.append({
+            "id": bid,
+            "name": entry.get("name"),
+            "buildingType": "mosque" if entry.get("preset") == "MOSQUE" else "yes",
+            "amenity": "place_of_worship" if entry.get("preset") == "MOSQUE" else None,
+            "levels": None,
+            "heightM": float(entry["heightM"]),
+            "heightSource": f"override:{src}",
+            "outer": outer,
+            "inners": inners,
+            "_injected": True,
+            "_overrideEntry": dict(entry),
+        })
+    return out
 
 
 def load_building_overrides(data_dir: Path) -> dict[str, dict[str, Any]]:
@@ -1014,18 +1650,16 @@ def classify_building_preset(
         return "UTILITY"
     if in_main_campus:
         if btype == "dormitory":
-            return "FACULTY_MODERN"
+            return "DORMITORY"
         if area_m2 > 0.0 and area_m2 < 140.0:
             return "UTILITY"
         return "FACULTY_MODERN"
     if in_health_campus:
-        if any(k in name for k in ("tıp", "tip", "diş", "dis", "hemşire", "hemsire", "gastro", "fakülte", "fakulte", "enstitü", "enstitu")):
-            return "FACULTY_MODERN"
-        if "hastane" in name or btype == "hospital":
-            return "ADMIN_GLASS"
+        if any(k in name for k in ("tıp", "tip", "diş", "dis", "hemşire", "hemsire", "eczac", "gastro", "hastane", "fakülte", "fakulte", "enstitü", "enstitu")) or btype == "hospital":
+            return "HEALTH_CHECKER"
         if area_m2 > 0.0 and area_m2 < 140.0:
             return "UTILITY"
-        return "FACULTY_MODERN"
+        return "HEALTH_CHECKER"
     if any(k in name for k in ("fakülte", "fakulte", "enstitü", "enstitu", "yüksekokul", "yuksekokul", "laboratuvar", "derslik", "amfi", "bölüm", "bolum")) or btype in ("university", "college", "school", "faculty"):
         return "FACULTY_MODERN"
     return "SURROUNDING"
@@ -1065,10 +1699,16 @@ def resolve_building_height(
     # 3) Preset default height
     defaults = {
         "FACULTY_MODERN": 14.5 if in_main_campus else 19.0,
-        "ADMIN_GLASS": 22.8,     # ~6 floors prominent
+        "FACULTY_TECH": 15.2,
+        "ADMIN_GLASS": 15.2,
         "MOSQUE": 15.0,          # main hall body height
         "SPORTS": 12.0,
         "UTILITY": 4.2,          # 1 floor
+        "HANGAR_WORKSHOP": 9.0,
+        "MTA_HANGAR": 9.0,
+        "HEALTH_CHECKER": 22.8 if ("hastane" in name or btype == "hospital") else 19.0,
+        "DORMITORY": 26.6,
+        "CONSTRUCTION_YURT": 19.0,
         "SURROUNDING": 13.5,
     }
     return defaults.get(preset, 12.0), f"preset_default:{preset}"
@@ -1133,6 +1773,38 @@ class BatchBucket:
         i0 = self.push_vert(a[0], a[1], a[2], nx, ny, nz, uva[0], uva[1], col)
         i1 = self.push_vert(b[0], b[1], b[2], nx, ny, nz, uvb[0], uvb[1], col)
         i2 = self.push_vert(c[0], c[1], c[2], nx, ny, nz, uvc[0], uvc[1], col)
+        self.indices.extend((i0, i1, i2))
+
+    def push_tri_smooth(
+        self,
+        a: tuple[float, float, float],
+        b: tuple[float, float, float],
+        c: tuple[float, float, float],
+        na: tuple[float, float, float],
+        nb: tuple[float, float, float],
+        nc: tuple[float, float, float],
+        uva: tuple[float, float],
+        uvb: tuple[float, float],
+        uvc: tuple[float, float],
+        col: tuple[float, float, float],
+    ) -> None:
+        e1 = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        e2 = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+        fnx = e1[1] * e2[2] - e1[2] * e2[1]
+        fny = e1[2] * e2[0] - e1[0] * e2[2]
+        fnz = e1[0] * e2[1] - e1[1] * e2[0]
+        if fnx * fnx + fny * fny + fnz * fnz < 1e-18:
+            return
+        avg_x = na[0] + nb[0] + nc[0]
+        avg_y = na[1] + nb[1] + nc[1]
+        avg_z = na[2] + nb[2] + nc[2]
+        if fnx * avg_x + fny * avg_y + fnz * avg_z < 0.0:
+            b, c = c, b
+            nb, nc = nc, nb
+            uvb, uvc = uvc, uvb
+        i0 = self.push_vert(a[0], a[1], a[2], na[0], na[1], na[2], uva[0], uva[1], col)
+        i1 = self.push_vert(b[0], b[1], b[2], nb[0], nb[1], nb[2], uvb[0], uvb[1], col)
+        i2 = self.push_vert(c[0], c[1], c[2], nc[0], nc[1], nc[2], uvc[0], uvc[1], col)
         self.indices.extend((i0, i1, i2))
 
 
@@ -1270,10 +1942,16 @@ def check_point_collision(
                     continue
                 seen.add(idx)
                 b = buildings[idx]
+                top_y = float(b.get("visualTopY", b["roofY"]))
+                g_info = b.get("gable")
+                if g_info is not None:
+                    d_ridge = abs((x - float(g_info["cx"])) * float(g_info["vx"]) + (z - float(g_info["cz"])) * float(g_info["vz"]))
+                    t_slope = min(1.0, d_ridge / max(float(g_info["halfV"]), 0.1))
+                    top_y = float(g_info["ridgeY"]) - t_slope * (float(g_info["ridgeY"]) - float(g_info["eaveY"]))
                 if (
                     x < b["minX"] - pad or x > b["maxX"] + pad
                     or z < b["minZ"] - pad or z > b["maxZ"] + pad
-                    or y > b["roofY"] + pad or y < b["skirtY"]
+                    or y > top_y + pad or y < b["skirtY"]
                 ):
                     continue
                 outer = [(float(p[0]), float(p[1])) for p in b["outer"]]
@@ -1436,8 +2114,14 @@ def build_campus_geometry(
     has_main_bnd = len(main_boundary) >= 3
     has_health_bnd = len(health_boundary) >= 3
 
-    raw_buildings = campus_osm.get("buildings", [])
+    raw_buildings = list(campus_osm.get("buildings", []))
     overrides_map = load_building_overrides(data_dir)
+    injected_buildings = load_injected_buildings(data_dir)
+    existing_ids = {str(b.get("id") or "") for b in raw_buildings}
+    for ib in injected_buildings:
+        if str(ib["id"]) not in existing_ids:
+            raw_buildings.append(ib)
+            existing_ids.add(str(ib["id"]))
     ov_file_path = data_dir / "overrides.json"
     ov_file_ids: set[str] = set()
     if ov_file_path.exists():
@@ -1445,10 +2129,13 @@ def build_campus_geometry(
         ov_file_ids = set(str(k) for k in (ov_raw.get("buildings") or {}).keys())
     host_info_map, wing_info_map = pair_faculty_courtyard_wings(raw_buildings)
 
-    def assemble(curr_chunk_m: float) -> tuple[dict[tuple[int, int, str], BatchBucket], list[dict[str, Any]], list[dict[str, Any]], int, int, int, int, int]:
+    def assemble(curr_chunk_m: float) -> tuple[dict[tuple[int, int, str], BatchBucket], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int, int, int, int, int]:
         buckets: dict[tuple[int, int, str], BatchBucket] = {}
         landmarks: list[dict[str, Any]] = []
         collider_buildings: list[dict[str, Any]] = []
+        mta_signage: list[dict[str, Any]] = []
+        mta_crest_obstacles: list[dict[str, Any]] = []
+        building_code_signs: list[dict[str, Any]] = []
         building_tris = 0
         surface_tris = 0
         paired_wings = 0
@@ -1478,16 +2165,20 @@ def build_campus_geometry(
             in_health = has_health_bnd and point_in_ring_2d(cx_m, cz_m, health_boundary)
 
             bid = str(b.get("id") or "")
-            ov_entry = overrides_map.get(bid)
-            if bid in ov_file_ids:
+            ov_entry = b.get("_overrideEntry") or overrides_map.get(bid)
+            if bid in ov_file_ids or b.get("_injected"):
                 override_count += 1
             h_info = host_info_map.get(bid)
             w_info = wing_info_map.get(bid)
-            role = "STANDARD"
-            b_name = (ov_entry.get("name") if ov_entry and ov_entry.get("name") else b.get("name"))
+            role = str(ov_entry.get("role") or "STANDARD") if (ov_entry and b.get("_injected")) else "STANDARD"
+            b_name = (ov_entry.get("name") if (ov_entry and "name" in ov_entry) else b.get("name"))
             if w_info is not None:
                 role = "FACULTY_WING"
-                preset = str(ov_entry["preset"]) if (ov_entry and ov_entry.get("preset")) else w_info["preset"]
+                host_ov = overrides_map.get(str(w_info.get("hostId") or "")) or {}
+                preset = (
+                    str(ov_entry["preset"]) if (ov_entry and ov_entry.get("preset"))
+                    else (str(host_ov["preset"]) if host_ov.get("preset") else w_info["preset"])
+                )
                 if ov_entry and ov_entry.get("heightM") is not None:
                     height_m = float(ov_entry["heightM"])
                     h_source = f"override:{ov_entry.get('source', 'overrides.json')}"
@@ -1513,26 +2204,38 @@ def build_campus_geometry(
                     height_m = float(h_info["heightM"])
                     h_source = "courtyard_plinth"
             else:
-                preset = classify_building_preset(b, in_main, in_health, area_m2, overrides_map=overrides_map)
-                height_m, h_source = resolve_building_height(b, preset, in_main, area_m2, overrides_map=overrides_map)
+                if b.get("_injected") and ov_entry and ov_entry.get("preset"):
+                    preset = str(ov_entry["preset"])
+                    height_m = float(ov_entry["heightM"])
+                    h_source = f"override:{ov_entry.get('source', 'overrides.json')}"
+                else:
+                    preset = classify_building_preset(b, in_main, in_health, area_m2, overrides_map=overrides_map)
+                    height_m, h_source = resolve_building_height(b, preset, in_main, area_m2, overrides_map=overrides_map)
 
             pal = PRESET_PALETTES[preset]
             rnd_col = _building_hash_01(bid, 11)
             if preset == "SURROUNDING":
                 wall_col = SURROUNDING_WALL_PALETTES[int(rnd_col * len(SURROUNDING_WALL_PALETTES)) % len(SURROUNDING_WALL_PALETTES)]
             elif bid == "r18072762":
-                # Yemekhane & Kütüphane: warm honey travertine stone (yem_0.jpg & yem_1.jpg)
-                wall_col = (0.84, 0.73, 0.57)
+                # Merkezi Yemekhane & Kütüphane: warm honey-travertine walls (yem_1.jpg & real_9.jpg)
+                wall_col = (0.84, 0.72, 0.56)
             elif preset == "FACULTY_MODERN":
                 shift = 0.96 + 0.07 * rnd_col
                 wall_col = (min(pal["wall"][0] * shift, 0.80), min(pal["wall"][1] * shift, 0.79), min(pal["wall"][2] * shift, 0.76))
+            elif preset == "FACULTY_TECH":
+                shift = 0.97 + 0.05 * rnd_col
+                wall_col = (min(pal["wall"][0] * shift, 0.90), min(pal["wall"][1] * shift, 0.84), min(pal["wall"][2] * shift, 0.72))
             else:
                 wall_col = pal["wall"]
 
             skirt_col = pal["skirt"]
             if role == "COURTYARD_PLINTH":
-                # Warm travertine courtyard terrace floor
                 roof_col = (0.76, 0.72, 0.65)
+            elif bid == "r18072762":
+                # Lush landscaped green roof matching real_9.jpg
+                roof_col = (0.36, 0.50, 0.25)
+            elif preset in ("HANGAR_WORKSHOP", "MTA_HANGAR", "HEALTH_CHECKER", "DORMITORY", "CONSTRUCTION_YURT", "MOSQUE"):
+                roof_col = pal["roof"]
             else:
                 ortho_rgb = sample_footprint_ortho_rgb(ortho_arr, meta, outer, inners)
                 if ortho_rgb is not None:
@@ -1549,32 +2252,108 @@ def build_campus_geometry(
             roof_y = max_y + height_m
             actual_deck_y = roof_y
             visual_top_y = roof_y
+            gable_info: dict[str, Any] | None = None
             eave_outset_m = 0.0
             eave_min_y = roof_y
             eave_max_y = roof_y
             skirt_y = min_y - skirt_depth_m
+            if ov_entry and ov_entry.get("skirtFloorMaxY") is not None:
+                skirt_y = min(skirt_y, float(ov_entry["skirtFloorMaxY"]))
 
             ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, curr_chunk_m)
             bkt = get_bucket(ch_x, ch_z, preset)
 
-            # Determine pitched hipped roof for simple surrounding OR terracotta campus buildings
+            # Determine roof shape: gable (hangars), hipped pitched (surrounding), cantilever flat (faculties/yemekhane), or flat parapet
             ov_roof_shape = str(ov_entry.get("roofShape") or "").strip().lower() if ov_entry else ""
+            is_hangar_gable = preset in ("HANGAR_WORKSHOP", "MTA_HANGAR") or ov_roof_shape == "gable"
             use_pitched = False
             apex_xz = (cx_m, cz_m)
+            is_fac_preset = preset in ("FACULTY_MODERN", "FACULTY_TECH")
             is_fac_terracotta = (
-                preset == "FACULTY_MODERN"
+                is_fac_preset
                 and role != "COURTYARD_PLINTH"
                 and roof_col[0] > roof_col[2] + 0.08
                 and not inners
             )
-            if ov_roof_shape == "pitched" and not inners:
-                use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
-            elif ov_roof_shape != "flat" and ov_roof_shape != "cantilever_flat" and (
-                (preset == "SURROUNDING" and not inners and 35.0 <= area_m2 <= 1000.0) or is_fac_terracotta
-            ):
-                use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
+            if not is_hangar_gable:
+                if ov_roof_shape == "pitched" and not inners:
+                    use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
+                elif ov_roof_shape not in ("flat", "cantilever_flat") and (
+                    (preset == "SURROUNDING" and not inners and 35.0 <= area_m2 <= 1000.0) or is_fac_terracotta
+                ):
+                    use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
 
-            if use_pitched:
+            if is_hangar_gable and not inners:
+                ridge_rise = float(ov_entry.get("ridgeRiseM", 2.0 if preset == "MTA_HANGAR" else 2.8)) if ov_entry else (2.0 if preset == "MTA_HANGAR" else 2.8)
+                hangar_overhang = 0.55
+                ov_ridge_axis = None
+                ov_pos_v = None
+                ov_neg_v = None
+                if ov_entry:
+                    ra = ov_entry.get("ridgeAxisXZ")
+                    if isinstance(ra, list) and len(ra) == 2:
+                        ov_ridge_axis = (float(ra[0]), float(ra[1]))
+                    if ov_entry.get("overhangPosV") is not None:
+                        ov_pos_v = float(ov_entry["overhangPosV"])
+                    if ov_entry.get("overhangNegV") is not None:
+                        ov_neg_v = float(ov_entry["overhangNegV"])
+                fascia_col = (0.49, 0.52, 0.54) if preset == "MTA_HANGAR" else (0.28, 0.31, 0.35)
+                accent_cols = ((0.14, 0.16, 0.19), (0.89, 0.04, 0.08)) if preset == "MTA_HANGAR" else None
+                g_tris, ridge_y = _push_gabled_hangar_roof(
+                    bkt, outer, roof_y, ridge_rise, hangar_overhang,
+                    pal["roof"], wall_col, fascia_col, trim_accent_cols=accent_cols,
+                    ridge_axis_xz=ov_ridge_axis,
+                    overhang_pos_v=ov_pos_v,
+                    overhang_neg_v=ov_neg_v,
+                )
+                building_tris += g_tris
+                eff_ov = max(
+                    hangar_overhang if ov_pos_v is None else ov_pos_v,
+                    hangar_overhang if ov_neg_v is None else ov_neg_v,
+                )
+                eave_outset_m = eff_ov
+                eave_min_y = roof_y - 0.38
+                eave_max_y = roof_y + 0.14
+                visual_top_y = max(visual_top_y, ridge_y)
+                # Compute exact OBB matching _push_gabled_hangar_roof for true slope-accurate collision
+                if ov_ridge_axis is not None:
+                    rax, raz = float(ov_ridge_axis[0]), float(ov_ridge_axis[1])
+                    rl = math.hypot(rax, raz) or 1.0
+                    gux, guz = rax / rl, raz / rl
+                    gvx, gvz = -guz, gux
+                    if gvx < 0.0:
+                        gvx, gvz = -gvx, -gvz
+                    gus = [p[0] * gux + p[1] * guz for p in outer]
+                    gvs = [p[0] * gvx + p[1] * gvz for p in outer]
+                    gcu = 0.5 * (min(gus) + max(gus))
+                    gcv = 0.5 * (min(gvs) + max(gvs))
+                    gocx = gux * gcu + gvx * gcv
+                    gocz = guz * gcu + gvz * gcv
+                    ghv = 0.5 * (max(gvs) - min(gvs))
+                else:
+                    gocx, gocz, _, _, gvx, gvz, _, ghv = _footprint_obb_xz(outer)
+                gable_info = {
+                    "cx": round(gocx, 3),
+                    "cz": round(gocz, 3),
+                    "vx": round(gvx, 6),
+                    "vz": round(gvz, 6),
+                    "halfV": round(ghv, 3),
+                    "eaveY": round(roof_y, 3),
+                    "ridgeY": round(ridge_y, 3),
+                }
+                if preset == "MTA_HANGAR":
+                    wk_cx, wk_cz = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, 512.0 if has_main_bnd else curr_chunk_m)
+                    wk_bkt = get_bucket(wk_cx, wk_cz, "WALKWAY")
+                    mta_bt, mta_st, mta_top, mta_signs, mta_obs = _push_mta_architectural_scope(
+                        bkt, wk_bkt, terrain, outer, max_y, roof_y, ridge_y, ridge_rise
+                    )
+                    building_tris += mta_bt
+                    surface_tris += mta_st
+                    visual_top_y = max(visual_top_y, mta_top)
+                    mta_signage.extend(mta_signs)
+                    mta_crest_obstacles.extend(mta_obs)
+                pitched_roofs += 1
+            elif use_pitched:
                 eave_ring = _outset_ring_xz(outer, 0.55) if is_fac_terracotta else None
                 if eave_ring is not None:
                     eave_outset_m = 0.55
@@ -1700,13 +2479,14 @@ def build_campus_geometry(
                             (0.76, 0.77, 0.78), (0.0, 1.0, 0.0),
                         )
                         building_tris += 1
-            elif preset in ("FACULTY_MODERN", "ADMIN_GLASS") and area_m2 >= 180.0:
-                # Authentic Marmara floating horizontal silver-grey cantilever canopy (+1.95 m) + bright ivory inner U-deck (vali_3.jpg)
+            elif preset in ("FACULTY_MODERN", "FACULTY_TECH", "ADMIN_GLASS") and area_m2 >= 180.0:
+                # Authentic Marmara floating horizontal cantilever canopy + Yemekhane bright ivory cornice & green roof
                 is_yemekhane = (bid == "r18072762")
-                eave_ring = _try_outset_ring_xz(outer, (1.95, 1.45, 0.95)) if (in_main and preset == "FACULTY_MODERN") else _outset_ring_xz(outer, 0.95)
-                eave_top = roof_y + (0.62 if is_yemekhane else 0.38)
-                soffit_col = (0.90, 0.89, 0.86) if is_yemekhane else (0.84, 0.85, 0.86)
-                fascia_col = (0.92, 0.91, 0.88) if is_yemekhane else ((0.32, 0.34, 0.37) if preset == "FACULTY_MODERN" else (0.44, 0.47, 0.51))
+                is_fac_any = preset in ("FACULTY_MODERN", "FACULTY_TECH")
+                eave_ring = _try_outset_ring_xz(outer, (1.95, 1.45, 0.95)) if (in_main and is_fac_any) else _outset_ring_xz(outer, 1.35 if is_yemekhane else 0.95)
+                eave_top = roof_y + (0.68 if is_yemekhane else 0.38)
+                soffit_col = (0.93, 0.91, 0.87) if is_yemekhane else (0.84, 0.85, 0.86)
+                fascia_col = (0.93, 0.91, 0.87) if is_yemekhane else ((0.32, 0.34, 0.37) if is_fac_any else (0.44, 0.47, 0.51))
                 if eave_ring is not None:
                     eave_outset_m = min(1.95, max(0.55, math.hypot(eave_ring[0][0] - outer[0][0], eave_ring[0][1] - outer[0][1])))
                     eave_min_y = roof_y
@@ -1720,7 +2500,6 @@ def build_campus_geometry(
                         if elen < 1e-4:
                             continue
                         enx, enz = -ez / elen, ex / elen
-                        # Bright light-grey cantilever underside soffit (-Y, vali_2.jpg)
                         bkt.push_tri_checked(
                             (o0[0], roof_y, o0[1]), (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]),
                             (0.0, -200.0), (0.0, -200.0), (elen * 0.2, -200.0), soffit_col, (0.0, -1.0, 0.0),
@@ -1729,7 +2508,6 @@ def build_campus_geometry(
                             (o0[0], roof_y, o0[1]), (e1[0], roof_y, e1[1]), (o1[0], roof_y, o1[1]),
                             (0.0, -200.0), (elen * 0.2, -200.0), (elen * 0.2, -200.0), soffit_col, (0.0, -1.0, 0.0),
                         )
-                        # Crisp thin dark charcoal fascia trim (v=-200.0 pure trim)
                         bkt.push_tri_checked(
                             (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]), (e1[0], eave_top, e1[1]),
                             (0.0, -200.0), (elen * 0.2, -200.0), (elen * 0.2, -200.0), fascia_col, (enx, 0.0, enz),
@@ -1742,7 +2520,7 @@ def build_campus_geometry(
                 deck_ring = eave_ring if eave_ring is not None else outer
                 inset_bevel = _try_inset_ring_xz(outer, (3.2, 2.4, 1.7)) if (not inners and area_m2 >= 260.0) else None
                 if inset_bevel is not None:
-                    is_main_fac = (in_main and preset == "FACULTY_MODERN")
+                    is_main_fac = (in_main and is_fac_any)
                     deck_y = eave_top + (0.85 if is_main_fac else 0.95)
                     eave_slope_col = SLATE_TEAL_ROOF if is_main_fac else roof_col
                     deck_col = (
@@ -1794,9 +2572,10 @@ def build_campus_geometry(
                             roof_col, (0.0, 1.0, 0.0),
                         )
                         building_tris += 1
-                    # 3D glass skylight lanterns on Yemekhane / multi-skylight ADMIN_GLASS buildings
+                    # 3D angled reflective glass skylight lanterns over the 11 inner holes on Yemekhane
                     if preset == "ADMIN_GLASS" and (bid == "r18072762" or len(inners) >= 4):
-                        sky_col = (0.42, 0.54, 0.64)
+                        sky_col = (0.34, 0.56, 0.68)
+                        frame_col = (0.93, 0.91, 0.87)
                         for hole in inners:
                             h_ccw = ensure_upward_outer(hole)
                             h_area = abs(signed_area_xz(h_ccw))
@@ -1805,11 +2584,17 @@ def build_campus_geometry(
                             h_ok, h_apex_xz = _is_star_shaped_for_pitched_roof(h_ccw)
                             if not h_ok:
                                 continue
-                            h_apex = (h_apex_xz[0], eave_top + 1.6, h_apex_xz[1])
+                            h_apex = (h_apex_xz[0], eave_top + 1.85, h_apex_xz[1])
                             hn = len(h_ccw)
                             for i in range(hn):
                                 p0, p1 = h_ccw[i], h_ccw[(i + 1) % hn]
-                                a3, b3 = (p0[0], eave_top, p0[1]), (p1[0], eave_top, p1[1])
+                                # Crisp ivory skylight curb collar rising 0.45 m above green roof
+                                ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+                                elen = math.hypot(ex, ez)
+                                if elen > 0.2:
+                                    enx, enz = -ez / elen, ex / elen
+                                    building_tris += _push_wall_box_extrusion(bkt, p0, p1, enx, enz, eave_top, eave_top + 0.42, 0.20, frame_col, -200.0)
+                                a3, b3 = (p0[0], eave_top + 0.40, p0[1]), (p1[0], eave_top + 0.40, p1[1])
                                 e1v = (b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2])
                                 e2v = (h_apex[0] - a3[0], h_apex[1] - a3[1], h_apex[2] - a3[2])
                                 nx = e1v[1] * e2v[2] - e1v[2] * e2v[1]
@@ -1820,10 +2605,11 @@ def build_campus_geometry(
                                 nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
                                 bkt.push_tri_checked(
                                     a3, b3, h_apex,
-                                    (p0[0] * 0.2, p0[1] * 0.2), (p1[0] * 0.2, p1[1] * 0.2), (h_apex_xz[0] * 0.2, h_apex_xz[1] * 0.2),
+                                    (0.0, -200.0), (1.0, -200.0), (0.5, -200.0),
                                     sky_col, (nx / nl, ny / nl, nz / nl),
                                 )
                                 building_tris += 1
+                            visual_top_y = max(visual_top_y, eave_top + 1.85)
             else:
                 # Flat roof triangles (ear-clipping preserving courtyard holes, +Y normal)
                 roof_tris = triangulate_polygon_xz(outer, inners)
@@ -1874,11 +2660,12 @@ def build_campus_geometry(
             for hole in inners:
                 extrude_ring_walls(hole)
 
-            # True 3D Marmara architectural relief on main-campus FACULTY_MODERN & ADMIN_GLASS (incl. COURTYARD_PLINTH)
-            if in_main and preset in ("FACULTY_MODERN", "ADMIN_GLASS") and height_m >= 6.5:
+            # True 3D architectural relief per locked preset contract
+            if in_main and preset in ("FACULTY_MODERN", "FACULTY_TECH", "ADMIN_GLASS") and height_m >= 6.5:
                 is_yem = (bid == "r18072762")
-                ledge_col = (0.92, 0.91, 0.88) if is_yem else ((0.76, 0.76, 0.74) if preset == "FACULTY_MODERN" else (0.76, 0.78, 0.81))
-                pil_col = (0.86, 0.83, 0.78) if is_yem else ((0.38, 0.40, 0.43) if preset == "FACULTY_MODERN" else (0.70, 0.73, 0.77))
+                is_fac_any = preset in ("FACULTY_MODERN", "FACULTY_TECH")
+                ledge_col = (0.93, 0.91, 0.87) if is_yem else ((0.88, 0.83, 0.74) if preset == "FACULTY_TECH" else ((0.76, 0.76, 0.74) if is_fac_any else (0.76, 0.78, 0.81)))
+                pil_col = (0.24, 0.26, 0.29) if is_yem else ((0.35, 0.34, 0.32) if preset == "FACULTY_TECH" else ((0.38, 0.40, 0.43) if is_fac_any else (0.70, 0.73, 0.77)))
                 rn = len(outer)
                 best_edge_idx = -1
                 best_edge_len = 0.0
@@ -1893,13 +2680,30 @@ def build_campus_geometry(
                     if elen > best_edge_len:
                         best_edge_len = elen
                         best_edge_idx = i
-                    # 1) Crisp light stone horizontal floor slab ledges
+                    # 1) Crisp stone horizontal floor slab ledges / cornices
                     for fl_off in (3.8, 7.6, 11.4):
                         ly = max_y + fl_off
                         if ly < roof_y - 0.8:
-                            building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, ly - 0.17, ly + 0.17, 0.28, ledge_col, -200.0)
-                    # 2) Dark charcoal-basalt structural corner & flanking piers (vali_3.jpg & vali_2.jpg)
-                    if elen >= 10.0:
+                            l_depth = 0.46 if is_yem else 0.28
+                            l_half_h = 0.24 if is_yem else 0.17
+                            building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, ly - l_half_h, ly + l_half_h, l_depth, ledge_col, -200.0)
+                    # 2) Yemekhane recessed floor-2 dark-glass colonnade gallery (yem_1.jpg & real_9.jpg)
+                    if is_yem:
+                        if roof_y >= max_y + 7.6:
+                            glass_band_col = (0.11, 0.15, 0.20)
+                            building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, max_y + 3.95, max_y + 7.36, 0.06, glass_band_col, -200.0)
+                            n_cols = max(2, int(round((elen - 1.6) / 5.5)))
+                            for k in range(n_cols + 1):
+                                t_pos = 0.8 + (elen - 1.6) * (k / n_cols)
+                                s0_c = max(0.0, t_pos - 0.34)
+                                s1_c = min(elen, t_pos + 0.34)
+                                if s1_c - s0_c < 0.2:
+                                    continue
+                                cp0 = (p0[0] + tx * s0_c, p0[1] + tz * s0_c)
+                                cp1 = (p0[0] + tx * s1_c, p0[1] + tz * s1_c)
+                                building_tris += _push_wall_box_extrusion(bkt, cp0, cp1, nx, nz, max_y, max_y + 7.6, 0.42, pil_col, -200.0)
+                    elif elen >= 10.0:
+                        # Dark charcoal-basalt structural corner & flanking piers (vali_3.jpg & real_4.jpg)
                         pil_w = 1.15
                         n_bays = max(1, int(round((elen - 1.2) / 7.5)))
                         for k in range(n_bays + 1):
@@ -1911,22 +2715,20 @@ def build_campus_geometry(
                             pp0 = (p0[0] + tx * s0_d, p0[1] + tz * s0_d)
                             pp1 = (p0[0] + tx * s1_d, p0[1] + tz * s1_d)
                             building_tris += _push_wall_box_extrusion(bkt, pp0, pp1, nx, nz, max_y, roof_y, 0.30, pil_col, -200.0)
-                # 3) Iconic Marmara perforated stone lattice screen + 5-tier stepped-pyramid dark glass entrance (vali_2.jpg & vali_3.jpg)
-                if preset == "FACULTY_MODERN" and area_m2 >= 320.0 and best_edge_idx >= 0 and best_edge_len >= 16.0:
+                # 3) Iconic Marmara perforated stone lattice screen + 5-tier stepped-pyramid dark glass entrance (vali_3.jpg & real_4.jpg)
+                if is_fac_any and area_m2 >= 320.0 and best_edge_idx >= 0 and best_edge_len >= 16.0:
                     p0, p1 = outer[best_edge_idx], outer[(best_edge_idx + 1) % rn]
                     ex, ez = p1[0] - p0[0], p1[1] - p0[1]
                     tx, tz = ex / best_edge_len, ez / best_edge_len
                     nx, nz = -ez / best_edge_len, ex / best_edge_len
                     mid_s = 0.5 * best_edge_len
                     p_top = min(max_y + 7.0, roof_y)
-                    lattice_stone = (0.78, 0.78, 0.76)
+                    lattice_stone = (0.86, 0.80, 0.69) if preset == "FACULTY_TECH" else (0.78, 0.78, 0.76)
                     pyr_glass = (0.14, 0.17, 0.22)
                     def _seg_at(s_a: float, s_b: float) -> tuple[tuple[float, float], tuple[float, float]]:
                         return (p0[0] + tx * s_a, p0[1] + tz * s_a), (p0[0] + tx * s_b, p0[1] + tz * s_b)
-                    # Perforated travertine brise-soleil screen (v = -300.0 triggers dotted square lattice shader)
                     sp0, sp1 = _seg_at(mid_s - 5.25, mid_s + 5.25)
                     building_tris += _push_wall_box_extrusion(bkt, sp0, sp1, nx, nz, max_y, p_top, 0.42, lattice_stone, -300.0)
-                    # 5 stacked narrowing dark-glass stepped-pyramid entrance tiers (v = -200.0 dark glass)
                     pyr_max_h = max(3.6, min(6.4, roof_y - max_y - 0.3))
                     tier_widths = (5.4, 4.3, 3.2, 2.1, 1.1)
                     tier_h = pyr_max_h / float(len(tier_widths))
@@ -1935,11 +2737,78 @@ def build_campus_geometry(
                         ty1 = max_y + (ti + 1) * tier_h
                         tp0, tp1 = _seg_at(mid_s - 0.5 * tw, mid_s + 0.5 * tw)
                         building_tris += _push_wall_box_extrusion(bkt, tp0, tp1, nx, nz, ty0, ty1, 0.54, pyr_glass, -200.0)
+            elif preset in ("HANGAR_WORKSHOP", "MTA_HANGAR"):
+                # Dark slate industrial corner pilasters ONLY (NO faculty cantilever/lattice portals!)
+                corner_col = (0.34, 0.37, 0.41)
+                rn = len(outer)
+                for i in range(rn):
+                    p0, p1 = outer[i], outer[(i + 1) % rn]
+                    ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+                    elen = math.hypot(ex, ez)
+                    if elen < 3.0:
+                        continue
+                    tx, tz = ex / elen, ez / elen
+                    nx, nz = -ez / elen, ex / elen
+                    pw = min(0.95, 0.14 * elen)
+                    building_tris += _push_wall_box_extrusion(bkt, p0, (p0[0] + tx * pw, p0[1] + tz * pw), nx, nz, max_y, roof_y, 0.24, corner_col, -200.0)
+                    building_tris += _push_wall_box_extrusion(bkt, (p1[0] - tx * pw, p1[1] - tz * pw), p1, nx, nz, max_y, roof_y, 0.24, corner_col, -200.0)
+            elif preset in ("HEALTH_CHECKER", "DORMITORY"):
+                # Clean flat parapet coping trim (zero faculty cantilever or lattice portal)
+                coping_col = (0.86, 0.89, 0.91) if preset == "HEALTH_CHECKER" else (0.79, 0.76, 0.71)
+                rn = len(outer)
+                for i in range(rn):
+                    p0, p1 = outer[i], outer[(i + 1) % rn]
+                    ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+                    elen = math.hypot(ex, ez)
+                    if elen < 1.5:
+                        continue
+                    nx, nz = -ez / elen, ex / elen
+                    building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, roof_y - 0.15, roof_y + 0.55, 0.24, coping_col, -200.0)
+                visual_top_y = max(visual_top_y, roof_y + 0.55)
+            elif preset == "CONSTRUCTION_YURT":
+                # Raw concrete slab ledges every 3.8 m + open perimeter columns on top incomplete story + core box
+                slab_col = (0.54, 0.54, 0.52)
+                col_col = (0.60, 0.60, 0.58)
+                void_col = (0.19, 0.20, 0.22)
+                rn = len(outer)
+                for i in range(rn):
+                    p0, p1 = outer[i], outer[(i + 1) % rn]
+                    ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+                    elen = math.hypot(ex, ez)
+                    if elen < 1.5:
+                        continue
+                    tx, tz = ex / elen, ez / elen
+                    nx, nz = -ez / elen, ex / elen
+                    fl_y = max_y + 3.8
+                    while fl_y <= roof_y + 0.05:
+                        building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, fl_y - 0.24, fl_y + 0.12, 0.34, slab_col, -200.0)
+                        fl_y += 3.8
+                    if roof_y >= max_y + 7.6 and elen >= 4.0:
+                        building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, roof_y - 3.65, roof_y - 0.26, 0.06, void_col, -200.0)
+                        n_cols = max(1, int(round(elen / 6.0)))
+                        for k in range(n_cols + 1):
+                            t_pos = elen * (k / n_cols)
+                            s0_c = max(0.0, t_pos - 0.28)
+                            s1_c = min(elen, t_pos + 0.28)
+                            if s1_c - s0_c < 0.2:
+                                continue
+                            cp0 = (p0[0] + tx * s0_c, p0[1] + tz * s0_c)
+                            cp1 = (p0[0] + tx * s1_c, p0[1] + tz * s1_c)
+                            building_tris += _push_wall_box_extrusion(bkt, cp0, cp1, nx, nz, roof_y - 3.68, roof_y + 0.12, 0.36, col_col, -200.0)
+                # Subtle concrete elevator/rebar core rising on top unfinished slab
+                ocx_c, ocz_c, ux_c, uz_c, vx_c, vz_c, hu_c, hv_c = _footprint_obb_xz(outer)
+                cw_u = min(3.8, hu_c * 0.45)
+                cw_v = min(2.8, hv_c * 0.45)
+                core_h = 2.6
+                cp_a = (ocx_c - ux_c * cw_u + vx_c * cw_v, ocz_c - uz_c * cw_u + vz_c * cw_v)
+                cp_b = (ocx_c + ux_c * cw_u + vx_c * cw_v, ocz_c + uz_c * cw_u + vz_c * cw_v)
+                building_tris += _push_wall_box_extrusion(bkt, cp_a, cp_b, -vx_c, -vz_c, roof_y, roof_y + core_h, 2.0 * cw_v, slab_col, -200.0)
+                visual_top_y = max(visual_top_y, roof_y + core_h)
 
             xs = [p[0] for p in outer]
             zs = [p[1] for p in outer]
             visual_top_y = max(visual_top_y, actual_deck_y, roof_y)
-            collider_buildings.append({
+            b_rec: dict[str, Any] = {
                 "id": b.get("id"),
                 "name": b_name,
                 "preset": preset,
@@ -1962,7 +2831,24 @@ def build_campus_geometry(
                 "heightSource": h_source,
                 "outer": [[round(p[0], 3), round(p[1], 3)] for p in outer],
                 "inners": [[[round(p[0], 3), round(p[1], 3)] for p in hr] for hr in inners],
-            })
+            }
+            if gable_info is not None:
+                b_rec["gable"] = gable_info
+            collider_buildings.append(b_rec)
+            if ov_entry and ov_entry.get("buildingCode"):
+                building_code_signs.extend(_make_building_code_signs(
+                    bid=bid,
+                    code=str(ov_entry["buildingCode"]),
+                    subtitle=str(ov_entry.get("codeSubtitle") or ""),
+                    style=str(ov_entry.get("codeStyle") or "faculty"),
+                    preset=preset,
+                    outer=outer,
+                    inners=inners,
+                    max_y=max_y,
+                    roof_y=roof_y,
+                    actual_deck_y=actual_deck_y,
+                    gable_info=gable_info,
+                ))
             # Avoid duplicating landmark label on the lowered plinth when its U-wing carries the full name
             if b_name and role != "COURTYARD_PLINTH":
                 landmarks.append({
@@ -2005,6 +2891,24 @@ def build_campus_geometry(
                     "z": round(pz, 3),
                     "heightM": 3.0,
                 })
+
+        # 2b) Ensure grouped Mühendislik Fakültesi (M1–M5) landmark exists when M1–M5 are present
+        m_blocks = [lm for lm in landmarks if str(lm.get("name") or "").strip().upper() in ("M1", "M2", "M3", "M4", "M5")]
+        if len(m_blocks) >= 3 and not any("mühendislik fakültesi (m1" in str(lm.get("name") or "").lower() for lm in landmarks):
+            mcx = sum(float(lm["x"]) for lm in m_blocks) / len(m_blocks)
+            mcz = sum(float(lm["z"]) for lm in m_blocks) / len(m_blocks)
+            mcy = max(float(lm["y"]) for lm in m_blocks)
+            landmarks.append({
+                "id": "group_muhendislik_m1_m5",
+                "name": "Mühendislik Fakültesi (M1–M5)",
+                "preset": "FACULTY_MODERN",
+                "role": "LANDMARK_GROUP",
+                "buildingType": "university",
+                "x": round(mcx, 3),
+                "y": round(mcy, 3),
+                "z": round(mcz, 3),
+                "heightM": 19.0,
+            })
 
         # 3-4) Roads/walkways/pitches ribbons:
         #   - When ortho is unavailable: emit ALL roads/parking/squares/pitches.
@@ -2165,19 +3069,19 @@ def build_campus_geometry(
                     _subdivide_and_push_surface_tri(bkt, terrain, a, bpt, cpt, off_p, col_p, max_poly_edge)
                 surface_tris += (len(bkt.indices) - before) // 3
 
-        return buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count
+        return buckets, landmarks, collider_buildings, mta_signage, mta_crest_obstacles, building_code_signs, building_tris, surface_tris, paired_wings, pitched_roofs, override_count
 
     chosen_chunk_m = chunk_size_m
-    buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
+    buckets, landmarks, collider_buildings, mta_signage, mta_crest_obstacles, building_code_signs, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
     for step_chunk_m in (256.0, 384.0, 512.0):
         if len(buckets) <= max_draw_calls:
             break
         if chosen_chunk_m < step_chunk_m:
             chosen_chunk_m = step_chunk_m
-            buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
+            buckets, landmarks, collider_buildings, mta_signage, mta_crest_obstacles, building_code_signs, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
     if len(buckets) > max_draw_calls:
         chosen_chunk_m = max(float(meta["sizeXM"]), float(meta["sizeZM"]), 512.0)
-        buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
+        buckets, landmarks, collider_buildings, mta_signage, mta_crest_obstacles, building_code_signs, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
 
     # Write packed binary buffer & manifest
     bin_bytes = bytearray()
@@ -2231,6 +3135,9 @@ def build_campus_geometry(
         "usedOrthoSurfaceMode": ortho_arr is not None,
         "landmarksCount": len(landmarks),
         "takeoffPad": takeoff_pad,
+        "mtaSignage": mta_signage,
+        "mtaCrestObstacles": mta_crest_obstacles,
+        "buildingCodeSigns": building_code_signs,
         "batches": batches,
     }
     (data_dir / "campus_geometry_manifest.json").write_text(
@@ -2293,11 +3200,17 @@ def compute_rte_physics_data_sha256(
         )
         deck_y = bld.get("deckY", bld["roofY"])
         vtop = bld["visualTopY"] if bld.get("visualTopY") is not None else max(float(bld["roofY"]), float(deck_y))
+        g_info = bld.get("gable")
+        g_suffix = (
+            f"|G:{_fmt_q(g_info['cx'])},{_fmt_q(g_info['cz'])},{_fmt_q(g_info['vx'], 10000)},{_fmt_q(g_info['vz'], 10000)},{_fmt_q(g_info['halfV'])},{_fmt_q(g_info['eaveY'])},{_fmt_q(g_info['ridgeY'])}"
+            if (g_info is not None and g_info.get("eaveY") is not None and g_info.get("ridgeY") is not None)
+            else ""
+        )
         parts.append(
             f"B|{bld.get('id', '')}|{_fmt_q(bld['minX'])},{_fmt_q(bld['maxX'])},{_fmt_q(bld['minZ'])},{_fmt_q(bld['maxZ'])}"
             f"|{_fmt_q(bld['skirtY'])},{_fmt_q(bld['roofY'])},{_fmt_q(deck_y)},{_fmt_q(vtop)}"
             f"|{_fmt_q(bld.get('eaveOutsetM', 0.0))},{_fmt_q(bld.get('eaveMinY', bld['roofY']))},{_fmt_q(bld.get('eaveMaxY', bld['roofY']))}"
-            f"|{outer_s}|{inners_s}"
+            f"|{outer_s}|{inners_s}{g_suffix}"
         )
     for obs in colliders.get("obstacles", []):
         parts.append(

@@ -140,11 +140,14 @@ export function computeRtePhysicsDataSha256({ dataVersion = 'rte-data-1', meta, 
     const eOut = bld.eaveOutsetM ?? 0;
     const eMin = bld.eaveMinY !== undefined && bld.eaveMinY !== null ? bld.eaveMinY : bld.roofY;
     const eMax = bld.eaveMaxY !== undefined && bld.eaveMaxY !== null ? bld.eaveMaxY : bld.roofY;
+    const gSuffix = bld.gable && Number.isFinite(Number(bld.gable.eaveY)) && Number.isFinite(Number(bld.gable.ridgeY))
+      ? `|G:${_fmtQ(bld.gable.cx)},${_fmtQ(bld.gable.cz)},${_fmtQ(bld.gable.vx, 10000)},${_fmtQ(bld.gable.vz, 10000)},${_fmtQ(bld.gable.halfV)},${_fmtQ(bld.gable.eaveY)},${_fmtQ(bld.gable.ridgeY)}`
+      : '';
     parts.push(
       `B|${bld.id || ''}|${_fmtQ(bld.minX)},${_fmtQ(bld.maxX)},${_fmtQ(bld.minZ)},${_fmtQ(bld.maxZ)}` +
       `|${_fmtQ(bld.skirtY)},${_fmtQ(bld.roofY)},${_fmtQ(deckY)},${_fmtQ(vtop)}` +
       `|${_fmtQ(eOut)},${_fmtQ(eMin)},${_fmtQ(eMax)}` +
-      `|${outerS}|${innersS}`
+      `|${outerS}|${innersS}${gSuffix}`
     );
   }
   const obsList = colliders.obstacles || [];
@@ -216,7 +219,13 @@ export function createRteTerrainContextFromData({ meta, heights, colliders, take
           seen.add(bi);
           const b = colliders.buildings[bi];
           if (!b) continue;
-          const topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+          let topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+          if (b.gable && Number.isFinite(b.gable.eaveY) && Number.isFinite(b.gable.ridgeY)) {
+            const g = b.gable;
+            const dRidge = Math.abs((x - g.cx) * g.vx + (z - g.cz) * g.vz);
+            const tSlope = Math.min(1.0, dRidge / Math.max(Number(g.halfV) || 0.1, 0.1));
+            topY = g.ridgeY - tSlope * (g.ridgeY - g.eaveY);
+          }
           if (y > topY + padM || y < b.skirtY) continue;
           const eOut = Number(b.eaveOutsetM) || 0;
           const inEave = eOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) && y >= b.eaveMinY - padM && y <= b.eaveMaxY + padM;

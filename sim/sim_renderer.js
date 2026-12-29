@@ -304,8 +304,8 @@ export const VOLUMETRIC_FOG_MAP_ZONES = Object.freeze({
 
 export function snapVolumetricFogSteps(rawSteps) {
   const n = finiteOr(rawSteps, DEFAULT_VOLUMETRIC_FOG_CONFIG.steps);
-  const allowed = [16, 24, 30];
-  let best = allowed[2];
+  const allowed = [12, 16, 24, 30];
+  let best = allowed[allowed.length - 1];
   let bestDist = Infinity;
   for (const s of allowed) {
     const d = Math.abs(n - s);
@@ -446,9 +446,9 @@ vec4 volFogProjectCsm(int layer, vec3 p) {
   return uLightViewProj[3] * vec4(p, 1.0);
 }
 
-float sampleVolFogShadow(vec3 p) {
+float sampleVolFogShadowDir(vec3 p, vec3 camFwdN) {
   if (uShadowsEnabled < 0.5 || uUseShadowMap < 0.5) return 1.0;
-  float viewDepth = dot(p - uShadowCamPos, normalize(uCamForward));
+  float viewDepth = dot(p - uShadowCamPos, camFwdN);
   if (viewDepth < 0.0 || viewDepth > uShadowMaxDist) return 1.0;
   int layer = 3;
   if (viewDepth <= uCascadeSplits.x) layer = 0;
@@ -461,6 +461,10 @@ float sampleVolFogShadow(vec3 p) {
   float lit = (proj.z - 0.0005 <= mapDepth) ? 1.0 : 0.0;
   float fade = smoothstep(uShadowMaxDist * 0.86, uShadowMaxDist, viewDepth);
   return mix(lit, 1.0, fade);
+}
+
+float sampleVolFogShadow(vec3 p) {
+  return sampleVolFogShadowDir(p, normalize(uCamForward));
 }
 
 float volFogWakeClear(vec3 p) {
@@ -486,10 +490,10 @@ float volFogWakeClear(vec3 p) {
   return 1.0 - uFogWakeStrength * bestClear;
 }
 
-float volFogDensityAt(vec3 p, float t, bool fastOctave, bool checkWake) {
-  float hAtten = exp(-max(p.y - uFogBaseY, 0.0) / max(uFogHeightScale, 0.25));
+float volFogDensityAtFast(vec3 p, float t, bool fastOctave, bool checkWake, float invHeightScale, vec2 invZoneRadius) {
+  float hAtten = exp(-max(p.y - uFogBaseY, 0.0) * invHeightScale);
   if (hAtten < 0.003) return 0.0;
-  vec2 zq = (p.xz - uFogZoneCenter) / max(uFogZoneRadius, vec2(1.0));
+  vec2 zq = (p.xz - uFogZoneCenter) * invZoneRadius;
   float zoneMask = 1.0 - smoothstep(0.65, 1.15, length(zq));
   float regScale = mix(uFogOutsideScale, 1.0, zoneMask);
   vec2 p1 = p.xz * 0.022 + vec2(t * 0.018, -t * 0.011) + vec2(p.y * 0.06, -p.y * 0.04);
@@ -515,6 +519,8 @@ vec4 evalVolumetricFog(vec3 camPos, vec3 rayDir, float surfaceDist, vec3 sunDir,
   }
   float marchLen = min(max(0.0, surfaceDist - tStart), max(uFogMaxDist, 1.0));
   if (marchLen < 0.05) return vec4(0.0, 0.0, 0.0, 1.0);
+  float invHeightScale = 1.0 / max(uFogHeightScale, 0.25);
+  vec2 invZoneRadius = 1.0 / max(uFogZoneRadius, vec2(1.0));
   float fogTopY = uFogBaseY + max(uFogHeightScale, 0.25) * 6.0;
   if (camPos.y > fogTopY && rayDir.y >= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
   // Per-ray bounding sphere check against aircraft propwash wake (skips wake math on ~95% of rays!)
@@ -526,14 +532,20 @@ vec4 evalVolumetricFog(vec3 camPos, vec3 rayDir, float surfaceDist, vec3 sunDir,
     rayHitsWake = dot(closest, closest) < 121.0;
   }
   vec3 L = normalize(sunDir);
+  vec3 camFwdN = normalize(uCamForward);
   float phase = 0.32 + 1.5 * pow(clamp(dot(rayDir, L), 0.0, 1.0), 7.0);
   vec3 sunColorOnly = mix(vec3(1.0, 0.91, 0.76), vec3(1.0, 0.80, 0.54), warmTint);
   sunColorOnly = mix(sunColorOnly, vec3(0.28, 0.34, 0.52), nightFactor);
   vec3 shadowFogCol = vec3(0.15, 0.17, 0.23) * (1.0 - nightFactor * 0.68);
   vec3 litFogCol = sunColorOnly * phase * 1.15;
   int steps = clamp(uVolFogSteps, 8, 30);
+  bool isLongMarch = (uFogMaxDist > 400.0);
+  if (isLongMarch && steps <= 12) steps = 9;
   float invSteps = 1.0 / float(steps);
   float jitter = InterleavedGradientNoise(gl_FragCoord.xy);
+  int shadowStride = isLongMarch ? 4 : 2;
+  int nextShadowStep = 0;
+  bool hasShadowSample = false;
   vec3 accumLight = vec3(0.0);
   float transmittance = 1.0;
   float prevFrac = 0.0;
@@ -548,10 +560,16 @@ vec4 evalVolumetricFog(vec3 camPos, vec3 rayDir, float surfaceDist, vec3 sunDir,
     prevFrac = nextFrac;
     float tSample = mix(t0, t1, jitter);
     vec3 p = camPos + rayDir * tSample;
-    float dens = volFogDensityAt(p, uTime, i >= 8, rayHitsWake && tSample < 22.0);
+    if (p.y > fogTopY) continue;
+    float dens = volFogDensityAtFast(p, uTime, isLongMarch || i >= 4, rayHitsWake && tSample < 22.0, invHeightScale, invZoneRadius);
     if (dens > 1e-5) {
-      if (dens > 0.0004 && ((i & 1) == 0)) {
-        lastSunVis = sampleVolFogShadow(p);
+      if (tSample > uShadowMaxDist) {
+        lastSunVis = 1.0;
+      } else if (dens > 0.0004 && i >= nextShadowStep) {
+        float visSample = sampleVolFogShadowDir(p, camFwdN);
+        lastSunVis = hasShadowSample ? mix(lastSunVis, visSample, 0.72) : visSample;
+        hasShadowSample = true;
+        nextShadowStep = i + shadowStride;
       }
       vec3 stepCol = mix(shadowFogCol, litFogCol, lastSunVis);
       float stepTrans = exp(-dens * dt);
@@ -619,11 +637,25 @@ precision highp float;
 in vec2 vUv;
 
 uniform sampler2D uFogTex;
+uniform vec2 uFogTexelSize;
 
 out vec4 fragColor;
 
 void main() {
-  fragColor = texture(uFogTex, vUv);
+  vec4 c = texture(uFogTex, vUv);
+  vec2 h = uFogTexelSize * 0.5;
+  vec4 s0 = texture(uFogTex, vUv + vec2(-h.x, -h.y));
+  vec4 s1 = texture(uFogTex, vUv + vec2( h.x, -h.y));
+  vec4 s2 = texture(uFogTex, vUv + vec2(-h.x,  h.y));
+  vec4 s3 = texture(uFogTex, vUv + vec2( h.x,  h.y));
+  float w0 = 1.0 / (0.04 + abs(s0.a - c.a) * 14.0);
+  float w1 = 1.0 / (0.04 + abs(s1.a - c.a) * 14.0);
+  float w2 = 1.0 / (0.04 + abs(s2.a - c.a) * 14.0);
+  float w3 = 1.0 / (0.04 + abs(s3.a - c.a) * 14.0);
+  float wc = 50.0;
+  vec4 num = c * wc + s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3;
+  float den = wc + w0 + w1 + w2 + w3;
+  fragColor = num / max(den, 1e-5);
 }
 `;
 
@@ -1813,11 +1845,17 @@ export const RTE_PRESET_INDEX = Object.freeze({
   SPORTS: 3,
   UTILITY: 4,
   MOSQUE: 5,
+  FACULTY_TECH: 6,
+  HANGAR_WORKSHOP: 7,
+  MTA_HANGAR: 8,
+  HEALTH_CHECKER: 9,
   ROAD_ASPHALT: 10,
   WALKWAY: 11,
   PARKING_PLAZA: 11,
   SPORTS_PITCH: 12,
   MOSQUE_DETAILS: 13,
+  DORMITORY: 14,
+  CONSTRUCTION_YURT: 15,
 });
 
 export function sampleRteTerrainHeight(meta, heightsF32, x, z) {
@@ -1896,7 +1934,13 @@ export function checkRtePointCollision(colliders, x, y, z, padM = 0) {
         seen.add(bi);
         const b = colliders.buildings[bi];
         if (!b) continue;
-        const topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+        let topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+        if (b.gable && Number.isFinite(b.gable.eaveY) && Number.isFinite(b.gable.ridgeY)) {
+          const g = b.gable;
+          const dRidge = Math.abs((x - g.cx) * g.vx + (z - g.cz) * g.vz);
+          const tSlope = Math.min(1.0, dRidge / Math.max(Number(g.halfV) || 0.1, 0.1));
+          topY = g.ridgeY - tSlope * (g.ridgeY - g.eaveY);
+        }
         if (y > topY + padM || y < b.skirtY) continue;
         const eaveOut = Number(b.eaveOutsetM) || 0;
         const inEaveBand = eaveOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) &&
@@ -2238,6 +2282,16 @@ float sampleCsmLayer(int layer, vec3 worldPos, vec3 N, float ndotl, float rotAng
 
   float layerF = float(layer);
   float vis = 0.0;
+  if (layer >= 2 && uShadowMaxDist > 300.0) {
+    // 6-tap rotated Poisson PCF on distant RTE cascades 2..3 (cuts shadow fetches 50% with smooth edges)
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p0)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p2)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p4)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p6)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p8)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p10) * rad, layerF)).r) ? 1.0 : 0.0;
+    return vis / 6.0;
+  }
   vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p0)  * rad, layerF)).r) ? 1.0 : 0.0;
   vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p1)  * rad, layerF)).r) ? 1.0 : 0.0;
   vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p2)  * rad, layerF)).r) ? 1.0 : 0.0;
@@ -3199,6 +3253,16 @@ float sampleGroundCsmLayer(int layer, vec3 worldPos, float ndotl, float rotAng) 
 
   float layerF = float(layer);
   float vis = 0.0;
+  if (layer >= 2 && uShadowMaxDist > 300.0) {
+    // 6-tap rotated Poisson PCF on distant RTE cascades 2..3 (cuts shadow fetches 50% with smooth edges)
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p0)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p2)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p4)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p6)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p8)  * rad, layerF)).r) ? 1.0 : 0.0;
+    vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p10) * rad, layerF)).r) ? 1.0 : 0.0;
+    return vis / 6.0;
+  }
   vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p0)  * rad, layerF)).r) ? 1.0 : 0.0;
   vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p1)  * rad, layerF)).r) ? 1.0 : 0.0;
   vis += (refZ <= texture(uShadowMap, vec3(proj.xy + (rot * p2)  * rad, layerF)).r) ? 1.0 : 0.0;
@@ -3423,6 +3487,11 @@ void main() {
   float shoulder = (uMapStyle > 3.5) ? 0.0 : (1.0 - smoothstep(0.5, 4.5, rwyDist));
 
   if (texOn || pbrOn) {
+    if (uMapStyle > 3.5 && uRteHasOrtho > 0.5 && texOn) {
+      // RTE orthophoto terrain computes its own ortho+detail shading below; skip unused 16-tap classic/modern soil/grass/swale fetches!
+      groundN = normalize(vWorldNormal);
+      groundRough = 0.88;
+    } else {
     float edgeNoise = (vNoiseGroundSafe(xz * 0.045 + vec2(5.2, 1.9)) - 0.5) * 2.0
                     + (vNoiseGroundSafe(xz * 0.14 - vec2(2.1, 6.7)) - 0.5) * 0.8;
     float dryMask = smoothstep(0.30, 0.72, patchTone + 0.14 * edgeNoise);
@@ -3483,6 +3552,7 @@ void main() {
       }
       groundRough = clamp(r, 0.72, 0.98);
     }
+    }
   } else {
     if (uGraphicsQuality > 0.5 && uMapStyle > 0.5) {
       float macroNoise = valueNoise(xz * 0.0085 + vec2(4.2, 9.1));
@@ -3525,19 +3595,28 @@ void main() {
       }
       float nearFade = 1.0 - smoothstep(45.0, 210.0, dist);
       float s2DetailMix = (uRteHasOrthoCore > 0.5) ? 0.0 : (1.0 - smoothstep(30.0, 220.0, dist));
-      vec3 paveDet = sampleAntiTile(uTexGravel, xz, 0.24, dist);
-      vec3 soilDet = sampleAntiTile(uTexSoil, xz, 0.16, dist);
-      vec3 grassDet = sampleAntiTile(uTexDryGrass, xz, 0.20, dist);
-      vec3 turfDet = mix(soilDet, grassDet, clamp(0.35 + sp.r * 0.65, 0.0, 1.0));
-      vec3 detailTex = mix(turfDet, paveDet, clamp(sp.g, 0.0, 1.0));
-      vec3 splatTint = mix(detailTex, vec3(0.18, 0.34, 0.15) * (0.85 + 0.30 * dot(grassDet, vec3(0.333))), sp.r * 0.65);
-      splatTint = mix(splatTint, vec3(0.36, 0.36, 0.37) * (0.88 + 0.24 * dot(paveDet, vec3(0.333))), sp.g * 0.70);
-      float detailMod = clamp(0.78 + 0.44 * dot(detailTex, vec3(0.333)), 0.72, 1.28);
-      // Close-range crisp micro-grain (tarmac/stone/grass aggregate at 1..75 m)
       float nearMicro = 1.0 - smoothstep(10.0, 75.0, dist);
-      float gMed = dot(texture(uTexGravel, xz * 0.52).rgb, vec3(0.333));
-      float gFine = dot(texture(uTexGravel, xz * 1.95).rgb, vec3(0.333));
-      float microGrain = clamp(0.84 + 0.22 * gMed + 0.14 * gFine, 0.78, 1.22);
+      float detailMod = 1.0;
+      vec3 splatTint = orthoCol;
+      if (nearFade > 0.005 || s2DetailMix > 0.005) {
+        vec3 paveDet = sampleAntiTile(uTexGravel, xz, 0.24, dist);
+        vec3 soilDet = sampleAntiTile(uTexSoil, xz, 0.16, dist);
+        vec3 grassDet = sampleAntiTile(uTexDryGrass, xz, 0.20, dist);
+        vec3 turfDet = mix(soilDet, grassDet, clamp(0.35 + sp.r * 0.65, 0.0, 1.0));
+        vec3 detailTex = mix(turfDet, paveDet, clamp(sp.g, 0.0, 1.0));
+        splatTint = mix(detailTex, vec3(0.18, 0.34, 0.15) * (0.85 + 0.30 * dot(grassDet, vec3(0.333))), sp.r * 0.65);
+        splatTint = mix(splatTint, vec3(0.36, 0.36, 0.37) * (0.88 + 0.24 * dot(paveDet, vec3(0.333))), sp.g * 0.70);
+        detailMod = clamp(0.78 + 0.44 * dot(detailTex, vec3(0.333)), 0.72, 1.28);
+      }
+      // Close-range crisp micro-grain (tarmac/stone/grass aggregate at 1..75 m)
+      float gMed = 0.5;
+      float gFine = 0.5;
+      float microGrain = 1.0;
+      if (nearMicro > 0.005 || uRteTakeoffPad.w > 0.5) {
+        gMed = dot(texture(uTexGravel, xz * 0.52).rgb, vec3(0.333));
+        gFine = dot(texture(uTexGravel, xz * 1.95).rgb, vec3(0.333));
+        microGrain = clamp(0.84 + 0.22 * gMed + 0.14 * gFine, 0.78, 1.22);
+      }
       vec3 baseGround = mix(orthoCol, mix(orthoCol * 0.72 + splatTint * 0.28, splatTint, 0.42), s2DetailMix * 0.78);
       col = clamp(baseGround * mix(1.0, detailMod, nearFade * mix(0.50, 0.32, cBlend)) * mix(1.0, microGrain, nearMicro * 0.72), 0.0, 1.0);
       if (pbrOn && nearFade > 0.01) {
@@ -3883,6 +3962,7 @@ void main() {
     float maxDraw = ((uRtePreset > 19.5 && uRtePreset < 20.5) || (uRtePreset > 25.5 && uRtePreset < 26.5)) ? 1450.0
                   : (uRtePreset > 20.5 && uRtePreset < 21.5) ? 800.0
                   : (uRtePreset > 24.5 && uRtePreset < 25.5) ? 950.0
+                  : (uRtePreset > 26.5 && uRtePreset < 27.5) ? 2400.0
                   : (uRtePreset > 22.5 ? 2400.0 : 480.0);
     float cullScale = (distCam > maxDraw) ? 0.0 : max(aInstScaleVar.x, 0.1);
     float cy = cos(aInstPosYaw.w);
@@ -3970,13 +4050,23 @@ float rteSampleCsm(vec3 wp, vec3 worldN, float ndotl) {
   float bias = max(0.0011 * (1.0 - ndotl), 0.00035) * (1.0 + float(casc) * 0.45) * biasScale;
   float lit = 0.0;
   vec2 stepUv = vec2(uShadowTexel * max(uShadowPcfRadius, 1.0));
-  for (int dy = -1; dy <= 1; dy++) {
-    for (int dx = -1; dx <= 1; dx++) {
-      float sd = texture(uShadowMap, vec3(proj.xy + vec2(float(dx), float(dy)) * stepUv, float(casc))).r;
-      lit += (proj.z - bias <= sd) ? 1.0 : 0.0;
+  if (casc <= 1) {
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        float sd = texture(uShadowMap, vec3(proj.xy + vec2(float(dx), float(dy)) * stepUv, float(casc))).r;
+        lit += (proj.z - bias <= sd) ? 1.0 : 0.0;
+      }
     }
+    lit /= 9.0;
+  } else {
+    float cLayer = float(casc);
+    lit += (proj.z - bias <= texture(uShadowMap, vec3(proj.xy, cLayer)).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, vec3(proj.xy + vec2(stepUv.x, 0.0), cLayer)).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, vec3(proj.xy - vec2(stepUv.x, 0.0), cLayer)).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, vec3(proj.xy + vec2(0.0, stepUv.y), cLayer)).r) ? 1.0 : 0.0;
+    lit += (proj.z - bias <= texture(uShadowMap, vec3(proj.xy - vec2(0.0, stepUv.y), cLayer)).r) ? 1.0 : 0.0;
+    lit *= 0.2;
   }
-  lit /= 9.0;
   float fade = 1.0 - smoothstep(uShadowMaxDist * 0.85, uShadowMaxDist, viewDepth);
   return mix(1.0, lit, fade);
 }
@@ -3990,17 +4080,28 @@ ${VOLUMETRIC_FOG_GLSL_CHUNK}
 void main() {
   if (vClipDist < 0.0) discard;
   vec3 N = normalize(vWorldNormal);
-  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 toCam = uCamPos - vWorldPos;
+  float camDist = length(toCam);
+  vec3 V = camDist > 1e-4 ? (toCam / camDist) : vec3(0.0, 0.0, 1.0);
   vec3 L = normalize(uSunDir);
   bool isGreenLeafCard = (uRtePreset > 19.5 && uRtePreset < 20.5 && vColor.g > vColor.r * 1.12);
   bool isPurpleLeafCard = (uRtePreset > 25.5 && uRtePreset < 26.5 && vColor.r > vColor.g * 1.35 && vColor.r > 0.30);
   if (isGreenLeafCard || isPurpleLeafCard) {
-    // Organic 5-lobe dappled leaf card cutout
     vec2 c = vUv - 0.5;
-    float ang = atan(c.y, c.x);
-    float lobe = 0.065 * sin(ang * 5.0 + vVariant * 1.7) + 0.032 * cos(ang * 11.0 - vUv.x * 7.0);
-    float edgeNoise = 0.04 * sin(vUv.x * 23.0) * cos(vUv.y * 19.0);
-    if (length(c * vec2(1.04, 0.96)) > 0.41 + lobe + edgeNoise) discard;
+    if (camDist <= 260.0) {
+      // Near/mid trees: organic 5-lobe dappled leaf card cutout with fast radial pre-reject
+      float r2 = dot(c, c);
+      if (r2 > 0.28) discard;
+      if (r2 > 0.09) {
+        float ang = atan(c.y, c.x);
+        float lobe = 0.065 * sin(ang * 5.0 + vVariant * 1.7) + 0.032 * cos(ang * 11.0 - vUv.x * 7.0);
+        float edgeNoise = 0.04 * sin(vUv.x * 23.0) * cos(vUv.y * 19.0);
+        if (length(c * vec2(1.04, 0.96)) > 0.41 + lobe + edgeNoise) discard;
+      }
+    } else {
+      // Distant trees (>260 m): skip atan/sin/cos cutout ALU with cheap circular crown silhouette
+      if (dot(c, c) > 0.19) discard;
+    }
     if (!gl_FrontFacing) N = -N;
   }
   vec3 geomN = N;
@@ -4011,15 +4112,28 @@ void main() {
   vec3 emissiveHdr = vec3(0.0);
   float isLeaf = 0.0;
 
-  if (uRtePreset < 5.5) {
-    float camDistB = length(uCamPos - vWorldPos);
+  bool isRteBuilding = (uRtePreset < 9.5) || (uRtePreset > 13.5 && uRtePreset < 15.5);
+  if (isRteBuilding) {
+    float camDistB = camDist;
+    bool isFacModern = (uRtePreset < 0.5);
+    bool isYemekhane = (uRtePreset > 0.5 && uRtePreset < 1.5);
+    bool isSurrounding = (uRtePreset > 1.5 && uRtePreset < 2.5);
+    bool isSports = (uRtePreset > 2.5 && uRtePreset < 3.5);
+    bool isMosque = (uRtePreset > 4.5 && uRtePreset < 5.5);
+    bool isFacTech = (uRtePreset > 5.5 && uRtePreset < 6.5);
+    bool isHangarWork = (uRtePreset > 6.5 && uRtePreset < 7.5);
+    bool isMtaHangar = (uRtePreset > 7.5 && uRtePreset < 8.5);
+    bool isHealthChecker = (uRtePreset > 8.5 && uRtePreset < 9.5);
+    bool isDormitory = (uRtePreset > 13.5 && uRtePreset < 14.5);
+    bool isConstYurt = (uRtePreset > 14.5 && uRtePreset < 15.5);
     // Step 11 Seljuk-modern Marmara facades (wall-local UVs) & anti-aliased roofs (N.y > 0.35 keeps pitched roofs free of windows)
     if (N.y > 0.35) {
       float gravel = 0.96 + 0.08 * rteHash21(floor(vWorldPos.xz * 1.5));
       albedoLin = albedoLin * gravel;
       rough = 0.82;
       bool isTerracotta = (vColor.r > vColor.b + 0.09);
-      bool isSkylightGlass = (uRtePreset > 0.5 && uRtePreset < 1.5 && vColor.b > vColor.r + 0.08);
+      bool isSkylightGlass = (isYemekhane && vColor.b > vColor.r + 0.08);
+      bool isGreenRoof = (isYemekhane && vColor.g > vColor.r + 0.05);
       if (isSkylightGlass) {
         // Yemekhane 3D architectural glass skylight lanterns
         float ndvS = max(dot(N, V), 0.0);
@@ -4027,16 +4141,62 @@ void main() {
         vec3 skyReflS = mix(vec3(0.28, 0.42, 0.58), vec3(0.68, 0.78, 0.90), clamp(V.y * 0.5 + 0.5, 0.0, 1.0));
         skyReflS = mix(skyReflS, vec3(0.84, 0.52, 0.34), uDuskFactor * 0.6);
         albedoLin = mix(vec3(0.08, 0.14, 0.22), skyReflS, clamp(fresS * 0.90, 0.28, 0.95));
-        rough = 0.10;
-        metal = 0.12;
-      } else if (isTerracotta || (uRtePreset > 1.5 && uRtePreset < 2.5 && N.y < 0.99)) {
-        // Smooth distance-faded clay-tile ribbing for pitched Istanbul roofs & older terracotta campus halls
+        rough = 0.08;
+        metal = 0.14;
+      } else if (isGreenRoof) {
+        // Yemekhane lush landscaped green-roof grass deck (real_9.jpg)
+        float turfFade = 1.0 - smoothstep(100.0, 320.0, camDistB);
+        float turfMicro = 0.86 + 0.28 * rteHash21(floor(vWorldPos.xz * 3.2));
+        float turfPatch = 0.92 + 0.16 * sin(vWorldPos.x * 0.28) * cos(vWorldPos.z * 0.25);
+        albedoLin = albedoLin * mix(1.0, turfMicro * turfPatch, turfFade * 0.75);
+        rough = 0.90;
+        metal = 0.0;
+      } else if (isHangarWork || isMtaHangar) {
+        // Standing-seam low-slope slate-grey industrial metal gabled roof (vali_3.jpg & real_9.jpg)
+        bool isMtaTrimRoof = isMtaHangar && ((vColor.b > vColor.r + 0.08) || (vColor.r > vColor.b + 0.20));
+        float seamFadeH = 1.0 - smoothstep(120.0, 360.0, camDistB);
+        float rib = smoothstep(0.41, 0.50, abs(fract((vWorldPos.x * 0.73 + vWorldPos.z * 0.68) * 1.45) - 0.5));
+        float lap = smoothstep(0.47, 0.50, abs(fract((vWorldPos.x * 0.68 - vWorldPos.z * 0.73) * 0.18) - 0.5));
+        if (isMtaTrimRoof) {
+          rough = 0.32;
+          metal = 0.40;
+        } else {
+          albedoLin = mix(albedoLin, pow(vec3(0.42, 0.47, 0.50), vec3(2.2)), 0.22);
+          albedoLin *= mix(1.0, 0.82, max(rib, lap * 0.65) * seamFadeH);
+          rough = 0.38;
+          metal = 0.35;
+        }
+      } else if (isConstYurt) {
+        // Unfinished raw poured grey concrete top deck with formwork seams & rebar core patches
+        float cFade = 1.0 - smoothstep(90.0, 280.0, camDistB);
+        float formGrid = max(
+          smoothstep(0.46, 0.50, abs(fract(vWorldPos.x * 0.35) - 0.5)),
+          smoothstep(0.46, 0.50, abs(fract(vWorldPos.z * 0.35) - 0.5))
+        );
+        float rebarPatch = step(0.76, rteHash21(floor(vWorldPos.xz * 0.45)));
+        vec3 rawDeck = pow(vec3(0.57, 0.57, 0.55), vec3(2.2));
+        albedoLin = mix(albedoLin, rawDeck, 0.45) * (1.0 - 0.14 * formGrid * cFade);
+        albedoLin = mix(albedoLin, rawDeck * 0.64, rebarPatch * cFade * 0.55);
+        rough = 0.92;
+        metal = 0.0;
+      } else if (isHealthChecker) {
+        // Crisp white architectural membrane roof with expansion joints
+        float jFadeH = 1.0 - smoothstep(90.0, 300.0, camDistB);
+        float jh = max(
+          smoothstep(0.47, 0.50, abs(fract(vWorldPos.x * 0.18) - 0.5)),
+          smoothstep(0.47, 0.50, abs(fract(vWorldPos.z * 0.18) - 0.5))
+        );
+        albedoLin *= mix(1.0, 0.90, jh * jFadeH);
+        rough = 0.80;
+        metal = 0.04;
+      } else if (isTerracotta || (isSurrounding && N.y < 0.99)) {
+        // Smooth distance-faded clay-tile ribbing for pitched Istanbul roofs & terracotta dorm/campus roofs
         float tileFade = 1.0 - smoothstep(130.0, 380.0, camDistB);
         float tileRib = 0.94 + 0.12 * sin(vWorldPos.x * 3.8 + vWorldPos.z * 3.8);
         albedoLin *= mix(1.0, tileRib, tileFade * 0.42);
         rough = 0.78;
-      } else if (uRtePreset < 0.5 && N.y < 0.96) {
-        // Floating light silver-grey standing-seam metal eave canopy (vali_3.jpg & vali_2.jpg)
+      } else if ((isFacModern || isFacTech) && N.y < 0.96) {
+        // Floating light silver-grey / bronze-slate standing-seam metal eave canopy (vali_3.jpg & real_4.jpg)
         bool isTealEave = (vColor.b >= vColor.r * 1.01 && vColor.r > 0.50);
         float seamFade = 1.0 - smoothstep(110.0, 340.0, camDistB);
         float seamFreq = isTealEave ? 1.35 : 0.45;
@@ -4046,19 +4206,20 @@ void main() {
           rough = 0.34;
           metal = 0.42;
         } else {
-          albedoLin = mix(albedoLin, vec3(0.42, 0.45, 0.49), 0.18);
+          vec3 eaveTint = isFacTech ? vec3(0.36, 0.34, 0.31) : vec3(0.42, 0.45, 0.49);
+          albedoLin = mix(albedoLin, eaveTint, 0.18);
           albedoLin *= mix(1.0, 0.88, seam * seamFade);
           rough = 0.38;
           metal = 0.36;
         }
-      } else if (uRtePreset < 0.5 && N.y >= 0.96) {
-        // Clean architectural ivory flat inner U-deck with subtle membrane expansion joints (vali_3.jpg)
+      } else if ((isFacModern || isFacTech || isYemekhane || isDormitory) && N.y >= 0.96) {
+        // Clean architectural ivory/parapet flat deck with subtle membrane expansion joints
         float jointFade = 1.0 - smoothstep(90.0, 300.0, camDistB);
         float jx = smoothstep(0.47, 0.50, abs(fract(vWorldPos.x * 0.16) - 0.5));
         float jz = smoothstep(0.47, 0.50, abs(fract(vWorldPos.z * 0.16) - 0.5));
         float joint = max(jx, jz);
         albedoLin *= mix(1.0, 0.88, joint * jointFade);
-        rough = 0.78;
+        rough = isDormitory ? 0.84 : 0.78;
         metal = 0.04;
       }
     } else if (vWorldPos.y > -900.0) {
@@ -4066,7 +4227,7 @@ void main() {
       float horizM = vUv.x * 5.0;
       float wallRelY = vUv.y * 5.0;
       if (wallRelY < -1200.0) {
-        // Iconic Marmara perforated travertine brise-soleil lattice screen (real_4.jpg & vali_2.jpg)
+        // Iconic Marmara perforated travertine brise-soleil lattice screen (FACULTY_MODERN & FACULTY_TECH, real_4.jpg & vali_2.jpg)
         float perfFade = 1.0 - smoothstep(75.0, 220.0, camDistB);
         float px = abs(fract(horizM / 0.42) - 0.5);
         float py = abs(fract(vWorldPos.y / 0.38) - 0.5);
@@ -4076,13 +4237,16 @@ void main() {
           smoothstep(0.45, 0.49, abs(fract(vWorldPos.y / 0.9) - 0.5))
         );
         vec3 latStone = albedoLin * (1.0 - 0.08 * ashlar * perfFade);
+        if (isFacTech) {
+          latStone = mix(latStone, pow(vec3(0.816, 0.745, 0.620), vec3(2.2)), 0.24);
+        }
         vec3 latHole = vec3(0.035, 0.042, 0.055);
         albedoLin = mix(latStone, latHole, hole * perfFade * 0.92);
         rough = mix(0.76, 0.25, hole * perfFade);
         metal = mix(0.0, 0.15, hole * perfFade);
       } else if (wallRelY < -100.0) {
-        if (vColor.r < 0.30) {
-          // Glossy dark reflective stepped-pyramid entrance glass with crisp black mullions (vali_2.jpg & vali_3.jpg)
+        if (vColor.r < 0.20 && !isHangarWork && !isMtaHangar && !isConstYurt) {
+          // Glossy dark reflective stepped-pyramid entrance glass & Yemekhane recessed floor-2 colonnade glass
           float doorMullV = smoothstep(0.44, 0.49, abs(fract(horizM / 1.25) - 0.5));
           float doorMullH = smoothstep(0.45, 0.49, abs(fract(vWorldPos.y / 2.2) - 0.5));
           float dMull = max(doorMullV, doorMullH);
@@ -4097,42 +4261,71 @@ void main() {
           if (dMull < 0.35 && uDuskFactor > 0.12) {
             emissiveHdr = vec3(2.9, 1.95, 0.88) * clamp(uDuskFactor * 0.95, 0.0, 1.0);
           }
+        } else if (isConstYurt) {
+          // Raw poured concrete slab ledges, open top columns & unglazed dark interior void — ZERO glass
+          float cGrain = 0.92 + 0.14 * rteHash21(floor(vec2(horizM, vWorldPos.y) * 2.2));
+          albedoLin *= cGrain;
+          rough = (vColor.r < 0.28) ? 0.96 : 0.92;
+          metal = 0.0;
+        } else if (isMtaHangar && ((vColor.b > vColor.r + 0.08) || (vColor.r > vColor.b + 0.20))) {
+          // Millî Teknoloji Atölyesi royal/navy-blue & Turkish crimson coated fascia trim boxes
+          if (vColor.b > vColor.r + 0.08) {
+            albedoLin = mix(albedoLin, pow(vec3(0.125, 0.255, 0.485), vec3(2.2)), 0.65);
+          }
+          rough = 0.34;
+          metal = 0.34;
         } else {
-          // Pure 3D architectural stone/basalt/soffit trim (piers, ledges, fascia, coping) — ZERO windows
+          // Pure 3D architectural stone/basalt/ivory/slate trim (piers, ledges, fascia, coping) — ZERO windows
           float trimGrain = 0.95 + 0.08 * rteHash21(floor(vec2(horizM, vWorldPos.y) * 2.5));
           albedoLin *= trimGrain;
-          rough = 0.74;
-          metal = 0.0;
+          rough = (isHangarWork || isMtaHangar) ? 0.48 : 0.74;
+          metal = (isHangarWork || isMtaHangar) ? 0.26 : 0.0;
         }
       } else if (wallRelY < -0.02) {
-        // Dark anthracite basalt plinth skirt: solid dressed stone, ZERO windows
-        float ashlarH = smoothstep(0.44, 0.49, abs(fract(horizM / 1.2) - 0.5));
-        float ashlarV = smoothstep(0.43, 0.49, abs(fract(wallRelY / 0.65) - 0.5));
-        albedoLin *= vec3(0.68, 0.70, 0.73) * (1.0 - 0.16 * max(ashlarH, ashlarV));
-        rough = 0.86;
-        metal = 0.0;
+        if (isConstYurt) {
+          // Raw poured concrete foundation plinth
+          float cPlinth = 0.92 + 0.14 * rteHash21(floor(vec2(horizM, wallRelY) * 2.0));
+          albedoLin = pow(vec3(0.50, 0.50, 0.48), vec3(2.2)) * cPlinth;
+          rough = 0.92;
+          metal = 0.0;
+        } else {
+          // Dark anthracite basalt plinth skirt: solid dressed stone, ZERO windows
+          float ashlarH = smoothstep(0.44, 0.49, abs(fract(horizM / 1.2) - 0.5));
+          float ashlarV = smoothstep(0.43, 0.49, abs(fract(wallRelY / 0.65) - 0.5));
+          albedoLin *= vec3(0.68, 0.70, 0.73) * (1.0 - 0.16 * max(ashlarH, ashlarV));
+          rough = 0.86;
+          metal = 0.0;
+        }
       } else {
-        float floorH = 3.8;
-        float bayW = (uRtePreset < 0.5) ? 3.4 : (uRtePreset < 1.5 ? 2.8 : 3.6);
-        float uFloor = fract(max(wallRelY, 0.0) / floorH);
+        float floorH = isDormitory ? 3.2 : (isHealthChecker ? 3.4 : 3.8);
+        float bayW = (isFacModern || isFacTech) ? 3.4
+                   : (isYemekhane || isHealthChecker) ? 2.8
+                   : isDormitory ? 2.4
+                   : isConstYurt ? 4.2
+                   : (isHangarWork || isMtaHangar) ? 4.0
+                   : 3.6;
+        float relPosY = max(wallRelY, 0.0);
+        float uFloor = fract(relPosY / floorH);
         float uBay = fract(horizM / bayW);
-        vec2 roomId = floor(vec2(horizM / bayW, max(wallRelY, 0.0) / floorH));
+        vec2 roomId = floor(vec2(horizM / bayW, relPosY / floorH));
         float rnd = rteHash21(roomId + vec2(uRtePreset * 13.7, 5.1));
-        float stoneCourse = max(
-          smoothstep(0.46, 0.49, abs(fract(horizM / 1.6) - 0.5)),
-          smoothstep(0.46, 0.49, abs(fract(wallRelY / 0.85) - 0.5))
-        );
-        albedoLin *= mix(1.0, 0.90, stoneCourse * (1.0 - smoothstep(100.0, 260.0, camDistB)));
-        if (uRtePreset < 0.5) {
+        float aaFade = 1.0 - smoothstep(120.0, 340.0, camDistB);
+        if (!isHangarWork && !isMtaHangar && !isHealthChecker && !isConstYurt) {
+          float stoneCourse = max(
+            smoothstep(0.46, 0.49, abs(fract(horizM / 1.6) - 0.5)),
+            smoothstep(0.46, 0.49, abs(fract(wallRelY / 0.85) - 0.5))
+          );
+          albedoLin *= mix(1.0, 0.90, stoneCourse * (1.0 - smoothstep(100.0, 260.0, camDistB)));
+        }
+        if (isFacModern || isFacTech) {
           albedoLin *= mix(0.86, 1.0, smoothstep(0.0, 1.2, wallRelY));
         }
-        rough = (uRtePreset > 1.5 && uRtePreset < 2.5) ? 0.88 : 0.78;
+        rough = isSurrounding ? 0.88 : 0.78;
         float winMask = 0.0;
         float mullion = 0.0;
-        float aaFade = 1.0 - smoothstep(120.0, 340.0, camDistB);
-        bool isHealthChecker = (uRtePreset > 0.5 && uRtePreset < 1.5 && vColor.r > 0.86 && vColor.b > 0.86);
-        if (uRtePreset < 0.5) {
-          // REAL FACULTY_MODERN (vali_3.jpg & vali_2.jpg): 3-story dark curtain-glass corner towers + paired tall narrow RECTANGULAR windows (ZERO arches!)
+        float mtaShowcaseGlow = 0.0;
+        if (isFacModern) {
+          // FACULTY_MODERN (vali_3.jpg & vali_2.jpg): cool grey limestone + dark curtain-glass corner towers + paired tall rectangular windows
           float moduleM = mod(horizM, 26.0);
           bool isGlassTower = (horizM < 7.2) || (moduleM > 17.8);
           if (isGlassTower) {
@@ -4150,71 +4343,291 @@ void main() {
               smoothstep(0.45, 0.49, abs(uFloor - 0.65))
             ) * aaFade;
           } else {
-            // Paired tall narrow 90° rectangular windows per 3.4 m bay
+            // Paired tall narrow 90-deg rectangular windows per 3.4 m bay
             float slotL = smoothstep(0.16, 0.20, uBay) * (1.0 - smoothstep(0.42, 0.46, uBay));
             float slotR = smoothstep(0.54, 0.58, uBay) * (1.0 - smoothstep(0.80, 0.84, uBay));
             float hWin = smoothstep(0.16, 0.20, uFloor) * (1.0 - smoothstep(0.80, 0.84, uFloor));
             winMask = max(slotL, slotR) * hWin;
             mullion = winMask * smoothstep(0.45, 0.49, abs(uFloor - 0.50)) * aaFade;
-            // Subtle crisp horizontal slab band
             float bandLine = max(1.0 - smoothstep(0.05, 0.08, uFloor), smoothstep(0.92, 0.95, uFloor));
             albedoLin = mix(albedoLin, albedoLin * 1.10, bandLine * 0.65);
           }
-        } else if (uRtePreset < 1.5) {
-          if (isHealthChecker) {
-            // Health Campus / Tıp / Hastane: iconic white composite + teal-blue glass PIXEL CHECKERBOARD (yem_0.jpg & real_8.jpg)
-            vec2 panelGrid = floor(vec2(horizM / 2.8, max(wallRelY, 0.0) / 3.4));
-            float pRnd = rteHash21(panelGrid + vec2(3.7, 9.1));
-            float pSeam = max(
-              smoothstep(0.47, 0.495, abs(fract(horizM / 2.8) - 0.5)),
-              smoothstep(0.47, 0.495, abs(fract(max(wallRelY, 0.0) / 3.4) - 0.5))
-            );
-            bool isGlassPanel = (pRnd > 0.38);
-            if (isGlassPanel) {
-              winMask = 1.0 - pSeam;
-              mullion = pSeam * aaFade;
-            } else {
-              albedoLin = mix(vec3(0.84, 0.86, 0.88), vec3(0.42, 0.46, 0.50), pSeam * aaFade);
-              rough = 0.46;
-              metal = 0.14;
-            }
+        } else if (isFacTech) {
+          // FACULTY_TECH (Teknoloji Fakültesi T1-T4, real_4.jpg & real_9.jpg): warm beige/sand travertine (#D0BE9E) + bronze-slate piers + glass towers
+          vec3 sandTrav = pow(vec3(0.816, 0.745, 0.620), vec3(2.2));
+          albedoLin = mix(albedoLin, sandTrav, 0.42);
+          vec3 bronzePier = pow(vec3(0.24, 0.21, 0.18), vec3(2.2));
+          float moduleT = mod(horizM, 26.0);
+          bool isTechGlassTower = (horizM < 6.8) || (moduleT > 18.2);
+          if (isTechGlassTower) {
+            float slabBeamT = max(1.0 - smoothstep(0.04, 0.07, uFloor), smoothstep(0.93, 0.96, uFloor));
+            float towerMullT = smoothstep(0.45, 0.49, abs(fract(horizM / 1.55) - 0.5));
+            winMask = 1.0 - slabBeamT;
+            mullion = max(slabBeamT, winMask * towerMullT * aaFade);
+          } else if (wallRelY < 3.85) {
+            // Ground floor warm bronze-slate framed entrance/colonnade glazing
+            float pierEdge = 1.0 - smoothstep(0.11, 0.15, min(uBay, 1.0 - uBay));
+            albedoLin = mix(albedoLin * vec3(0.88, 0.85, 0.80), bronzePier, pierEdge * 0.85);
+            winMask = smoothstep(0.06, 0.11, uFloor) * (1.0 - smoothstep(0.84, 0.89, uFloor))
+                    * smoothstep(0.15, 0.19, uBay) * (1.0 - smoothstep(0.81, 0.85, uBay));
+            mullion = winMask * max(
+              smoothstep(0.45, 0.49, abs(fract(uBay * 2.0) - 0.5)),
+              smoothstep(0.45, 0.49, abs(uFloor - 0.64))
+            ) * aaFade;
           } else {
-            // Yemekhane & Kütüphane (yem_0.jpg & yem_1.jpg): warm honey-travertine piers + terracotta-copper window reveals + floor-2 colonnade
-            if (wallRelY >= 3.8 && wallRelY < 7.6) {
-              // Deep recessed dark glass colonnade gallery on floor 2
-              winMask = smoothstep(0.04, 0.09, uFloor) * (1.0 - smoothstep(0.88, 0.93, uFloor));
-              mullion = winMask * max(
-                smoothstep(0.44, 0.49, abs(fract(horizM / 1.45) - 0.5)),
-                smoothstep(0.45, 0.49, abs(uFloor - 0.55))
-              ) * aaFade;
-            } else {
-              float yBay = fract(horizM / 2.8);
-              float inGlass = smoothstep(0.26, 0.30, yBay) * (1.0 - smoothstep(0.70, 0.74, yBay))
-                            * smoothstep(0.10, 0.15, uFloor) * (1.0 - smoothstep(0.86, 0.91, uFloor));
-              float inReveal = smoothstep(0.18, 0.22, yBay) * (1.0 - smoothstep(0.78, 0.82, yBay))
-                             * smoothstep(0.08, 0.13, uFloor) * (1.0 - smoothstep(0.88, 0.93, uFloor)) * (1.0 - inGlass);
-              vec3 copperReveal = pow(vec3(0.56, 0.24, 0.14), vec3(2.2));
-              albedoLin = mix(albedoLin, copperReveal, inReveal);
-              winMask = inGlass;
-              mullion = winMask * smoothstep(0.45, 0.49, abs(uFloor - 0.50)) * aaFade;
-            }
+            // Paired tall rectangular windows framed by warm bronze-slate vertical ribs + warm sand slab bands
+            float pierEdgeT = 1.0 - smoothstep(0.05, 0.09, min(uBay, 1.0 - uBay));
+            albedoLin = mix(albedoLin, bronzePier, pierEdgeT * 0.55);
+            float slotL = smoothstep(0.15, 0.19, uBay) * (1.0 - smoothstep(0.43, 0.47, uBay));
+            float slotR = smoothstep(0.53, 0.57, uBay) * (1.0 - smoothstep(0.81, 0.85, uBay));
+            float hWin = smoothstep(0.15, 0.19, uFloor) * (1.0 - smoothstep(0.82, 0.86, uFloor));
+            winMask = max(slotL, slotR) * hWin;
+            mullion = winMask * smoothstep(0.45, 0.49, abs(uFloor - 0.48)) * aaFade;
+            float bandLineT = max(1.0 - smoothstep(0.05, 0.09, uFloor), smoothstep(0.91, 0.95, uFloor));
+            albedoLin = mix(albedoLin, sandTrav * 1.12, bandLineT * 0.72);
           }
-        } else if (uRtePreset < 2.5) {
+        } else if (isYemekhane) {
+          // ADMIN_GLASS (Merkezi Yemekhane & Kütüphane r18072762 ONLY, yem_1.jpg & real_9.jpg):
+          // Bright ivory precast upper cornice/slab frame + warm honey-travertine piers + terracotta-copper reveals + top window mesh louvers + floor-2 colonnade
+          vec3 ivoryFrame = pow(vec3(0.93, 0.91, 0.87), vec3(2.2));
+          vec3 honeyTrav = pow(vec3(0.84, 0.72, 0.56), vec3(2.2));
+          albedoLin = mix(albedoLin, honeyTrav, 0.30);
+          float slabBandY = max(1.0 - smoothstep(0.05, 0.09, uFloor), smoothstep(0.90, 0.94, uFloor));
+          if (wallRelY >= 3.8 && wallRelY < 7.6) {
+            // Deep recessed dark-glass colonnade gallery on floor 2
+            winMask = smoothstep(0.04, 0.09, uFloor) * (1.0 - smoothstep(0.88, 0.93, uFloor));
+            mullion = winMask * max(
+              smoothstep(0.44, 0.49, abs(fract(horizM / 1.45) - 0.5)),
+              smoothstep(0.45, 0.49, abs(uFloor - 0.55))
+            ) * aaFade;
+            albedoLin = mix(albedoLin, ivoryFrame, slabBandY * 0.85);
+          } else {
+            float yBay = fract(horizM / 2.8);
+            float inOpening = smoothstep(0.25, 0.29, yBay) * (1.0 - smoothstep(0.71, 0.75, yBay))
+                            * smoothstep(0.10, 0.14, uFloor) * (1.0 - smoothstep(0.86, 0.90, uFloor));
+            float inLouver = inOpening * smoothstep(0.67, 0.71, uFloor);
+            float inGlass = inOpening * (1.0 - smoothstep(0.67, 0.71, uFloor));
+            float inReveal = smoothstep(0.17, 0.21, yBay) * (1.0 - smoothstep(0.79, 0.83, yBay))
+                           * smoothstep(0.08, 0.12, uFloor) * (1.0 - smoothstep(0.88, 0.92, uFloor)) * (1.0 - inOpening);
+            vec3 copperReveal = pow(vec3(0.56, 0.24, 0.14), vec3(2.2));
+            albedoLin = mix(albedoLin, copperReveal, inReveal);
+            if (inLouver > 0.15) {
+              // Dark perforated bronze-charcoal mesh louvers at top of each tall window
+              float louverSlat = 0.5 + 0.5 * sin(wallRelY * 28.0);
+              float louverGrid = 0.5 + 0.5 * cos(horizM * 24.0);
+              vec3 louverCol = mix(vec3(0.045, 0.042, 0.040), vec3(0.13, 0.11, 0.095), louverSlat * louverGrid * aaFade);
+              albedoLin = mix(albedoLin, louverCol, inLouver);
+              rough = mix(rough, 0.42, inLouver);
+              metal = mix(metal, 0.55, inLouver);
+            }
+            albedoLin = mix(albedoLin, ivoryFrame, slabBandY * (1.0 - inOpening) * 0.88);
+            winMask = inGlass;
+            mullion = winMask * smoothstep(0.45, 0.49, abs(uFloor - 0.44)) * aaFade;
+          }
+        } else if (isHangarWork) {
+          // HANGAR_WORKSHOP (Teknoloji & Ar-Ge Hangarları, vali_3.jpg bottom & real_9.jpg far right):
+          // Iconic warm ochre/mustard-orange (#C78A3E) + crisp off-white (#E8E6E0) geometric stepped sandwich-panel bands,
+          // dark slate columns, high clerestory + lower workshop strip windows, periodic dark-grey corrugated roll-up bay doors (~14 m)
+          vec3 offWhitePanel = pow(vec3(0.910, 0.902, 0.878), vec3(2.2));
+          vec3 ochrePanel = pow(vec3(0.780, 0.541, 0.243), vec3(2.2));
+          vec3 darkSlateCol = pow(vec3(0.22, 0.24, 0.28), vec3(2.2));
+          float panelRib = smoothstep(0.44, 0.50, abs(fract(wallRelY / 0.85) - 0.5)) * aaFade;
+          float bay14 = mod(horizM, 14.0);
+          float stepProfile = (bay14 < 5.2) ? 5.6 : ((bay14 < 9.4) ? 4.3 : 3.2);
+          float ochreMid = smoothstep(stepProfile - 0.18, stepProfile + 0.18, wallRelY) * (1.0 - smoothstep(6.35, 6.60, wallRelY));
+          float ochreTop = smoothstep(7.55, 7.75, wallRelY) * (1.0 - smoothstep(8.75, 8.95, wallRelY));
+          float ochreBand = max(ochreMid, ochreTop);
+          albedoLin = mix(offWhitePanel, ochrePanel, ochreBand) * (1.0 - 0.08 * panelRib);
+          rough = 0.52;
+          metal = 0.22;
+          // Dark slate structural columns every 7.0 m
+          float colMask = smoothstep(0.44, 0.47, abs(fract(horizM / 7.0) - 0.5));
+          albedoLin = mix(albedoLin, darkSlateCol, colMask);
+          rough = mix(rough, 0.42, colMask);
+          metal = mix(metal, 0.45, colMask);
+          // Periodic dark-grey corrugated industrial roll-up bay doors on ground level (mod ~14 m)
+          float inBayDoor = smoothstep(2.0, 2.25, bay14) * (1.0 - smoothstep(6.55, 6.80, bay14))
+                          * (1.0 - smoothstep(4.25, 4.45, wallRelY));
+          float doorFrame = smoothstep(1.82, 2.02, bay14) * (1.0 - smoothstep(6.78, 6.98, bay14))
+                          * (1.0 - smoothstep(4.42, 4.62, wallRelY)) * (1.0 - inBayDoor);
+          if (inBayDoor > 0.25) {
+            float corr = 0.84 + 0.16 * sin(wallRelY * 22.0);
+            vec3 doorCol = pow(vec3(0.24, 0.26, 0.29), vec3(2.2)) * mix(1.0, corr, aaFade);
+            albedoLin = mix(albedoLin, doorCol, inBayDoor);
+            rough = mix(rough, 0.44, inBayDoor);
+            metal = mix(metal, 0.58, inBayDoor);
+          } else {
+            albedoLin = mix(albedoLin, darkSlateCol * 0.72, doorFrame);
+            // Narrow high clerestory ribbon windows + lower workshop strip windows
+            float highRib = smoothstep(6.55, 6.72, wallRelY) * (1.0 - smoothstep(7.42, 7.58, wallRelY));
+            float lowRib = smoothstep(1.55, 1.72, wallRelY) * (1.0 - smoothstep(2.68, 2.85, wallRelY)) * (1.0 - smoothstep(1.5, 2.0, bay14) * (1.0 - smoothstep(6.8, 7.3, bay14)));
+            winMask = max(highRib, lowRib) * (1.0 - colMask);
+            mullion = winMask * smoothstep(0.45, 0.49, abs(fract(horizM / 1.75) - 0.5)) * aaFade;
+          }
+        } else if (isMtaHangar) {
+          // MTA_HANGAR (Millî Teknoloji Atölyesi — TH4 Hangarı w1315495923, official TÜBİTAK cover photo):
+          // Warm terracotta running-bond brick (#944B38), standing-seam zinc-grey parapet fascia (#7E878B),
+          // 3-pane dark-anthracite upper clerestory windows w/ light-stone sill, matte dark-anthracite ribbed
+          // roll-up shutter bay doors alternating with a recessed dark-glass entrance showcase bay.
+          vec3 brickBase = pow(vec3(0.580, 0.294, 0.220), vec3(2.2));
+          vec3 mortarCol = pow(vec3(0.320, 0.220, 0.185), vec3(2.2));
+          vec3 zincFascia = pow(vec3(0.494, 0.529, 0.545), vec3(2.2));
+          vec3 shutterDark = pow(vec3(0.102, 0.114, 0.133), vec3(2.2));
+          vec3 sillStone = pow(vec3(0.76, 0.75, 0.72), vec3(2.2));
+
+          // Running-bond terracotta brickwork (0.075 m course x 0.24 m brick, AA-faded cleanly at distance)
+          float brickRow = floor(wallRelY / 0.075);
+          float brickU = horizM / 0.24 + 0.5 * mod(brickRow, 2.0);
+          float brickV = wallRelY / 0.075;
+          float bRnd = rteHash21(vec2(floor(brickU), brickRow));
+          float mortarMask = max(
+            smoothstep(0.42, 0.49, abs(fract(brickU) - 0.5)),
+            smoothstep(0.38, 0.48, abs(fract(brickV) - 0.5))
+          );
+          float brickFade = 1.0 - smoothstep(45.0, 140.0, camDistB);
+          vec3 brickTone = brickBase * mix(0.84, 1.15, bRnd);
+          vec3 macroVar = mix(brickBase, brickTone, brickFade);
+          albedoLin = mix(macroVar, mortarCol, mortarMask * brickFade * 0.65);
+          rough = 0.78;
+          metal = 0.0;
+
+          // Subtle lower dark-concrete plinth
+          float plinthM = 1.0 - smoothstep(0.32, 0.42, wallRelY);
+          albedoLin = mix(albedoLin, pow(vec3(0.24, 0.25, 0.27), vec3(2.2)), plinthM);
+
+          // Upper standing-seam zinc-grey metal parapet fascia (wallRelY >= 7.75 m)
+          float zincBand = smoothstep(7.68, 7.82, wallRelY);
+          float zincSeam = smoothstep(0.44, 0.495, abs(fract(horizM / 0.62) - 0.5)) * aaFade;
+          vec3 zincCol = zincFascia * (1.0 - 0.16 * zincSeam);
+          albedoLin = mix(albedoLin, zincCol, zincBand);
+          rough = mix(rough, 0.36, zincBand);
+          metal = mix(metal, 0.50, zincBand);
+
+          // Periodic 15 m industrial bay layout: 3-pane upper clerestory + ribbed roll-up shutter / entrance glass
+          float bay15 = mod(horizM + 3.0, 15.0);
+          float inClere = smoothstep(1.2, 1.4, bay15) * (1.0 - smoothstep(6.8, 7.0, bay15))
+                        * smoothstep(5.35, 5.48, wallRelY) * (1.0 - smoothstep(6.95, 7.08, wallRelY));
+          float inClere2 = smoothstep(8.2, 8.4, bay15) * (1.0 - smoothstep(13.8, 14.0, bay15))
+                         * smoothstep(5.35, 5.48, wallRelY) * (1.0 - smoothstep(6.95, 7.08, wallRelY));
+          float clerestoryM = max(inClere, inClere2);
+          float clereSill = (smoothstep(1.1, 1.3, bay15) * (1.0 - smoothstep(6.9, 7.1, bay15))
+                          + smoothstep(8.1, 8.3, bay15) * (1.0 - smoothstep(13.9, 14.1, bay15)))
+                          * smoothstep(5.20, 5.26, wallRelY) * (1.0 - smoothstep(5.34, 5.40, wallRelY));
+          albedoLin = mix(albedoLin, sillStone, clamp(clereSill, 0.0, 1.0));
+
+          float isShutterSlot = step(0.5, mod(floor((horizM + 3.0) / 15.0), 2.0));
+          float inDoorBox = smoothstep(8.35, 8.55, bay15) * (1.0 - smoothstep(13.65, 13.85, bay15))
+                          * smoothstep(0.08, 0.16, wallRelY) * (1.0 - smoothstep(4.28, 4.42, wallRelY));
+          float inShutter = inDoorBox * isShutterSlot;
+          float pedGlassBay = inDoorBox * (1.0 - isShutterSlot);
+          if (inShutter > 0.25) {
+            float rib = 0.78 + 0.22 * sin(wallRelY * 26.0);
+            albedoLin = mix(albedoLin, shutterDark * mix(1.0, rib, aaFade), inShutter);
+            rough = mix(rough, 0.42, inShutter);
+            metal = mix(metal, 0.62, inShutter);
+          }
+
+          float clereMull = clerestoryM * max(
+            smoothstep(0.42, 0.49, abs(fract((bay15 - 1.2) / 1.866) - 0.5)) * inClere,
+            smoothstep(0.42, 0.49, abs(fract((bay15 - 8.2) / 1.866) - 0.5)) * inClere2
+          );
+          float pedMull = pedGlassBay * max(
+            smoothstep(0.44, 0.49, abs(fract((bay15 - 8.35) / 1.766) - 0.5)),
+            smoothstep(0.45, 0.495, abs(wallRelY - 2.35))
+          );
+          winMask = max(clerestoryM, pedGlassBay);
+          mullion = max(clereMull, pedMull) * aaFade;
+          mtaShowcaseGlow = winMask * (1.0 - mullion);
+        } else if (isHealthChecker) {
+          // HEALTH_CHECKER (Sağlık Kampüsü — Tıp, Diş, Eczacılık, Asaf Ataseven Hast., Gastro; real_8.jpg):
+          // Crisp white composite grid panels (#EEF0F2) + teal/blue-green reflective pixel checkerboard glass
+          vec2 panelGrid = floor(vec2(horizM / 2.8, relPosY / 3.4));
+          float pRnd = rteHash21(panelGrid + vec2(3.7, 9.1));
+          float pSeam = max(
+            smoothstep(0.47, 0.495, abs(fract(horizM / 2.8) - 0.5)),
+            smoothstep(0.47, 0.495, abs(fract(relPosY / 3.4) - 0.5))
+          );
+          bool isGlassPanel = (pRnd > 0.38);
+          if (isGlassPanel) {
+            winMask = 1.0 - pSeam;
+            mullion = pSeam * aaFade;
+          } else {
+            vec3 healthWhite = pow(vec3(0.933, 0.941, 0.949), vec3(2.2));
+            albedoLin = mix(healthWhite, vec3(0.42, 0.46, 0.50), pSeam * aaFade);
+            rough = 0.44;
+            metal = 0.14;
+          }
+        } else if (isDormitory) {
+          // DORMITORY (NW campus residential dorms): warm cream plaster + muted terracotta-beige floor spandrel bands
+          // + dense regular residential punched windows (higher sill, bayW=2.4 m, balcony/mullion rhythm)
+          vec3 dormCream = pow(vec3(0.91, 0.88, 0.82), vec3(2.2));
+          vec3 dormTerra = pow(vec3(0.71, 0.51, 0.40), vec3(2.2));
+          albedoLin = mix(albedoLin, dormCream, 0.45);
+          float spandrel = max(1.0 - smoothstep(0.18, 0.23, uFloor), smoothstep(0.86, 0.91, uFloor));
+          albedoLin = mix(albedoLin, dormTerra, spandrel * 0.78);
+          float isBalcBay = step(0.5, mod(roomId.x, 2.0));
+          float sillLow = mix(0.32, 0.24, isBalcBay);
+          winMask = smoothstep(sillLow, sillLow + 0.05, uFloor) * (1.0 - smoothstep(0.78, 0.83, uFloor))
+                  * smoothstep(0.20, 0.25, uBay) * (1.0 - smoothstep(0.75, 0.80, uBay));
+          float casement = smoothstep(0.45, 0.49, abs(uBay - 0.5));
+          float balcRail = isBalcBay * smoothstep(0.23, 0.26, uFloor) * (1.0 - smoothstep(0.44, 0.47, uFloor))
+                         * smoothstep(0.16, 0.20, uBay) * (1.0 - smoothstep(0.80, 0.84, uBay))
+                         * smoothstep(0.32, 0.46, abs(fract(uBay * 8.0) - 0.5));
+          mullion = max(winMask * casement, balcRail * 0.85) * aaFade;
+          rough = 0.82;
+        } else if (isConstYurt) {
+          // CONSTRUCTION_YURT (Yurt İnşaatı): unfinished raw poured grey concrete floor slabs & columns (#92928E, rough 0.92, ZERO glass!),
+          // dark shadowed unglazed interior openings, vivid construction safety-blue / safety-orange protective netting bands on middle floors
+          vec3 rawConcrete = pow(vec3(0.573, 0.573, 0.557), vec3(2.2));
+          float formTone = 0.91 + 0.16 * rteHash21(floor(vec2(horizM * 0.8, relPosY * 0.9)));
+          vec3 concWall = rawConcrete * formTone;
+          float slabBandC = max(1.0 - smoothstep(0.11, 0.15, uFloor), smoothstep(0.87, 0.91, uFloor));
+          float colBandC = max(1.0 - smoothstep(0.10, 0.14, uBay), smoothstep(0.86, 0.90, uBay));
+          float structMask = max(slabBandC, colBandC);
+          // Matte shadowed unglazed concrete interior bay (recessed rough concrete wall + interior column/ceiling gradient, NEVER glossy black!)
+          float intGrain = 0.90 + 0.20 * rteHash21(floor(vec2(horizM * 1.4, relPosY * 1.4)));
+          float intCol = 1.0 - smoothstep(0.06, 0.10, abs(uBay - 0.5));
+          vec3 intShadowLow = pow(vec3(0.18, 0.195, 0.21), vec3(2.2));
+          vec3 intShadowMid = pow(vec3(0.24, 0.255, 0.27), vec3(2.2));
+          vec3 intCeilShadow = pow(vec3(0.15, 0.16, 0.175), vec3(2.2));
+          vec3 voidCol = mix(intShadowMid, intShadowLow, smoothstep(0.15, 0.65, uFloor));
+          voidCol = mix(voidCol, intCeilShadow, smoothstep(0.68, 0.88, uFloor));
+          voidCol = mix(voidCol, concWall * 0.58, intCol * 0.55) * intGrain;
+          albedoLin = mix(voidCol, concWall, structMask);
+          // Vivid construction safety-blue / safety-orange protective netting bands wrapping middle floors (floors 1..3)
+          float floorIdx = floor(relPosY / floorH);
+          if (floorIdx >= 1.0 && floorIdx <= 3.0) {
+            float netBand = smoothstep(0.14, 0.18, uFloor) * (1.0 - smoothstep(0.84, 0.88, uFloor));
+            bool useOrangeNet = (mod(floorIdx + floor(horizM / 18.0), 3.0) > 1.5);
+            vec3 safetyBlue = pow(vec3(0.106, 0.431, 0.761), vec3(2.2));
+            vec3 safetyOrange = pow(vec3(0.910, 0.416, 0.090), vec3(2.2));
+            vec3 netCol = useOrangeNet ? safetyOrange : safetyBlue;
+            float meshWeave = 0.82 + 0.18 * sin(horizM * 18.0) * cos(relPosY * 18.0);
+            float scaffoldBar = smoothstep(0.45, 0.50, abs(fract(uFloor * 2.0) - 0.5)) * aaFade;
+            vec3 netShaded = mix(netCol * mix(1.0, meshWeave, aaFade), vec3(0.28, 0.30, 0.32), scaffoldBar * 0.55);
+            albedoLin = mix(albedoLin, netShaded, netBand * (1.0 - slabBandC * 0.85) * 0.84);
+          }
+          rough = 0.92;
+          metal = 0.0;
+          winMask = 0.0;
+          mullion = 0.0;
+        } else if (isSurrounding) {
           winMask = smoothstep(0.28, 0.35, uFloor) * (1.0 - smoothstep(0.70, 0.77, uFloor))
                   * smoothstep(0.19, 0.26, uBay) * (1.0 - smoothstep(0.74, 0.81, uBay));
-        } else if (uRtePreset > 4.5) {
+        } else if (isMosque) {
           // MOSQUE / MESCIT: taller arched limestone windows with clean upper gallery rhythm
           float dxW = (uBay - 0.5) * 2.2;
           float dyW = max(uFloor - 0.52, 0.0) * 3.1;
           float archM = 1.0 - smoothstep(0.64, 0.74, length(vec2(dxW, dyW)));
           winMask = smoothstep(0.25, 0.31, uFloor) * (1.0 - smoothstep(0.76, 0.82, uFloor))
                   * smoothstep(0.27, 0.33, uBay) * (1.0 - smoothstep(0.67, 0.73, uBay)) * archM;
-        } else if (uRtePreset < 3.5) {
+        } else if (isSports) {
           winMask = smoothstep(0.52, 0.58, uFloor) * (1.0 - smoothstep(0.82, 0.88, uFloor))
                   * smoothstep(0.10, 0.16, uBay) * (1.0 - smoothstep(0.84, 0.90, uBay));
         }
         if (mullion > 0.35) {
-          albedoLin = mix(albedoLin, vec3(0.055, 0.058, 0.064), mullion);
+          vec3 mullCol = isFacTech ? vec3(0.085, 0.072, 0.060) : vec3(0.055, 0.058, 0.064);
+          albedoLin = mix(albedoLin, mullCol, mullion);
           rough = mix(rough, 0.34, mullion);
           metal = mix(metal, 0.74, mullion);
         } else if (winMask > 0.05) {
@@ -4231,7 +4644,9 @@ void main() {
           float isCeiling = smoothstep(0.76, 0.84, pxV);
           float isFloor = 1.0 - smoothstep(0.14, 0.22, pxV);
           float blind = smoothstep(0.38, 0.58, fract(pxU * 6.0 + rnd * 1.3)) * step(0.35, rnd);
-          vec3 backTint = isHealthChecker ? vec3(0.06, 0.18, 0.20) : vec3(0.04, 0.055, 0.085);
+          vec3 backTint = isHealthChecker ? vec3(0.06, 0.18, 0.20)
+                        : isMtaHangar ? vec3(0.06, 0.09, 0.14)
+                        : vec3(0.04, 0.055, 0.085);
           vec3 backWall = mix(backTint, mix(backTint * 2.2, vec3(0.14, 0.16, 0.20), 0.5), rnd * 0.65 + blind * 0.25);
           vec3 ceilCol = vec3(0.11, 0.12, 0.14);
           vec3 flrCol = vec3(0.03, 0.035, 0.045);
@@ -4250,12 +4665,21 @@ void main() {
           metal = mix(metal, 0.10, winMask);
           float duskWin = (1.0 - smoothstep(-0.03, 0.16, uSunDir.y)) * 0.95 + smoothstep(0.65, 0.95, uDuskFactor) * 0.55;
           duskWin = clamp(duskWin, 0.0, 1.15);
-          float litProb = (uRtePreset < 1.5) ? 0.44 : (uRtePreset > 4.5 ? 0.50 : 0.22);
-          if (duskWin > 0.03 && rnd > (1.0 - litProb)) {
+          float litProb = (isFacModern || isFacTech || isYemekhane || isHealthChecker) ? 0.44
+                        : isDormitory ? 0.48
+                        : isMosque ? 0.50
+                        : (isHangarWork || isMtaHangar) ? 0.42
+                        : 0.22;
+          if (isMtaHangar && mtaShowcaseGlow > 0.2 && uDuskFactor > 0.12) {
+            // Millî Teknoloji Atölyesi warm interior tech-lab showcase glow at dusk/night
+            float mtaGlowStr = clamp((uDuskFactor - 0.10) * 1.45 + 0.35, 0.0, 1.25);
+            emissiveHdr = vec3(2.45, 1.78, 0.92) * mtaGlowStr * mtaShowcaseGlow;
+          } else if (duskWin > 0.03 && rnd > (1.0 - litProb)) {
             vec3 warm = vec3(3.1, 1.85, 0.72);
             vec3 cool = vec3(1.70, 2.15, 2.75);
+            float warmBias = isDormitory ? 0.16 : 0.32;
             float roomLight = 0.55 + 0.35 * (1.0 - blind) + 0.35 * ceilStrip;
-            emissiveHdr = mix(cool, warm, step(0.32, fract(rnd * 19.7))) * duskWin * roomLight * winMask;
+            emissiveHdr = mix(cool, warm, step(warmBias, fract(rnd * 19.7))) * duskWin * roomLight * winMask;
           }
         }
       }
@@ -4325,7 +4749,9 @@ void main() {
     // Instanced Istanbul trees: 0=deep pine, 1=Mediterranean olive-pine, 2=campus deciduous + dappled clump shading + 04 SSS
     vec3 treeTint = (vVariant < 0.5) ? vec3(0.82, 0.92, 0.76) : (vVariant < 1.5 ? vec3(0.98, 1.04, 0.84) : vec3(1.12, 1.16, 0.86));
     if (vColor.g > vColor.r * 1.12) {
-      float leafClump = 0.78 + 0.34 * (0.5 + 0.5 * sin(vWorldPos.x * 2.1 + vWorldPos.y * 1.7) * cos(vWorldPos.z * 2.3 - vWorldPos.y * 1.4));
+      float leafClump = (camDist <= 260.0)
+        ? (0.78 + 0.34 * (0.5 + 0.5 * sin(vWorldPos.x * 2.1 + vWorldPos.y * 1.7) * cos(vWorldPos.z * 2.3 - vWorldPos.y * 1.4)))
+        : 0.95;
       float hLight = mix(0.84, 1.12, clamp(vUv.y, 0.0, 1.0));
       albedoLin *= treeTint * leafClump * hLight;
       isLeaf = 1.0;
@@ -4337,7 +4763,9 @@ void main() {
   } else if (uRtePreset > 25.5 && uRtePreset < 26.5) {
     // Iconic Marmara crimson-purple ornamental plum trees (süs eriği, vali_2.jpg)
     if (vColor.r > vColor.g * 1.35 && vColor.r > 0.30) {
-      float leafClump = 0.76 + 0.38 * (0.5 + 0.5 * sin(vWorldPos.x * 2.3 + vWorldPos.y * 1.9) * cos(vWorldPos.z * 2.1 - vWorldPos.y * 1.6));
+      float leafClump = (camDist <= 260.0)
+        ? (0.76 + 0.38 * (0.5 + 0.5 * sin(vWorldPos.x * 2.3 + vWorldPos.y * 1.9) * cos(vWorldPos.z * 2.1 - vWorldPos.y * 1.6)))
+        : 0.95;
       float hLight = mix(0.82, 1.16, clamp(vUv.y, 0.0, 1.0));
       albedoLin *= leafClump * hLight;
       isLeaf = 1.0;
@@ -4346,6 +4774,24 @@ void main() {
       isLeaf = 0.0;
     }
     rough = 0.84;
+  } else if (uRtePreset > 26.5 && uRtePreset < 27.5) {
+    // Instanced construction tower cranes: yellow-amber painted steel lattice, concrete counterweight, tinted cab, red aviation warning tips
+    if (vColor.r > 0.90 && vColor.g < 0.25 && vColor.b < 0.20) {
+      float pulseC = 0.45 + 0.55 * pow(max(0.5 + 0.5 * sin(uTime * 3.6 + vWorldPos.x * 0.11 + vWorldPos.z * 0.13), 0.0), 3.0);
+      float beaconBoost = mix(0.65, 1.30, max(uDuskFactor, uNightFactor));
+      emissiveHdr = vec3(6.2, 0.22, 0.10) * pulseC * beaconBoost;
+      rough = 0.18;
+      metal = 0.10;
+    } else if (vColor.r > 0.78 && vColor.g > 0.55 && vColor.b < 0.25) {
+      rough = 0.36;
+      metal = 0.58;
+    } else if (vColor.b > vColor.r + 0.04 && vColor.r < 0.25) {
+      rough = 0.08;
+      metal = 0.16;
+    } else {
+      rough = (vColor.r > 0.42) ? 0.86 : 0.38;
+      metal = (vColor.r > 0.42) ? 0.0 : 0.65;
+    }
   } else if (uRtePreset > 20.5 && uRtePreset < 21.5) {
     // Instanced street lamp (pole vs glowing bulb)
     if (vColor.r > 0.92 && vColor.g > 0.82) {
@@ -4437,7 +4883,7 @@ void main() {
     litLin += sunTint * (backLit * (0.35 + 0.65 * pow(max(scatter, 1e-6), 5.0))) * (albedoLin * vec3(1.15, 1.35, 0.62)) * mix(0.25, 1.0, sunVis) * 0.36;
   }
 
-  float dist = length(uCamPos - vWorldPos);
+  float dist = camDist;
   float atmPersp = smoothstep(uFogMaxDist * 0.95, uFogMaxDist * 2.5, dist);
   vec3 fogLin = pow(max(uFogColor, vec3(1e-6)), vec3(2.2));
   vec3 mergedLin = mix(litLin, fogLin, atmPersp * 0.42);
@@ -4450,6 +4896,550 @@ void main() {
   fragColor = vec4(finalRgb, 1.0);
 }
 `;
+
+export const RTE_SIGN_VERTEX_SHADER_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNorm;
+layout(location = 2) in vec3 aColor;
+layout(location = 3) in vec2 aUv;
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+uniform vec4 uClipPlane;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec2 vUv;
+out float vEmissive;
+out float vClipDist;
+
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vWorldPos = wp.xyz;
+  vWorldNormal = normalize(mat3(uModel) * aNorm);
+  vUv = aUv;
+  vEmissive = aColor.r;
+  vClipDist = dot(wp, uClipPlane);
+  gl_Position = uViewProj * wp;
+}
+`;
+
+export const RTE_SIGN_FRAGMENT_SHADER_SRC = `#version 300 es
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec2 vUv;
+in float vEmissive;
+in float vClipDist;
+
+uniform sampler2D uSignTex;
+uniform vec3 uSunDir;
+uniform vec3 uCamPos;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
+uniform float uFogMaxDist;
+uniform float uDuskFactor;
+uniform float uNightFactor;
+uniform float uHdrOutput;
+
+out vec4 fragColor;
+
+vec3 signAces(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+  if (vClipDist < 0.0) discard;
+  vec4 tex = texture(uSignTex, vUv);
+  if (tex.a < 0.12) discard;
+
+  vec3 N = normalize(vWorldNormal);
+  vec3 L = normalize(uSunDir);
+  vec3 albedoLin = pow(max(tex.rgb, vec3(0.0)), vec3(2.2));
+  float ndotl = max(dot(N, L), 0.0);
+
+  // Keep corporate signage crisp & readable even when facing away from direct sun
+  float skyUp = 0.5 + 0.5 * N.y;
+  vec3 hemiDay = mix(vec3(0.54, 0.52, 0.48), vec3(0.76, 0.80, 0.86), skyUp);
+  vec3 hemiNight = vec3(0.09, 0.11, 0.15);
+  vec3 hemi = mix(hemiDay, hemiNight, clamp(max(uNightFactor, uDuskFactor * 0.65), 0.0, 1.0));
+  vec3 sunTint = mix(vec3(1.15, 1.08, 0.96), vec3(1.25, 0.68, 0.36), uDuskFactor) * (1.0 - uNightFactor * 0.85);
+
+  float glowMask = smoothstep(0.10, 0.85, max(uDuskFactor, uNightFactor));
+  vec3 emissiveHdr = albedoLin * (1.18 + 0.88 * uNightFactor) * vEmissive * glowMask;
+  vec3 litLin = albedoLin * (hemi + sunTint * ndotl * 0.58) + emissiveHdr;
+
+  float dist = length(vWorldPos - uCamPos);
+  float atmPersp = smoothstep(uFogMaxDist * 0.95, uFogMaxDist * 2.5, dist);
+  vec3 fogLin = pow(max(uFogColor, vec3(1e-6)), vec3(2.2));
+  vec3 mergedLin = mix(litLin, fogLin, atmPersp * 0.40);
+  vec3 finalRgb = (uHdrOutput > 0.5) ? max(mergedLin, vec3(0.0)) : pow(max(signAces(mergedLin), vec3(1e-6)), vec3(1.0 / 2.2));
+  fragColor = vec4(finalRgb, tex.a);
+}
+`;
+
+export function buildRteMtaSignGeometry(signSpecs) {
+  const list = Array.isArray(signSpecs) ? signSpecs : [];
+  if (list.length === 0) return null;
+  const pos = [];
+  const norm = [];
+  const uv = [];
+  const col = [];
+  const idx = [];
+  const bMin = [Infinity, Infinity, Infinity];
+  const bMax = [-Infinity, -Infinity, -Infinity];
+
+  const vNorm = (x, y, z) => {
+    const l = Math.hypot(x, y, z) || 1.0;
+    return [x / l, y / l, z / l];
+  };
+  const vCross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (!s || !Array.isArray(s.center) || !Array.isArray(s.normal) || !Array.isArray(s.up)) continue;
+    const hw = Math.max(0.1, Number(s.width) || 1.0) * 0.5;
+    const hh = Math.max(0.1, Number(s.height) || 1.0) * 0.5;
+    const cx = Number(s.center[0]) || 0;
+    const cy = Number(s.center[1]) || 0;
+    const cz = Number(s.center[2]) || 0;
+    const n = vNorm(
+      Number.isFinite(Number(s.normal[0])) ? Number(s.normal[0]) : 0,
+      Number.isFinite(Number(s.normal[1])) ? Number(s.normal[1]) : 0,
+      Number.isFinite(Number(s.normal[2])) ? Number(s.normal[2]) : 0
+    );
+    const u0 = vNorm(
+      Number.isFinite(Number(s.up[0])) ? Number(s.up[0]) : 0,
+      Number.isFinite(Number(s.up[1])) ? Number(s.up[1]) : 0,
+      Number.isFinite(Number(s.up[2])) ? Number(s.up[2]) : 0
+    );
+    const rRaw = vCross(u0, n);
+    const r = vNorm(rRaw[0], rRaw[1], rRaw[2]);
+    const uRaw = vCross(n, r);
+    const u = vNorm(uRaw[0], uRaw[1], uRaw[2]);
+    const isFacade = s.region === 'facade';
+    const vTop = isFacade ? 0.505 : 0.005;
+    const vBot = isFacade ? 0.995 : 0.495;
+    const em = Number.isFinite(Number(s.emissiveDusk)) ? Number(s.emissiveDusk) : 0.6;
+
+    const corners = [
+      [cx - r[0] * hw + u[0] * hh, cy - r[1] * hw + u[1] * hh, cz - r[2] * hw + u[2] * hh, 0.002, vTop], // TL
+      [cx - r[0] * hw - u[0] * hh, cy - r[1] * hw - u[1] * hh, cz - r[2] * hw - u[2] * hh, 0.002, vBot], // BL
+      [cx + r[0] * hw - u[0] * hh, cy + r[1] * hw - u[1] * hh, cz + r[2] * hw - u[2] * hh, 0.998, vBot], // BR
+      [cx + r[0] * hw + u[0] * hh, cy + r[1] * hw + u[1] * hh, cz + r[2] * hw + u[2] * hh, 0.998, vTop], // TR
+    ];
+    const base = pos.length / 3;
+    for (let k = 0; k < 4; k++) {
+      const c = corners[k];
+      pos.push(c[0], c[1], c[2]);
+      norm.push(n[0], n[1], n[2]);
+      uv.push(c[3], c[4]);
+      col.push(em, em, em);
+      if (c[0] < bMin[0]) bMin[0] = c[0];
+      if (c[1] < bMin[1]) bMin[1] = c[1];
+      if (c[2] < bMin[2]) bMin[2] = c[2];
+      if (c[0] > bMax[0]) bMax[0] = c[0];
+      if (c[1] > bMax[1]) bMax[1] = c[1];
+      if (c[2] > bMax[2]) bMax[2] = c[2];
+    }
+    // Strictly CCW facing +normal: (BL - TL) x (BR - TL) = +normal
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  if (idx.length === 0) return null;
+  return {
+    pos: new Float32Array(pos),
+    norm: new Float32Array(norm),
+    uv: new Float32Array(uv),
+    col: new Float32Array(col),
+    idx: new Uint16Array(idx),
+    boundsMin: bMin,
+    boundsMax: bMax,
+    quadCount: idx.length / 6,
+    triCount: idx.length / 3,
+  };
+}
+
+export function buildRteCodeSignGeometry(signSpecs) {
+  const list = Array.isArray(signSpecs) ? signSpecs : [];
+  if (list.length === 0) return null;
+  const cols = 4;
+  const rows = 8;
+  const maxEntries = cols * rows;
+  const entries = [];
+  const entryMap = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (!s || !s.code) continue;
+    const key = `${s.code}\0${s.subtitle || ''}\0${s.style || 'faculty'}`;
+    if (!entryMap.has(key) && entries.length < maxEntries) {
+      entryMap.set(key, entries.length);
+      entries.push({ code: String(s.code), subtitle: String(s.subtitle || ''), style: String(s.style || 'faculty') });
+    }
+  }
+  if (entries.length === 0) return null;
+
+  const pos = [];
+  const norm = [];
+  const uv = [];
+  const col = [];
+  const idx = [];
+  const bMin = [Infinity, Infinity, Infinity];
+  const bMax = [-Infinity, -Infinity, -Infinity];
+
+  const vNorm = (x, y, z) => {
+    const l = Math.hypot(x, y, z) || 1.0;
+    return [x / l, y / l, z / l];
+  };
+  const vCross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+
+  const padU = 0.004;
+  const padV = 0.004;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (!s || !s.code || !Array.isArray(s.center) || !Array.isArray(s.normal) || !Array.isArray(s.up)) continue;
+    const key = `${s.code}\0${s.subtitle || ''}\0${s.style || 'faculty'}`;
+    const slot = entryMap.get(key);
+    if (slot === undefined) continue;
+    const tc = slot % cols;
+    const tr = Math.floor(slot / cols);
+    const u0 = (tc / cols) + padU;
+    const u1 = ((tc + 1) / cols) - padU;
+    const vTop = (tr / rows) + padV;
+    const vBot = ((tr + 1) / rows) - padV;
+
+    const hw = Math.max(0.1, Number(s.width) || 1.0) * 0.5;
+    const hh = Math.max(0.1, Number(s.height) || 1.0) * 0.5;
+    const cx = Number(s.center[0]) || 0;
+    const cy = Number(s.center[1]) || 0;
+    const cz = Number(s.center[2]) || 0;
+    const n = vNorm(
+      Number.isFinite(Number(s.normal[0])) ? Number(s.normal[0]) : 0,
+      Number.isFinite(Number(s.normal[1])) ? Number(s.normal[1]) : 0,
+      Number.isFinite(Number(s.normal[2])) ? Number(s.normal[2]) : 0
+    );
+    const u0v = vNorm(
+      Number.isFinite(Number(s.up[0])) ? Number(s.up[0]) : 0,
+      Number.isFinite(Number(s.up[1])) ? Number(s.up[1]) : 0,
+      Number.isFinite(Number(s.up[2])) ? Number(s.up[2]) : 0
+    );
+    const rRaw = vCross(u0v, n);
+    const r = vNorm(rRaw[0], rRaw[1], rRaw[2]);
+    const uRaw = vCross(n, r);
+    const u = vNorm(uRaw[0], uRaw[1], uRaw[2]);
+    const em = Number.isFinite(Number(s.emissiveDusk)) ? Number(s.emissiveDusk) : 0.45;
+
+    const corners = [
+      [cx - r[0] * hw + u[0] * hh, cy - r[1] * hw + u[1] * hh, cz - r[2] * hw + u[2] * hh, u0, vTop],
+      [cx - r[0] * hw - u[0] * hh, cy - r[1] * hw - u[1] * hh, cz - r[2] * hw - u[2] * hh, u0, vBot],
+      [cx + r[0] * hw - u[0] * hh, cy + r[1] * hw - u[1] * hh, cz + r[2] * hw - u[2] * hh, u1, vBot],
+      [cx + r[0] * hw + u[0] * hh, cy + r[1] * hw + u[1] * hh, cz + r[2] * hw + u[2] * hh, u1, vTop],
+    ];
+    const base = pos.length / 3;
+    for (let k = 0; k < 4; k++) {
+      const c = corners[k];
+      pos.push(c[0], c[1], c[2]);
+      norm.push(n[0], n[1], n[2]);
+      uv.push(c[3], c[4]);
+      col.push(em, em, em);
+      if (c[0] < bMin[0]) bMin[0] = c[0];
+      if (c[1] < bMin[1]) bMin[1] = c[1];
+      if (c[2] < bMin[2]) bMin[2] = c[2];
+      if (c[0] > bMax[0]) bMax[0] = c[0];
+      if (c[1] > bMax[1]) bMax[1] = c[1];
+      if (c[2] > bMax[2]) bMax[2] = c[2];
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  if (idx.length === 0) return null;
+  return {
+    pos: new Float32Array(pos),
+    norm: new Float32Array(norm),
+    uv: new Float32Array(uv),
+    col: new Float32Array(col),
+    idx: new Uint16Array(idx),
+    boundsMin: bMin,
+    boundsMax: bMax,
+    quadCount: idx.length / 6,
+    triCount: idx.length / 3,
+    entries,
+  };
+}
+
+export function buildRteMtaFriendsGeometry(facadeSign, groundY, imgW = 350, imgH = 708, opts = {}) {
+  if (!facadeSign || !Array.isArray(facadeSign.center) || !Array.isArray(facadeSign.normal)) return null;
+  const vNorm = (x, y, z) => {
+    const l = Math.hypot(x, y, z) || 1.0;
+    return [x / l, y / l, z / l];
+  };
+  const vCross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const n = vNorm(
+    Number.isFinite(Number(facadeSign.normal[0])) ? Number(facadeSign.normal[0]) : 0,
+    0,
+    Number.isFinite(Number(facadeSign.normal[2])) ? Number(facadeSign.normal[2]) : 0
+  );
+  const up = [0, 1, 0];
+  const rRaw = vCross(up, n);
+  const r = vNorm(rRaw[0], rRaw[1], rRaw[2]); // points LEFT when facing the wall from outside
+  // Anchor on the interlocking grey paver apron directly beneath the 3 white institutional plates (+r * 3.60 m)
+  const outOffsetM = Number.isFinite(Number(opts.outOffsetM)) ? Number(opts.outOffsetM) : 2.25;
+  const rightShiftM = Number.isFinite(Number(opts.rightShiftM)) ? Number(opts.rightShiftM) : 3.60;
+  const totalHeightM = Number.isFinite(Number(opts.totalHeightM)) ? Number(opts.totalHeightM) : 2.94; // 1.5x scale (standing person ~2.70 m)
+  const totalWidthM = totalHeightM * (Math.max(1, imgW) / Math.max(1, imgH));
+  const halfW = totalWidthM * 0.5;
+  const halfThick = 0.02;
+  const baseY = (Number.isFinite(Number(groundY)) ? Number(groundY) : 0) - 0.005; // flush seated boot/hip on pavers
+  const midY = baseY + totalHeightM * 0.5;
+  const halfH = totalHeightM * 0.5;
+  const ax = Number(facadeSign.center[0]) + n[0] * outOffsetM + r[0] * rightShiftM;
+  const az = Number(facadeSign.center[2]) + n[2] * outOffsetM + r[2] * rightShiftM;
+
+  const pos = [];
+  const norm = [];
+  const uv = [];
+  const col = [];
+  const idx = [];
+  const bMin = [Infinity, Infinity, Infinity];
+  const bMax = [-Infinity, -Infinity, -Infinity];
+
+  const pushQuad = (cx, cy, cz, qR, qU, qN, hw, hh, uL, uR, vT, vB, em) => {
+    const corners = [
+      [cx - qR[0] * hw + qU[0] * hh, cy - qR[1] * hw + qU[1] * hh, cz - qR[2] * hw + qU[2] * hh, uL, vT],
+      [cx - qR[0] * hw - qU[0] * hh, cy - qR[1] * hw - qU[1] * hh, cz - qR[2] * hw - qU[2] * hh, uL, vB],
+      [cx + qR[0] * hw - qU[0] * hh, cy + qR[1] * hw - qU[1] * hh, cz + qR[2] * hw - qU[2] * hh, uR, vB],
+      [cx + qR[0] * hw + qU[0] * hh, cy + qR[1] * hw + qU[1] * hh, cz + qR[2] * hw + qU[2] * hh, uR, vT],
+    ];
+    const base = pos.length / 3;
+    for (let k = 0; k < 4; k++) {
+      const c = corners[k];
+      pos.push(c[0], c[1], c[2]);
+      norm.push(qN[0], qN[1], qN[2]);
+      uv.push(c[3], c[4]);
+      col.push(em, em, em);
+      if (c[0] < bMin[0]) bMin[0] = c[0];
+      if (c[1] < bMin[1]) bMin[1] = c[1];
+      if (c[2] < bMin[2]) bMin[2] = c[2];
+      if (c[0] > bMax[0]) bMax[0] = c[0];
+      if (c[1] > bMax[1]) bMax[1] = c[1];
+      if (c[2] > bMax[2]) bMax[2] = c[2];
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  // Front photo face (+normal, zero emissive so natural daylight/dusk lighting applies)
+  pushQuad(ax + n[0] * halfThick, midY, az + n[2] * halfThick, r, up, n, halfW, halfH, 0.002, 0.998, 0.002, 0.998, 0.0);
+  // Back face (-normal, mirrored horizontally so silhouette aligns pixel-for-pixel from rear)
+  const backR = [-r[0], -r[1], -r[2]];
+  const backN = [-n[0], -n[1], -n[2]];
+  pushQuad(ax - n[0] * halfThick, midY, az - n[2] * halfThick, backR, up, backN, halfW, halfH, 0.998, 0.002, 0.002, 0.998, 0.0);
+
+  // Soft ground contact shadow quad (horizontal, CCW facing +Y)
+  const shY = (Number.isFinite(Number(groundY)) ? Number(groundY) : 0) + 0.018;
+  const shUp = [-n[0], 0, -n[2]];
+  const shR = vCross(shUp, [0, 1, 0]);
+  const shHw = halfW * 1.25;
+  const shHd = 0.66;
+  const sPos = [
+    ax - shR[0] * shHw + shUp[0] * shHd, shY, az - shR[2] * shHw + shUp[2] * shHd,
+    ax - shR[0] * shHw - shUp[0] * shHd, shY, az - shR[2] * shHw - shUp[2] * shHd,
+    ax + shR[0] * shHw - shUp[0] * shHd, shY, az + shR[2] * shHw - shUp[2] * shHd,
+    ax + shR[0] * shHw + shUp[0] * shHd, shY, az + shR[2] * shHw + shUp[2] * shHd,
+  ];
+  const sBMin = [Math.min(sPos[0], sPos[3], sPos[6], sPos[9]), shY - 0.05, Math.min(sPos[2], sPos[5], sPos[8], sPos[11])];
+  const sBMax = [Math.max(sPos[0], sPos[3], sPos[6], sPos[9]), shY + 0.05, Math.max(sPos[2], sPos[5], sPos[8], sPos[11])];
+  const bRad = Math.max(halfW, 0.55);
+  const cylMin = [ax - bRad, bMin[1], az - bRad];
+  const cylMax = [ax + bRad, bMax[1], az + bRad];
+  return {
+    anchor: [ax, baseY + 0.005, az],
+    normal: n,
+    right: r,
+    totalHeightM,
+    totalWidthM,
+    cutout: {
+      pos: new Float32Array(pos),
+      norm: new Float32Array(norm),
+      uv: new Float32Array(uv),
+      col: new Float32Array(col),
+      idx: new Uint16Array(idx),
+      boundsMin: cylMin,
+      boundsMax: cylMax,
+      quadCount: 2,
+      triCount: 4,
+    },
+    shadow: {
+      pos: new Float32Array(sPos),
+      norm: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uv: new Float32Array([0, 0, 0, 1, 1, 1, 1, 0]),
+      col: new Float32Array(12),
+      idx: new Uint16Array([0, 1, 2, 0, 2, 3]),
+      boundsMin: sBMin,
+      boundsMax: sBMax,
+      quadCount: 1,
+      triCount: 2,
+    },
+  };
+}
+
+export function buildRteM5MeetingGeometry(m5FacadeSign, sampleGroundFn, opts = {}) {
+  if (!m5FacadeSign || !Array.isArray(m5FacadeSign.center) || !Array.isArray(m5FacadeSign.normal)) return null;
+  const gFn = typeof sampleGroundFn === 'function' ? sampleGroundFn : (() => 0);
+  const vNorm = (x, y, z) => {
+    const l = Math.hypot(x, y, z) || 1.0;
+    return [x / l, y / l, z / l];
+  };
+  const vCross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const n0 = vNorm(
+    Number.isFinite(Number(m5FacadeSign.normal[0])) ? Number(m5FacadeSign.normal[0]) : 0,
+    0,
+    Number.isFinite(Number(m5FacadeSign.normal[2])) ? Number(m5FacadeSign.normal[2]) : -1
+  );
+  const outDistM = Number.isFinite(Number(opts.outDistM)) ? Number(opts.outDistM) : 22.4;
+  const cx = Number(m5FacadeSign.center[0]) + n0[0] * outDistM;
+  const cz = Number(m5FacadeSign.center[2]) + n0[2] * outDistM;
+  const logoDiaM = Number.isFinite(Number(opts.logoDiameterM)) ? Number(opts.logoDiameterM) : 5.6;
+  const logoHalf = logoDiaM * 0.5;
+  const ringRadiusM = Number.isFinite(Number(opts.ringRadiusM)) ? Number(opts.ringRadiusM) : 3.25;
+  const figSizeM = Number.isFinite(Number(opts.figureSizeM)) ? Number(opts.figureSizeM) : 2.95; // full-body ~2.82 m (matches 1.5x MTA duo)
+  const roadLiftM = 0.14;
+
+  // Slope-conforming 4x4 subdivided asphalt decal grid for the SuperNova logo (zero z-fighting or terrain clipping)
+  const sampleRoadY = (x, z) => gFn(x, z) + roadLiftM;
+  const cy = sampleRoadY(cx, cz);
+  const hX0 = sampleRoadY(cx - logoHalf, cz);
+  const hX1 = sampleRoadY(cx + logoHalf, cz);
+  const hZ0 = sampleRoadY(cx, cz - logoHalf);
+  const hZ1 = sampleRoadY(cx, cz + logoHalf);
+  const tx = vNorm(logoDiaM, hX1 - hX0, 0);
+  const tz = vNorm(0, hZ1 - hZ0, logoDiaM);
+  const gn = vNorm(...vCross(tz, tx)); // +Y upward normal conforming to slope
+  const segs = 4;
+  const dPos = [];
+  const dNorm = [];
+  const dUv = [];
+  const dCol = [];
+  const dIdx = [];
+  let dMinY = Infinity;
+  let dMaxY = -Infinity;
+  for (let iz = 0; iz <= segs; iz++) {
+    const vz = iz / segs;
+    const pz = cz - logoHalf + logoDiaM * vz;
+    for (let ix = 0; ix <= segs; ix++) {
+      const ux = ix / segs;
+      const px = cx - logoHalf + logoDiaM * ux;
+      const py = sampleRoadY(px, pz) + 0.06; // cleanly above ROAD_ASPHALT (0.11 m) across entire curved slope
+      if (py < dMinY) dMinY = py;
+      if (py > dMaxY) dMaxY = py;
+      dPos.push(px, py, pz);
+      dNorm.push(gn[0], gn[1], gn[2]);
+      dUv.push(ux, vz);
+      dCol.push(0.16, 0.16, 0.16);
+    }
+  }
+  const stride = segs + 1;
+  for (let iz = 0; iz < segs; iz++) {
+    for (let ix = 0; ix < segs; ix++) {
+      const i00 = iz * stride + ix;
+      const i01 = (iz + 1) * stride + ix;
+      const i11 = (iz + 1) * stride + ix + 1;
+      const i10 = iz * stride + ix + 1;
+      // CCW facing +Y (gn)
+      dIdx.push(i00, i01, i11, i00, i11, i10);
+    }
+  }
+  const decal = {
+    pos: new Float32Array(dPos),
+    norm: new Float32Array(dNorm),
+    uv: new Float32Array(dUv),
+    col: new Float32Array(dCol),
+    idx: new Uint16Array(dIdx),
+    boundsMin: [cx - logoHalf, dMinY - 0.1, cz - logoHalf],
+    boundsMax: [cx + logoHalf, dMaxY + 0.1, cz + logoHalf],
+    quadCount: segs * segs,
+    triCount: segs * segs * 2,
+  };
+
+  // 4 Y-billboard portraits arranged evenly around the SuperNova asphalt logo
+  const members = [];
+  const halfF = figSizeM * 0.5;
+  const pad = 0.004;
+  for (let i = 0; i < 4; i++) {
+    const ang = Math.PI * 0.25 + i * (Math.PI * 0.5);
+    const px = cx + Math.cos(ang) * ringRadiusM;
+    const pz = cz + Math.sin(ang) * ringRadiusM;
+    const py = sampleRoadY(px, pz) - 0.01;
+    const midY = py + halfF;
+    const fNorm = vNorm(cx - px, 0, cz - pz); // default faces inward toward the SuperNova logo!
+    const fRight = vNorm(...vCross([0, 1, 0], fNorm));
+    const tc = i % 2;
+    const tr = Math.floor(i / 2);
+    const u0 = tc * 0.5 + pad;
+    const u1 = (tc + 1) * 0.5 - pad;
+    const v0 = tr * 0.5 + pad;
+    const v1 = (tr + 1) * 0.5 - pad;
+
+    const pPos = [
+      px - fRight[0] * halfF, midY + halfF, pz - fRight[2] * halfF,
+      px - fRight[0] * halfF, midY - halfF, pz - fRight[2] * halfF,
+      px + fRight[0] * halfF, midY - halfF, pz + fRight[2] * halfF,
+      px + fRight[0] * halfF, midY + halfF, pz + fRight[2] * halfF,
+    ];
+    const bRad = Math.max(halfF, 0.75);
+    const shHalf = halfF * 0.72;
+    const shY = py + 0.025;
+    members.push({
+      index: i,
+      anchor: [px, py, pz],
+      normal: fNorm,
+      mesh: {
+        pos: new Float32Array(pPos),
+        norm: new Float32Array([...fNorm, ...fNorm, ...fNorm, ...fNorm]),
+        uv: new Float32Array([u0, v0, u0, v1, u1, v1, u1, v0]),
+        col: new Float32Array(12),
+        idx: new Uint16Array([0, 1, 2, 0, 2, 3]),
+        boundsMin: [px - bRad, py - 0.1, pz - bRad],
+        boundsMax: [px + bRad, py + figSizeM + 0.1, pz + bRad],
+        quadCount: 1,
+        triCount: 2,
+      },
+      shadow: {
+        pos: new Float32Array([
+          px - shHalf, shY, pz - shHalf,
+          px - shHalf, shY, pz + shHalf,
+          px + shHalf, shY, pz + shHalf,
+          px + shHalf, shY, pz - shHalf,
+        ]),
+        norm: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+        uv: new Float32Array([0, 0, 0, 1, 1, 1, 1, 0]),
+        col: new Float32Array(12),
+        idx: new Uint16Array([0, 1, 2, 0, 2, 3]),
+        boundsMin: [px - shHalf, shY - 0.1, pz - shHalf],
+        boundsMax: [px + shHalf, shY + 0.1, pz + shHalf],
+        quadCount: 1,
+        triCount: 2,
+      },
+    });
+  }
+  return { center: [cx, cy, cz], logoDiaM, ringRadiusM, figSizeM, decal, members };
+}
 
 export const SCENE_BLIT_VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
@@ -7940,10 +8930,16 @@ function buildDiamondData() {
 // ============================================================================
 
 export class VTailRenderer {
-  constructor(webglCanvas, hudCanvas) {
+  constructor(webglCanvas, hudCanvas, opts = {}) {
     this.webglCanvas = webglCanvas || null;
     this.hudCanvas = hudCanvas || null;
     this.hudCtx = this.hudCanvas?.getContext?.('2d') ?? null;
+
+    const rawPowerPref = typeof opts?.powerPreference === 'string' ? opts.powerPreference : 'high-performance';
+    this._powerPreference = (rawPowerPref === 'low-power' || rawPowerPref === 'default' || rawPowerPref === 'high-performance')
+      ? rawPowerPref
+      : 'high-performance';
+    this._resolutionTarget = null;
 
     this.gl = null;
     this.glAvailable = false;
@@ -8100,6 +9096,19 @@ export class VTailRenderer {
     this._csmPrevAspect = NaN;
     this._csmPrevSun = [NaN, NaN, NaN];
     this._csmPrevMapStyle = -1;
+    this._csmPrevAcPos = [NaN, NaN, NaN];
+    this._csmPrevPropAngle = NaN;
+    this._csmLastFarMs = -Infinity;
+    this._csmSelectedFlags = new Uint8Array(CSM_CASCADE_COUNT);
+    this._csmCascadesScratch = [];
+    this._boundGetTerrainHeight = (x, z) => this.getTerrainHeight(x, z);
+    this._terrainCamOptsScratch = { getTerrainHeight: this._boundGetTerrainHeight, takeoffPad: null };
+    this._reviewCamOptsScratch = { reviewMode: true, yawDeg: 35, pitchDeg: 22, distanceM: 4.5, offsetEast: 6.0, offsetUp: 3.0, offsetNorth: -6.0, fovDeg: 52 };
+    this._passOptsScratch = {};
+    this._volFogPassOptsScratch = {};
+    this._waterOptsScratch = {};
+    this._hudTakeoffPadScratch = { x: 0, y: 0, z: 0, headingDeg: 0, widthM: 0, lengthM: 0 };
+    this._hudUiOptsScratch = {};
     this._glEpoch = 0;
     this._vCamForward = new Float32Array([0, 0, -1]);
     this._camFovRad = 60 * DEG2RAD;
@@ -8206,6 +9215,22 @@ export class VTailRenderer {
     this._rteTerrainChunks = [];
     this._rteBatches = [];
     this._rteMosqueBatch = null;
+    this._rteMtaSignMesh = null;
+    this._rteMtaSignTex = null;
+    this._rteCodeSignMesh = null;
+    this._rteCodeSignTex = null;
+    this._rteMtaFriendsMesh = null;
+    this._rteMtaFriendsTex = null;
+    this._rteMtaFriendsShadowMesh = null;
+    this._rteMtaFriendsShadowTex = null;
+    this._rteM5MeetingData = null;
+    this._rteM5MeetingTex = null;
+    this._rteM5LogoMesh = null;
+    this._rteM5LogoTex = null;
+    this._progRteSign = null;
+    this._uRteSign = null;
+    this._rteSignIdentityMat = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    this._rteFriendsModelMat = new Float32Array(16);
     this._rteInstGroups = {};
     this._rteSplatTex = null;
     this._rteOrthoTex = null;
@@ -8282,6 +9307,22 @@ export class VTailRenderer {
     this._rteTerrainChunks = [];
     this._rteBatches = [];
     this._rteMosqueBatch = null;
+    this._rteMtaSignMesh = null;
+    this._rteMtaSignTex = null;
+    this._rteCodeSignMesh = null;
+    this._rteCodeSignTex = null;
+    this._rteMtaFriendsMesh = null;
+    this._rteMtaFriendsTex = null;
+    this._rteMtaFriendsShadowMesh = null;
+    this._rteMtaFriendsShadowTex = null;
+    this._rteM5MeetingData = null;
+    this._rteM5MeetingTex = null;
+    this._rteM5LogoMesh = null;
+    this._rteM5LogoTex = null;
+    this._progRteSign = null;
+    this._uRteSign = null;
+    this._rteSignIdentityMat = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    this._rteFriendsModelMat = new Float32Array(16);
     this._rteInstGroups = {};
     this._rteSplatTex = null;
     this._rteOrthoTex = null;
@@ -8293,6 +9334,9 @@ export class VTailRenderer {
     this._csmDirtyAll = true;
     this._csmPrevFovRad = NaN;
     this._csmPrevAspect = NaN;
+    this._csmPrevAcPos[0] = NaN; this._csmPrevAcPos[1] = NaN; this._csmPrevAcPos[2] = NaN;
+    this._csmPrevPropAngle = NaN;
+    this._csmLastFarMs = -Infinity;
     for (let i = 0; i < CSM_CASCADE_COUNT; i++) {
       this._csmCascEye[i][0] = NaN; this._csmCascEye[i][1] = NaN; this._csmCascEye[i][2] = NaN;
       this._csmCascFwd[i][0] = NaN; this._csmCascFwd[i][1] = NaN; this._csmCascFwd[i][2] = NaN;
@@ -8312,7 +9356,7 @@ export class VTailRenderer {
         antialias: true,
         alpha: false,
         depth: true,
-        powerPreference: 'high-performance',
+        powerPreference: this._powerPreference,
       });
 
       if (!gl) {
@@ -8636,6 +9680,7 @@ export class VTailRenderer {
 
       this._progBlitFog = this._createProgram(gl, SCENE_BLIT_VERTEX_SHADER_SRC, VOLUMETRIC_FOG_APPLY_FRAGMENT_SHADER_SRC);
       this._uBlitFogTex = gl.getUniformLocation(this._progBlitFog, 'uFogTex');
+      this._uBlitFogTexelSize = gl.getUniformLocation(this._progBlitFog, 'uFogTexelSize');
       gl.useProgram(this._progBlitFog);
       if (this._uBlitFogTex !== null && this._uBlitFogTex !== undefined) gl.uniform1i(this._uBlitFogTex, 0);
 
@@ -8680,6 +9725,24 @@ export class VTailRenderer {
       this._uVolFogRte = this._getVolFogUniformLocs(gl, this._progRte);
       gl.useProgram(this._progRte);
       if (this._uRte.shadowMap !== null && this._uRte.shadowMap !== undefined) gl.uniform1i(this._uRte.shadowMap, 1);
+
+      this._progRteSign = this._createProgram(gl, RTE_SIGN_VERTEX_SHADER_SRC, RTE_SIGN_FRAGMENT_SHADER_SRC);
+      this._uRteSign = {
+        viewProj: gl.getUniformLocation(this._progRteSign, 'uViewProj'),
+        model: gl.getUniformLocation(this._progRteSign, 'uModel'),
+        clipPlane: gl.getUniformLocation(this._progRteSign, 'uClipPlane'),
+        signTex: gl.getUniformLocation(this._progRteSign, 'uSignTex'),
+        sunDir: gl.getUniformLocation(this._progRteSign, 'uSunDir'),
+        camPos: gl.getUniformLocation(this._progRteSign, 'uCamPos'),
+        fogColor: gl.getUniformLocation(this._progRteSign, 'uFogColor'),
+        fogDensity: gl.getUniformLocation(this._progRteSign, 'uFogDensity'),
+        fogMaxDist: gl.getUniformLocation(this._progRteSign, 'uFogMaxDist'),
+        duskFactor: gl.getUniformLocation(this._progRteSign, 'uDuskFactor'),
+        nightFactor: gl.getUniformLocation(this._progRteSign, 'uNightFactor'),
+        hdrOutput: gl.getUniformLocation(this._progRteSign, 'uHdrOutput'),
+      };
+      gl.useProgram(this._progRteSign);
+      if (this._uRteSign.signTex !== null && this._uRteSign.signTex !== undefined) gl.uniform1i(this._uRteSign.signTex, 0);
 
       // Upload static scene & aircraft VAOs
       this._meshSky = this._uploadMesh(gl, buildSkyDomeData(), true);
@@ -9648,10 +10711,10 @@ export class VTailRenderer {
         this._bloomUpTex.push(u.colorTex);
         this._bloomUpSizes.push([uw, uh]);
       }
-      // Aspect-preserving capped half-res RGBA16F volumetric fog FBO (crisp silhouettes, ~4.4x fewer pixels than full-res)
-      const vfScale = Math.min(0.5, 960 / Math.max(w, 1), 600 / Math.max(h, 1));
-      const vw = Math.max(2, Math.round(w * vfScale));
-      const vh = Math.max(2, Math.round(h * vfScale));
+      // Quarter-res capped RGBA16F volumetric fog FBO (max 480x300 for <= 4.16 ms @ 2560x1600 with bilateral tent upsample)
+      const vfScale = Math.min(w >= 960 ? 0.25 : 0.5, 480 / Math.max(w, 1), 300 / Math.max(h, 1));
+      const vw = Math.max(2, Math.min(w, Math.max(120, Math.round(w * vfScale))));
+      const vh = Math.max(2, Math.min(h, Math.max(68, Math.round(h * vfScale))));
       const vfFbo = makeF16Fbo(vw, vh, false);
       if (vfFbo) {
         this._volFogFbo = vfFbo.fbo;
@@ -9720,8 +10783,12 @@ export class VTailRenderer {
     const hudPxW = Math.max(1, Math.round(w * dpr));
     const hudPxH = Math.max(1, Math.round(h * dpr));
     const glScale = clamp(this._renderScale || 1.0, 0.5, 1.0);
-    const glPxW = Math.max(1, Math.round(hudPxW * glScale));
-    const glPxH = Math.max(1, Math.round(hudPxH * glScale));
+    const glPxW = (this._resolutionTarget && !this._volFogConfig.halfRes)
+      ? this._resolutionTarget.width
+      : Math.max(1, Math.round(hudPxW * glScale));
+    const glPxH = (this._resolutionTarget && !this._volFogConfig.halfRes)
+      ? this._resolutionTarget.height
+      : Math.max(1, Math.round(hudPxH * glScale));
 
     if (
       w === this.cssWidth &&
@@ -9784,6 +10851,36 @@ export class VTailRenderer {
 
   getRenderScale() {
     return this._renderScale;
+  }
+
+  getPowerPreference() {
+    return this._powerPreference;
+  }
+
+  setResolutionTarget(target) {
+    if (target === null || target === undefined) {
+      if (this._resolutionTarget !== null) {
+        this._resolutionTarget = null;
+        this.resize();
+      }
+      return null;
+    }
+    const rawW = Number(target?.width);
+    const rawH = Number(target?.height);
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 0 || rawH <= 0) {
+      return this.getResolutionTarget();
+    }
+    const nextW = Math.round(clamp(rawW, 320, 4096));
+    const nextH = Math.round(clamp(rawH, 180, 2560));
+    if (!this._resolutionTarget || this._resolutionTarget.width !== nextW || this._resolutionTarget.height !== nextH) {
+      this._resolutionTarget = { width: nextW, height: nextH };
+      this.resize();
+    }
+    return this.getResolutionTarget();
+  }
+
+  getResolutionTarget() {
+    return this._resolutionTarget ? { width: this._resolutionTarget.width, height: this._resolutionTarget.height } : null;
   }
 
   setVisualEnvironment(opts = {}) {
@@ -10282,6 +11379,9 @@ export class VTailRenderer {
     this._csmDirtyAll = true;
     this._csmPrevFovRad = NaN;
     this._csmPrevAspect = NaN;
+    this._csmPrevAcPos[0] = NaN; this._csmPrevAcPos[1] = NaN; this._csmPrevAcPos[2] = NaN;
+    this._csmPrevPropAngle = NaN;
+    this._csmLastFarMs = -Infinity;
     for (let i = 0; i < CSM_CASCADE_COUNT; i++) {
       this._csmCascEye[i][0] = NaN; this._csmCascEye[i][1] = NaN; this._csmCascEye[i][2] = NaN;
       this._csmCascFwd[i][0] = NaN; this._csmCascFwd[i][1] = NaN; this._csmCascFwd[i][2] = NaN;
@@ -10307,6 +11407,8 @@ export class VTailRenderer {
       hudWidth: this.hudWidth || this.hudCanvas?.width || 0,
       hudHeight: this.hudHeight || this.hudCanvas?.height || 0,
       renderScale: this._renderScale,
+      powerPreference: this._powerPreference,
+      resolutionTarget: this._resolutionTarget ? { width: this._resolutionTarget.width, height: this._resolutionTarget.height } : null,
       mapId: this.mapId,
       graphicsQuality: this.graphicsQuality,
       cameraMode: this.cameraMode,
@@ -10331,6 +11433,7 @@ export class VTailRenderer {
       volumetricFogSteps: this._volFogConfig.steps,
       volumetricFogMaxDist: this._volFogConfig.maxDist,
       volumetricFogHalfRes: this._volFogConfig.halfRes,
+      volFogResolution: [this._volFogWidth, this._volFogHeight],
       volumetricFogWakeCount: this._wakeCount,
       bloomEnabled: this._bloomEnabled,
       bloomActive: Boolean(this.graphicsQuality === 'advanced' && this.mapId !== 'classic' && this._hasHdrFbos && this._bloomEnabled),
@@ -10357,7 +11460,7 @@ export class VTailRenderer {
       rteLoaded: this._rteLoadedGl,
       rteLoadState: this._rteLoadState,
       rteTerrainChunks: this._rteTerrainChunks.length,
-      rteDrawCalls: this._rteBatches.length + (this._rteMosqueBatch ? 1 : 0),
+      rteDrawCalls: this._rteBatches.length + (this._rteMosqueBatch ? 1 : 0) + (this._rteMtaSignMesh ? 1 : 0) + (this._rteCodeSignMesh ? 1 : 0) + (this._rteMtaFriendsMesh && this._rteMtaFriendsTex ? 1 : 0) + (this._rteM5LogoMesh && this._rteM5LogoTex ? 1 : 0) + (this._rteM5MeetingData && this._rteM5MeetingTex ? this._rteM5MeetingData.length : 0),
       rteBuildingCount: this._rteGeomManifest?.buildingCount || 0,
       rteTriCount: (this._rteGeomManifest?.totalTriCount || 0),
       campusPropsEnabled: this._campusPropsEnabled,
@@ -10595,6 +11698,410 @@ export class VTailRenderer {
     };
   }
 
+  _createMtaSignTexture(gl) {
+    if (typeof document === 'undefined' || !document.createElement) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 2048;
+    canvas.height = 1024;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const drawTubitakLogo = (cx, cy, scale, fgColor, accentRed) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      // Inverted triangle
+      ctx.fillStyle = fgColor;
+      ctx.beginPath();
+      ctx.moveTo(-64, -36);
+      ctx.lineTo(64, -36);
+      ctx.lineTo(0, 56);
+      ctx.closePath();
+      ctx.fill();
+      // Concentric stylized wave circles inside & above triangle
+      ctx.strokeStyle = accentRed;
+      ctx.lineWidth = 7.5;
+      ctx.beginPath();
+      ctx.arc(0, -40, 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = accentRed;
+      ctx.beginPath();
+      ctx.arc(0, -40, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = accentRed;
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.arc(0, -14, 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = fgColor;
+      ctx.beginPath();
+      ctx.arc(0, -18, 7, 0, Math.PI * 2);
+      ctx.fill();
+      // Wordmark
+      ctx.fillStyle = fgColor;
+      ctx.font = '900 32px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('TÜBİTAK', 0, 68);
+      ctx.restore();
+    };
+
+    const drawMarmaraSeal = (cx, cy, radius) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = '#184B9B';
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = radius * 0.06;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.89, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      // Inner blue ring + geometric "M" crest
+      ctx.fillStyle = '#184B9B';
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.50, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.moveTo(-radius * 0.34, radius * 0.24);
+      ctx.lineTo(-radius * 0.24, -radius * 0.22);
+      ctx.lineTo(0, radius * 0.05);
+      ctx.lineTo(radius * 0.24, -radius * 0.22);
+      ctx.lineTo(radius * 0.34, radius * 0.24);
+      ctx.lineTo(radius * 0.20, radius * 0.24);
+      ctx.lineTo(radius * 0.14, -radius * 0.01);
+      ctx.lineTo(0, radius * 0.18);
+      ctx.lineTo(-radius * 0.14, -radius * 0.01);
+      ctx.lineTo(-radius * 0.20, radius * 0.24);
+      ctx.closePath();
+      ctx.fill();
+      // Outer dot cadence (stylized "MARMARA ÜNİVERSİTESİ 1883")
+      ctx.fillStyle = '#E8EEF8';
+      for (let i = 0; i < 20; i++) {
+        const a = (i / 20) * Math.PI * 2 - Math.PI / 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * radius * 0.75, Math.sin(a) * radius * 0.75, radius * 0.035, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    const drawMtaRedStar = (x, y, size) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = '#E30613';
+      // Iconic asymmetric dynamic rising star motif matching official MTA SVG
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.85, -size * 0.38);
+      ctx.lineTo(-size * 0.14, -size * 0.26);
+      ctx.lineTo(size * 0.48, -size * 0.92);
+      ctx.lineTo(size * 0.46, -size * 0.10);
+      ctx.lineTo(size * 1.12, size * 0.14);
+      ctx.lineTo(size * 0.22, size * 0.42);
+      ctx.lineTo(-size * 0.48, size * 0.42);
+      ctx.lineTo(-size * 0.34, -size * 0.02);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const drawMinistrySeal = (cx, cy, radius) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.strokeStyle = '#E30613';
+      ctx.lineWidth = radius * 0.09;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#E30613';
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * radius * 0.73, Math.sin(a) * radius * 0.73, radius * 0.075, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Crescent + star inside
+      ctx.beginPath();
+      ctx.arc(-radius * 0.08, 0, radius * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(radius * 0.02, 0, radius * 0.33, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#E30613';
+      ctx.beginPath();
+      ctx.arc(radius * 0.18, 0, radius * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // ------------------------------------------------------------------
+    // TOP HALF (y = 0..512, 4:1 ratio): Rooftop / Crest / Gable Banner
+    // ------------------------------------------------------------------
+    ctx.clearRect(0, 0, 2048, 1024);
+    ctx.fillStyle = '#181D24';
+    ctx.fillRect(0, 0, 2048, 512);
+    // Subtle dark-slate inner sheen
+    const grad = ctx.createLinearGradient(0, 0, 2048, 512);
+    grad.addColorStop(0, 'rgba(34, 42, 54, 0.55)');
+    grad.addColorStop(0.5, 'rgba(20, 25, 32, 0.0)');
+    grad.addColorStop(1, 'rgba(34, 42, 54, 0.45)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 2048, 512);
+    // Corporate flag-red #E30613 top & bottom accent bands
+    ctx.fillStyle = '#E30613';
+    ctx.fillRect(0, 0, 2048, 22);
+    ctx.fillRect(0, 490, 2048, 22);
+    // Crisp white inner hairline border
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(20, 34, 2008, 444);
+
+    // TÜBİTAK vector logo
+    drawTubitakLogo(176, 232, 1.55, '#FFFFFF', '#E30613');
+
+    // Divider 1
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.fillRect(334, 88, 5, 336);
+
+    // Marmara Üniversitesi circular seal
+    drawMarmaraSeal(468, 256, 100);
+
+    // Divider 2
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.fillRect(602, 88, 5, 336);
+
+    // Hero title: MİLLÎ ★ [TH4] / TEKNOLOJİ ATÖLYESİ / subtitle
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = '900 144px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('MİLLÎ', 654, 204);
+    drawMtaRedStar(1176, 132, 74);
+
+    // Red TH4 badge pill
+    ctx.fillStyle = '#E30613';
+    ctx.fillRect(1690, 86, 286, 114);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(1690, 86, 286, 114);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '900 84px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('TH4', 1833, 146);
+
+    // Main second line
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = '900 124px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('TEKNOLOJİ ATÖLYESİ', 654, 344);
+
+    // Subtitle
+    ctx.fillStyle = '#CFD7E3';
+    ctx.font = '700 38px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('MARMARA ÜNİVERSİTESİ  •  RECEP TAYYİP ERDOĞAN KÜLLİYESİ', 658, 424);
+
+    // ------------------------------------------------------------------
+    // BOTTOM HALF (y = 512..1024, 4:1 ratio): Transparent Brick Wall Sign
+    // Matching official TÜBİTAK TH4 cover photo layout exactly!
+    // ------------------------------------------------------------------
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetX = 4;
+    ctx.shadowOffsetY = 5;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    // Left italic slogan (right-aligned with generous 46 px gap before MİLLÎ/TEKNOLOJİ)
+    ctx.textAlign = 'right';
+    ctx.font = 'italic 700 54px Georgia, "Times New Roman", serif';
+    ctx.fillText('Hedefle, Geliştir,', 558, 796);
+    ctx.fillText('Tasarla!', 558, 868);
+
+    // Center raised stacked white letters + flag-red asymmetric rising star
+    ctx.textAlign = 'left';
+    ctx.font = '900 104px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('MİLLÎ', 606, 720);
+    ctx.fillText('TEKNOLOJİ', 606, 836);
+    ctx.fillText('ATÖLYELERİ', 606, 952);
+    ctx.restore();
+    drawMtaRedStar(1002, 668, 60);
+
+    // Right upper strip: 3 crisp opaque white institutional plates side-by-side
+    const plateY = 564;
+    const plateH = 166;
+    const drawPlateBox = (x, w) => {
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 4;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(x, plateY, w, plateH);
+      ctx.restore();
+      ctx.strokeStyle = '#D0D4DA';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x, plateY, w, plateH);
+    };
+
+    // Plate 1: Sanayi ve Teknoloji Bakanlığı | #MİLLÎ TEKNOLOJİ HAMLESİ
+    drawPlateBox(1214, 438);
+    drawMinistrySeal(1272, plateY + 83, 42);
+    ctx.fillStyle = '#1D1D1B';
+    ctx.font = '800 14.5px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('T.C. SANAYİ VE', 1326, plateY + 67);
+    ctx.fillText('TEKNOLOJİ BAKANLIĞI', 1326, plateY + 93);
+    ctx.fillStyle = '#1D1D1B';
+    ctx.fillRect(1524, plateY + 28, 3, 110);
+    ctx.fillStyle = '#E30613';
+    ctx.font = '900 38px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('#', 1536, plateY + 58);
+    ctx.fillStyle = '#1D1D1B';
+    ctx.font = 'italic 900 14.5px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('MİLLÎ', 1564, plateY + 59);
+    ctx.fillText('TEKNOLOJİ', 1536, plateY + 87);
+    ctx.fillText('HAMLESİ', 1538, plateY + 113);
+
+    // Plate 2: TÜBİTAK
+    drawPlateBox(1668, 204);
+    drawTubitakLogo(1770, plateY + 76, 0.70, '#1D1D1B', '#E30613');
+
+    // Plate 3: Marmara Üniversitesi
+    drawPlateBox(1888, 134);
+    drawMarmaraSeal(1955, plateY + 83, 52);
+
+    const tex = gl.createTexture();
+    this._textures.push(tex);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.generateMipmap?.(gl.TEXTURE_2D);
+    const anisoExt = gl.getExtension?.('EXT_texture_filter_anisotropic');
+    if (anisoExt) {
+      const maxAniso = gl.getParameter?.(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
+      gl.texParameterf?.(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
+  _createCampusCodeSignTexture(gl, entries) {
+    if (typeof document === 'undefined' || !document.createElement || !Array.isArray(entries) || entries.length === 0) return null;
+    const cols = 4;
+    const rows = 8;
+    const tileW = 512;
+    const tileH = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = cols * tileW;
+    canvas.height = rows * tileH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const stylePalette = {
+      tech: { bg: '#1F1D1B', bar: '#D6B47C', sub: '#F0DFC2' },
+      eng: { bg: '#17263C', bar: '#3B82F6', sub: '#CFE2FF' },
+      hangar: { bg: '#1C2128', bar: '#D98C36', sub: '#F6DFC0' },
+      research: { bg: '#182330', bar: '#E30613', sub: '#FFD6D9' },
+      faculty: { bg: '#1D2430', bar: '#7EA2C8', sub: '#D7E5F5' },
+      yemekhane: { bg: '#211D19', bar: '#5C9B48', sub: '#D6ECCF' },
+    };
+
+    const drawMiniSeal = (cx, cy, r) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = '#184B9B';
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = r * 0.09;
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.42, r * 0.28);
+      ctx.lineTo(-r * 0.30, -r * 0.28);
+      ctx.lineTo(0, r * 0.06);
+      ctx.lineTo(r * 0.30, -r * 0.28);
+      ctx.lineTo(r * 0.42, r * 0.28);
+      ctx.lineTo(r * 0.25, r * 0.28);
+      ctx.lineTo(r * 0.17, -r * 0.02);
+      ctx.lineTo(0, r * 0.22);
+      ctx.lineTo(-r * 0.17, -r * 0.02);
+      ctx.lineTo(-r * 0.25, r * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    for (let i = 0; i < entries.length && i < cols * rows; i++) {
+      const e = entries[i];
+      const pal = stylePalette[e.style] || stylePalette.faculty;
+      const x0 = (i % cols) * tileW;
+      const y0 = Math.floor(i / cols) * tileH;
+
+      ctx.fillStyle = pal.bg;
+      ctx.fillRect(x0, y0, tileW, tileH);
+      // Colored corporate top & bottom accent bars
+      ctx.fillStyle = pal.bar;
+      ctx.fillRect(x0, y0, tileW, 18);
+      ctx.fillRect(x0, y0 + tileH - 18, tileW, 18);
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x0 + 8, y0 + 24, tileW - 16, tileH - 48);
+
+      // Left mini Marmara University badge + thin divider
+      drawMiniSeal(x0 + 68, y0 + tileH * 0.5, 42);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.fillRect(x0 + 126, y0 + 48, 3, tileH - 96);
+
+      // Dynamic bold code sizing so T1..TH5..NBUAM..YEMEKHANE all fit with generous margins
+      const code = String(e.code || '');
+      const textAreaCx = x0 + 140 + (tileW - 156) * 0.5;
+      const fontSize = code.length <= 2 ? 128 : code.length <= 3 ? 112 : code.length <= 5 ? 82 : 52;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${fontSize}px "Segoe UI", Arial, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(code, textAreaCx, y0 + (e.subtitle ? 112 : 128));
+
+      if (e.subtitle) {
+        ctx.fillStyle = pal.sub;
+        ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
+        ctx.fillText(String(e.subtitle), textAreaCx, y0 + 196);
+      }
+    }
+
+    const tex = gl.createTexture();
+    this._textures.push(tex);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    gl.generateMipmap?.(gl.TEXTURE_2D);
+    const anisoExt = gl.getExtension?.('EXT_texture_filter_anisotropic');
+    if (anisoExt) {
+      const maxAniso = gl.getParameter?.(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
+      gl.texParameterf?.(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, maxAniso));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return tex;
+  }
+
   _buildRtePropMesh(gl, kind) {
     const pos = [], norm = [], uv = [], col = [], idx = [];
     const addV = (x, y, z, nx, ny, nz, u, v, c) => {
@@ -10815,6 +12322,106 @@ export class VTailRenderer {
       // Warm terracotta-roofed guardhouse tucked behind fence
       addBox(-0.7, 1.35, -1.65, 1.85, 1.35, 1.25, [0.80, 0.76, 0.68]);
       addBox(-0.7, 2.85, -1.65, 2.05, 0.18, 1.45, terraC);
+    } else if (kind === 'towerCrane') {
+      // Recognizable low-poly yellow-amber construction tower crane (~44 m mast, ~36 m jib, ~12.5 m counter-jib, concrete counterweight, red aviation tips)
+      const yellowC = [0.92, 0.72, 0.12];
+      const darkSteelC = [0.24, 0.26, 0.29];
+      const concreteC = [0.55, 0.56, 0.58];
+      const plinthC = [0.48, 0.49, 0.50];
+      const glassC = [0.12, 0.18, 0.25];
+      const beaconRedC = [0.98, 0.14, 0.10];
+      const addStrut = (ax, ay, az, bx, by, bz, r, c) => {
+        const dx = bx - ax, dy = by - ay, dz = bz - az;
+        const len = Math.hypot(dx, dy, dz);
+        if (len < 1e-5) return;
+        const ux = dx / len, uy = dy / len, uz = dz / len;
+        const rx = Math.abs(uy) < 0.9 ? 0 : 1, ry = Math.abs(uy) < 0.9 ? 1 : 0, rz = 0;
+        let sx = ry * uz - rz * uy, sy = rz * ux - rx * uz, sz = rx * uy - ry * ux;
+        const sl = Math.hypot(sx, sy, sz) || 1;
+        sx /= sl; sy /= sl; sz /= sl;
+        const tx = uy * sz - uz * sy, ty = uz * sx - ux * sz, tz = ux * sy - uy * sx;
+        const a0 = [ax + r * ( sx + tx), ay + r * ( sy + ty), az + r * ( sz + tz)];
+        const a1 = [ax + r * (-sx + tx), ay + r * (-sy + ty), az + r * (-sz + tz)];
+        const a2 = [ax + r * (-sx - tx), ay + r * (-sy - ty), az + r * (-sz - tz)];
+        const a3 = [ax + r * ( sx - tx), ay + r * ( sy - ty), az + r * ( sz - tz)];
+        const b0 = [bx + r * ( sx + tx), by + r * ( sy + ty), bz + r * ( sz + tz)];
+        const b1 = [bx + r * (-sx + tx), by + r * (-sy + ty), bz + r * (-sz + tz)];
+        const b2 = [bx + r * (-sx - tx), by + r * (-sy - ty), bz + r * (-sz - tz)];
+        const b3 = [bx + r * ( sx - tx), by + r * ( sy - ty), bz + r * ( sz - tz)];
+        const quads = [
+          [a0, a1, b1, b0, [ tx,  ty,  tz]],
+          [a1, a2, b2, b1, [-sx, -sy, -sz]],
+          [a2, a3, b3, b2, [-tx, -ty, -tz]],
+          [a3, a0, b0, b3, [ sx,  sy,  sz]],
+        ];
+        for (const [p0, p1, p2, p3, n] of quads) {
+          const i0 = addV(p0[0], p0[1], p0[2], n[0], n[1], n[2], 0, 0, c);
+          const i1 = addV(p1[0], p1[1], p1[2], n[0], n[1], n[2], 1, 0, c);
+          const i2 = addV(p2[0], p2[1], p2[2], n[0], n[1], n[2], 1, 1, c);
+          const i3 = addV(p3[0], p3[1], p3[2], n[0], n[1], n[2], 0, 1, c);
+          idx.push(i0, i1, i2, i0, i2, i3);
+        }
+      };
+      // Concrete foundation base pad
+      addBox(0, 0.70, 0, 2.20, 0.70, 2.20, plinthC);
+      // 4 open steel lattice mast corner legs (y = 1.4 .. 43.4 m)
+      const mastY0 = 1.4, mastY1 = 43.4, mastH = 0.5 * (mastY1 - mastY0), mastCy = 0.5 * (mastY0 + mastY1);
+      for (const sx of [-0.85, 0.85]) {
+        for (const sz of [-0.85, 0.85]) {
+          addBox(sx, mastCy, sz, 0.13, mastH, 0.13, yellowC);
+        }
+      }
+      // Horizontal lattice collar rings & diagonal bracing along mast
+      const tiers = 7;
+      const tierStep = (mastY1 - mastY0) / tiers;
+      for (let ti = 0; ti <= tiers; ti++) {
+        const ty = mastY0 + ti * tierStep;
+        addBox(0, ty,  0.85, 0.90, 0.10, 0.10, yellowC);
+        addBox(0, ty, -0.85, 0.90, 0.10, 0.10, yellowC);
+        addBox( 0.85, ty, 0, 0.10, 0.10, 0.90, yellowC);
+        addBox(-0.85, ty, 0, 0.10, 0.10, 0.90, yellowC);
+        if (ti < tiers) {
+          const tyNext = ty + tierStep;
+          const sgn = (ti & 1) ? 1 : -1;
+          addStrut(-0.85 * sgn, ty, 0.85, 0.85 * sgn, tyNext, 0.85, 0.065, yellowC);
+          addStrut(0.85 * sgn, ty, -0.85, -0.85 * sgn, tyNext, -0.85, 0.065, yellowC);
+          addStrut(0.85, ty, -0.85 * sgn, 0.85, tyNext, 0.85 * sgn, 0.065, yellowC);
+          addStrut(-0.85, ty, 0.85 * sgn, -0.85, tyNext, -0.85 * sgn, 0.065, yellowC);
+        }
+      }
+      // Dark steel slewing turntable collar
+      addBox(0, 43.35, 0, 1.15, 0.45, 1.15, darkSteelC);
+      // Operator cab offset beside mast top + tinted glass window front
+      addBox(1.45, 41.9, 1.15, 0.95, 1.15, 0.80, yellowC);
+      addBox(2.42, 42.0, 1.15, 0.06, 0.82, 0.65, glassC);
+      // Top apex cathead tower (y = 43.8 .. 49.6 m)
+      addBox(0, 46.6, 0, 0.58, 2.8, 0.58, yellowC);
+      addBox(0, 49.55, 0, 0.36, 0.22, 0.36, darkSteelC);
+      // Horizontal triangular-section main lattice jib boom (x = 0 .. +36 m)
+      addBox(18.0, 43.90,  0.65, 18.0, 0.11, 0.11, yellowC);
+      addBox(18.0, 43.90, -0.65, 18.0, 0.11, 0.11, yellowC);
+      addBox(17.5, 45.45,  0.00, 17.5, 0.11, 0.11, yellowC);
+      for (let jx = 4.0; jx <= 34.0; jx += 5.0) {
+        addBox(jx, 43.90, 0, 0.10, 0.10, 0.72, yellowC);
+        addStrut(jx, 43.90,  0.65, jx, 45.45, 0.0, 0.06, yellowC);
+        addStrut(jx, 43.90, -0.65, jx, 45.45, 0.0, 0.06, yellowC);
+      }
+      // Trolley + hoist drop cable + hook block at x = 22 m
+      addBox(22.0, 43.60, 0, 0.65, 0.22, 0.72, darkSteelC);
+      addBox(22.0, 38.40, 0, 0.055, 5.10, 0.055, darkSteelC);
+      addBox(22.0, 33.10, 0, 0.42, 0.48, 0.26, yellowC);
+      // Counter-jib (x = -12.5 .. 0 m) + concrete counterweight block
+      addBox(-6.25, 44.05,  0.72, 6.25, 0.18, 0.12, yellowC);
+      addBox(-6.25, 44.05, -0.72, 6.25, 0.18, 0.12, yellowC);
+      addBox(-10.2, 44.75, 0, 2.15, 1.30, 1.10, concreteC);
+      // Steel cable pendant stays from apex to main jib & counter-jib
+      addStrut(0.0, 49.45, 0.18, 24.0, 45.45, 0.0, 0.065, darkSteelC);
+      addStrut(0.0, 49.45, -0.18, 12.0, 45.45, 0.0, 0.06, darkSteelC);
+      addStrut(0.0, 49.45, 0.0, -10.8, 44.35, 0.0, 0.075, darkSteelC);
+      // Red aviation warning beacon tips (apex, main jib tip, counter-jib tip)
+      addBox(0.0, 50.05, 0.0, 0.34, 0.34, 0.34, beaconRedC);
+      addBox(36.15, 44.50, 0.0, 0.30, 0.30, 0.30, beaconRedC);
+      addBox(-12.65, 44.45, 0.0, 0.28, 0.28, 0.28, beaconRedC);
     } else {
       // beacon / mosque light bulb
       addBox(0, 0.2, 0, 0.36, 0.36, 0.36, [1.0, 0.92, 0.82]);
@@ -10950,15 +12557,26 @@ export class VTailRenderer {
     const ebo = gl.createBuffer(); this._buffers.push(ebo);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.idx, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
+    let meshMaxRadXZ = 4.0, meshMinY = -2.0, meshMaxY = 12.0;
+    for (let i = 0; i < mesh.pos.length; i += 3) {
+      const rxz = Math.hypot(mesh.pos[i], mesh.pos[i + 2]);
+      if (rxz > meshMaxRadXZ) meshMaxRadXZ = rxz;
+      if (mesh.pos[i + 1] < meshMinY) meshMinY = mesh.pos[i + 1];
+      if (mesh.pos[i + 1] > meshMaxY) meshMaxY = mesh.pos[i + 1];
+    }
     const bMin = [Infinity, Infinity, Infinity];
     const bMax = [-Infinity, -Infinity, -Infinity];
+    let maxScale = 1.0;
     for (let i = 0; i < desc.count; i++) {
       const ix = fData[i * 6], iy = fData[i * 6 + 1], iz = fData[i * 6 + 2];
+      const sc = Math.max(fData[i * 6 + 4] || 1.0, 0.1);
+      if (sc > maxScale) maxScale = sc;
       if (ix < bMin[0]) bMin[0] = ix; if (iy < bMin[1]) bMin[1] = iy; if (iz < bMin[2]) bMin[2] = iz;
       if (ix > bMax[0]) bMax[0] = ix; if (iy > bMax[1]) bMax[1] = iy; if (iz > bMax[2]) bMax[2] = iz;
     }
-    bMin[0] -= 4; bMin[1] -= 2; bMin[2] -= 4;
-    bMax[0] += 4; bMax[1] += 12; bMax[2] += 4;
+    const padXZ = Math.max(4.0, meshMaxRadXZ * maxScale);
+    bMin[0] -= padXZ; bMin[1] += Math.min(-2.0, meshMinY * maxScale); bMin[2] -= padXZ;
+    bMax[0] += padXZ; bMax[1] += Math.max(12.0, meshMaxY * maxScale); bMax[2] += padXZ;
     return { vao, count: mesh.idx.length, triCount: Math.floor(mesh.idx.length / 3), indexType: gl.UNSIGNED_SHORT, instanceCount: desc.count, boundsMin: bMin, boundsMax: bMax };
   }
 
@@ -11016,11 +12634,152 @@ export class VTailRenderer {
         if (mosqueManifest?.triCount > 0) {
           this._rteMosqueBatch = this._uploadRtePackedBatch(gl, mosqueBin, { ...mosqueManifest, material: 'MOSQUE_DETAILS' });
         }
+        if (Array.isArray(geomManifest.mtaSignage) && geomManifest.mtaSignage.length > 0) {
+          const signData = buildRteMtaSignGeometry(geomManifest.mtaSignage);
+          if (signData) {
+            const uploaded = this._uploadMesh(gl, signData);
+            this._rteMtaSignMesh = {
+              ...uploaded,
+              boundsMin: signData.boundsMin,
+              boundsMax: signData.boundsMax,
+              quadCount: signData.quadCount,
+              triCount: signData.triCount,
+            };
+            this._rteMtaSignTex = this._createMtaSignTexture(gl);
+          }
+          const facadeSign = geomManifest.mtaSignage.find(s => s && s.id === 'facade_ne');
+          if (facadeSign && typeof globalThis.Image === 'function') {
+            const frImg = new globalThis.Image();
+            frImg.onload = () => {
+              if (this.disposed || !this.gl || this._glEpoch !== glEpoch) return;
+              const g2 = this.gl;
+              const n0 = facadeSign.normal || [0, 0, -1];
+              const nl = Math.hypot(n0[0], n0[2]) || 1;
+              const nx = n0[0] / nl, nz = n0[2] / nl;
+              const rx = nz, rz = -nx; // up x n
+              const ax = facadeSign.center[0] + nx * 2.25 + rx * 3.60;
+              const az = facadeSign.center[2] + nz * 2.25 + rz * 3.60;
+              const groundY = sampleRteTerrainHeight(this._rteMeta, this._rteHeights, ax, az) + 0.06;
+              const frData = buildRteMtaFriendsGeometry(facadeSign, groundY, frImg.naturalWidth || frImg.width || 350, frImg.naturalHeight || frImg.height || 708);
+              if (!frData) return;
+              const upFr = this._uploadMesh(g2, frData.cutout);
+              this._rteMtaFriendsMesh = {
+                ...upFr,
+                boundsMin: frData.cutout.boundsMin,
+                boundsMax: frData.cutout.boundsMax,
+                triCount: frData.cutout.triCount,
+                anchor: frData.anchor,
+                normal: frData.normal,
+              };
+              const ftex = g2.createTexture();
+              this._textures.push(ftex);
+              g2.bindTexture(g2.TEXTURE_2D, ftex);
+              g2.pixelStorei(g2.UNPACK_FLIP_Y_WEBGL, false);
+              g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_S, g2.CLAMP_TO_EDGE);
+              g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_T, g2.CLAMP_TO_EDGE);
+              g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MAG_FILTER, g2.LINEAR);
+              g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, g2.LINEAR_MIPMAP_LINEAR);
+              g2.texImage2D(g2.TEXTURE_2D, 0, g2.RGBA, g2.RGBA, g2.UNSIGNED_BYTE, frImg);
+              g2.generateMipmap?.(g2.TEXTURE_2D);
+              const anisoExt = g2.getExtension?.('EXT_texture_filter_anisotropic');
+              if (anisoExt) {
+                const maxAniso = g2.getParameter?.(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
+                g2.texParameterf?.(g2.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, maxAniso));
+              }
+              g2.bindTexture(g2.TEXTURE_2D, null);
+              this._rteMtaFriendsTex = ftex;
+
+              const upSh = this._uploadMesh(g2, frData.shadow);
+              this._rteMtaFriendsShadowMesh = { ...upSh, boundsMin: frData.shadow.boundsMin, boundsMax: frData.shadow.boundsMax, triCount: frData.shadow.triCount };
+              if (typeof document !== 'undefined') {
+                const sc = document.createElement('canvas');
+                sc.width = 128; sc.height = 128;
+                const sctx = sc.getContext('2d');
+                if (sctx) {
+                  const grad = sctx.createRadialGradient(64, 64, 8, 64, 64, 60);
+                  grad.addColorStop(0.0, 'rgba(0,0,0,0.52)');
+                  grad.addColorStop(0.55, 'rgba(0,0,0,0.28)');
+                  grad.addColorStop(1.0, 'rgba(0,0,0,0.0)');
+                  sctx.fillStyle = grad;
+                  sctx.fillRect(0, 0, 128, 128);
+                  const stex = g2.createTexture();
+                  this._textures.push(stex);
+                  g2.bindTexture(g2.TEXTURE_2D, stex);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_S, g2.CLAMP_TO_EDGE);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_T, g2.CLAMP_TO_EDGE);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MAG_FILTER, g2.LINEAR);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, g2.LINEAR);
+                  g2.texImage2D(g2.TEXTURE_2D, 0, g2.RGBA, g2.RGBA, g2.UNSIGNED_BYTE, sc);
+                  g2.bindTexture(g2.TEXTURE_2D, null);
+                  this._rteMtaFriendsShadowTex = stex;
+                }
+              }
+            };
+            frImg.onerror = () => {};
+            frImg.src = `${baseUrl}/mta_friends_cutout.png`;
+          }
+        }
+        if (Array.isArray(geomManifest.buildingCodeSigns) && geomManifest.buildingCodeSigns.length > 0) {
+          const codeData = buildRteCodeSignGeometry(geomManifest.buildingCodeSigns);
+          if (codeData) {
+            const uploadedCode = this._uploadMesh(gl, codeData);
+            this._rteCodeSignMesh = {
+              ...uploadedCode,
+              boundsMin: codeData.boundsMin,
+              boundsMax: codeData.boundsMax,
+              quadCount: codeData.quadCount,
+              triCount: codeData.triCount,
+            };
+            this._rteCodeSignTex = this._createCampusCodeSignTexture(gl, codeData.entries);
+          }
+          const m5Fac = geomManifest.buildingCodeSigns.find(s => s && s.id === 'w1316170949_fac_1');
+          if (m5Fac && typeof globalThis.Image === 'function') {
+            const m5Data = buildRteM5MeetingGeometry(m5Fac, (x, z) => sampleRteTerrainHeight(this._rteMeta, this._rteHeights, x, z));
+            if (m5Data) {
+              const upLogo = this._uploadMesh(gl, m5Data.decal);
+              this._rteM5LogoMesh = { ...upLogo, boundsMin: m5Data.decal.boundsMin, boundsMax: m5Data.decal.boundsMax, triCount: m5Data.decal.triCount };
+              this._rteM5MeetingData = m5Data.members.map(mem => ({
+                anchor: mem.anchor,
+                normal: mem.normal,
+                mesh: { ...this._uploadMesh(gl, mem.mesh), boundsMin: mem.mesh.boundsMin, boundsMax: mem.mesh.boundsMax, triCount: mem.mesh.triCount, anchor: mem.anchor, normal: mem.normal },
+                shadow: { ...this._uploadMesh(gl, mem.shadow), boundsMin: mem.shadow.boundsMin, boundsMax: mem.shadow.boundsMax, triCount: mem.shadow.triCount },
+              }));
+              const uploadSimpleTex = (url, assignFn) => {
+                const img = new globalThis.Image();
+                img.onload = () => {
+                  if (this.disposed || !this.gl || this._glEpoch !== glEpoch) return;
+                  const g2 = this.gl;
+                  const tex = g2.createTexture();
+                  this._textures.push(tex);
+                  g2.bindTexture(g2.TEXTURE_2D, tex);
+                  g2.pixelStorei(g2.UNPACK_FLIP_Y_WEBGL, false);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_S, g2.CLAMP_TO_EDGE);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_T, g2.CLAMP_TO_EDGE);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MAG_FILTER, g2.LINEAR);
+                  g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, g2.LINEAR_MIPMAP_LINEAR);
+                  g2.texImage2D(g2.TEXTURE_2D, 0, g2.RGBA, g2.RGBA, g2.UNSIGNED_BYTE, img);
+                  g2.generateMipmap?.(g2.TEXTURE_2D);
+                  const anisoExt = g2.getExtension?.('EXT_texture_filter_anisotropic');
+                  if (anisoExt) {
+                    const maxAniso = g2.getParameter?.(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
+                    g2.texParameterf?.(g2.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, maxAniso));
+                  }
+                  g2.bindTexture(g2.TEXTURE_2D, null);
+                  assignFn(tex);
+                };
+                img.onerror = () => {};
+                img.src = url;
+              };
+              uploadSimpleTex(`${baseUrl}/m5_meeting_atlas.png`, t => { this._rteM5MeetingTex = t; });
+              uploadSimpleTex(`${baseUrl}/supernova_logo_decal.png`, t => { this._rteM5LogoTex = t; });
+            }
+          }
+        }
         const gKind = [
           ['trees', 'tree', 20], ['treesConifer', 'treeConifer', 20], ['treesPurple', 'treePurple', 26], ['solarRacks', 'solarRack', 25],
           ['lamps', 'lamp', 21], ['hvac', 'hvac', 22],
           ['cars', 'car', 22], ['flagpoles', 'flagpole', 22], ['gateCanopies', 'gateCanopy', 22],
-          ['beacons', 'beacon', 23], ['mosqueLights', 'beacon', 24],
+          ['beacons', 'beacon', 23], ['mosqueLights', 'beacon', 24], ['towerCranes', 'towerCrane', 27],
         ];
         this._rteInstGroups = {};
         for (const [grp, meshKind, preset] of gKind) {
@@ -11340,10 +13099,24 @@ export class VTailRenderer {
     if (!reviewMode && (this.cameraMode === CAMERA_MODES.ORBIT || this.cameraMode === CAMERA_MODES.FREE)) {
       this.setCameraMode(CAMERA_MODES.CHASE);
     }
-    const reviewCamOpts = reviewMode ? { reviewMode: true, ...this._reviewCam } : null;
-    const terrainCamOpts = (this.mapId === 'rte_kulliyesi' && this._rteMeta)
-      ? { getTerrainHeight: (x, z) => this.getTerrainHeight(x, z), takeoffPad: this._rteTakeoffPad }
-      : null;
+    let reviewCamOpts = null;
+    if (reviewMode) {
+      const rcs = this._reviewCamOptsScratch;
+      rcs.reviewMode = true;
+      rcs.yawDeg = this._reviewCam.yawDeg;
+      rcs.pitchDeg = this._reviewCam.pitchDeg;
+      rcs.distanceM = this._reviewCam.distanceM;
+      rcs.offsetEast = this._reviewCam.offsetEast;
+      rcs.offsetUp = this._reviewCam.offsetUp;
+      rcs.offsetNorth = this._reviewCam.offsetNorth;
+      rcs.fovDeg = this._reviewCam.fovDeg;
+      reviewCamOpts = rcs;
+    }
+    let terrainCamOpts = null;
+    if (this.mapId === 'rte_kulliyesi' && this._rteMeta) {
+      this._terrainCamOptsScratch.takeoffPad = this._rteTakeoffPad;
+      terrainCamOpts = this._terrainCamOptsScratch;
+    }
     computeCameraPose(this.cameraMode, simState, this._camState, camDt, this._camState, this._geom.wingspanM, this.hangarAzimuthDeg, reviewCamOpts, terrainCamOpts);
 
     if (!this.glAvailable || !this.gl) {
@@ -11559,28 +13332,27 @@ export class VTailRenderer {
       this._camEyeScratch[1] > waterHeight + 0.05
     );
     const targetFbo = useHdrPipeline ? this._hdrSceneFbo : null;
-    const basePassOpts = {
-      useModernLighting,
-      useShadowMap,
-      effTexEnabled,
-      effShadowsEnabled,
-      effPbrEnabled,
-      effSssEnabled,
-      effCausticsEnabled,
-      effVolFogEnabled,
-      effVolFogInline: effVolFogInlineVal,
-      hdrOutput: hdrOutputVal,
-      hasWaterInMap,
-      waterHeight,
-      waterMapMode,
-      effWetness,
-      effCloudCover,
-      effDusk,
-      effNight,
-      effDiag,
-      pondActive,
-      tex0,
-    };
+    const po = this._passOptsScratch;
+    po.useModernLighting = useModernLighting;
+    po.useShadowMap = useShadowMap;
+    po.effTexEnabled = effTexEnabled;
+    po.effShadowsEnabled = effShadowsEnabled;
+    po.effPbrEnabled = effPbrEnabled;
+    po.effSssEnabled = effSssEnabled;
+    po.effCausticsEnabled = effCausticsEnabled;
+    po.effVolFogEnabled = effVolFogEnabled;
+    po.effVolFogInline = effVolFogInlineVal;
+    po.hdrOutput = hdrOutputVal;
+    po.hasWaterInMap = hasWaterInMap;
+    po.waterHeight = waterHeight;
+    po.waterMapMode = waterMapMode;
+    po.effWetness = effWetness;
+    po.effCloudCover = effCloudCover;
+    po.effDusk = effDusk;
+    po.effNight = effNight;
+    po.effDiag = effDiag;
+    po.pondActive = pondActive;
+    po.tex0 = tex0;
 
     if (usePlanarRefl) {
       if (this._sceneFboWidth !== this.webglCanvas.width || this._sceneFboHeight !== this.webglCanvas.height) {
@@ -11609,33 +13381,30 @@ export class VTailRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this._reflFbo);
       gl.viewport(0, 0, this._reflWidth, this._reflHeight);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      this._renderOpaqueWorld(gl, simState, mapCfg, impact, {
-        ...basePassOpts,
-        effVolFogInline: 0.0,
-        viewProj: this._mReflViewProj,
-        camPos: this._vReflCamPos,
-        camEye: reflCam.eye,
-        shadowCamPos: this._vShadowCamPos,
-        clipPlane: this._vClipPlane,
-        planarWaterActive: true,
-        isReflectionPass: true,
-      });
+      po.effVolFogInline = 0.0;
+      po.viewProj = this._mReflViewProj;
+      po.camPos = this._vReflCamPos;
+      po.camEye = reflCam.eye;
+      po.shadowCamPos = this._vShadowCamPos;
+      po.clipPlane = this._vClipPlane;
+      po.planarWaterActive = true;
+      po.isReflectionPass = true;
+      this._renderOpaqueWorld(gl, simState, mapCfg, impact, po);
 
       // Pass B: Main opaque scene FBO (RGBA16F color + depth for refraction & Beer-Lambert absorption)
       this._vClipPlane[0] = 0; this._vClipPlane[1] = 0; this._vClipPlane[2] = 0; this._vClipPlane[3] = 1;
       gl.bindFramebuffer(gl.FRAMEBUFFER, this._sceneFbo);
       gl.viewport(0, 0, this._sceneFboWidth, this._sceneFboHeight);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      this._renderOpaqueWorld(gl, simState, mapCfg, impact, {
-        ...basePassOpts,
-        viewProj: this._mViewProj,
-        camPos: this._vCamPos,
-        camEye: this._camEyeScratch,
-        shadowCamPos: this._vCamPos,
-        clipPlane: this._vClipPlane,
-        planarWaterActive: true,
-        isReflectionPass: false,
-      });
+      po.effVolFogInline = effVolFogInlineVal;
+      po.viewProj = this._mViewProj;
+      po.camPos = this._vCamPos;
+      po.camEye = this._camEyeScratch;
+      po.shadowCamPos = this._vCamPos;
+      po.clipPlane = this._vClipPlane;
+      po.planarWaterActive = true;
+      po.isReflectionPass = false;
+      this._renderOpaqueWorld(gl, simState, mapCfg, impact, po);
 
       // Pass C: Composite color + exact hardware depth onto targetFbo (_hdrSceneFbo or default framebuffer)
       if (typeof gl.bindFramebuffer === 'function') gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
@@ -11648,23 +13417,24 @@ export class VTailRenderer {
       gl.depthMask(true);
       gl.bindVertexArray(this._meshFullscreenTri.vao);
       gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+      this._perfStats.drawCalls++;
       gl.depthFunc(gl.LEQUAL);
       gl.activeTexture(tex0);
 
       // Pass D: Reflective + refractive water surface into targetFbo
-      this._drawWaterSurface(gl, mapCfg, {
-        waterHeight,
-        useShadowMap,
-        effShadowsEnabled,
-        effVolFogEnabled,
-        volFogInline: effVolFogInlineVal,
-        hdrOutput: hdrOutputVal,
-        effNight,
-        effCloudCover,
-        effDiag,
-        planarEnabled: true,
-        tex0,
-      });
+      const wo = this._waterOptsScratch;
+      wo.waterHeight = waterHeight;
+      wo.useShadowMap = useShadowMap;
+      wo.effShadowsEnabled = effShadowsEnabled;
+      wo.effVolFogEnabled = effVolFogEnabled;
+      wo.volFogInline = effVolFogInlineVal;
+      wo.hdrOutput = hdrOutputVal;
+      wo.effNight = effNight;
+      wo.effCloudCover = effCloudCover;
+      wo.effDiag = effDiag;
+      wo.planarEnabled = true;
+      wo.tex0 = tex0;
+      this._drawWaterSurface(gl, mapCfg, wo);
 
       gl.activeTexture(tex0 + 1); gl.bindTexture(gl.TEXTURE_2D, this._whiteFallbackTex || null);
       gl.activeTexture(tex0 + 3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadowFallbackTex);
@@ -11674,44 +13444,42 @@ export class VTailRenderer {
       if (typeof gl.bindFramebuffer === 'function') gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
       gl.viewport(0, 0, this.webglCanvas.width, this.webglCanvas.height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      this._renderOpaqueWorld(gl, simState, mapCfg, impact, {
-        ...basePassOpts,
-        viewProj: this._mViewProj,
-        camPos: this._vCamPos,
-        camEye: this._camEyeScratch,
-        shadowCamPos: this._vCamPos,
-        clipPlane: this._vClipPlane,
-        planarWaterActive: false,
-        isReflectionPass: false,
-      });
+      po.viewProj = this._mViewProj;
+      po.camPos = this._vCamPos;
+      po.camEye = this._camEyeScratch;
+      po.shadowCamPos = this._vCamPos;
+      po.clipPlane = this._vClipPlane;
+      po.planarWaterActive = false;
+      po.isReflectionPass = false;
+      this._renderOpaqueWorld(gl, simState, mapCfg, impact, po);
       if (hasWaterInMap && mapCfg.mapStyle !== 3 && this._progWater) {
-        this._drawWaterSurface(gl, mapCfg, {
-          waterHeight,
-          useShadowMap,
-          effShadowsEnabled,
-          effVolFogEnabled,
-          volFogInline: effVolFogInlineVal,
-          hdrOutput: hdrOutputVal,
-          effNight,
-          effCloudCover,
-          effDiag,
-          planarEnabled: false,
-          tex0,
-        });
+        const wo = this._waterOptsScratch;
+        wo.waterHeight = waterHeight;
+        wo.useShadowMap = useShadowMap;
+        wo.effShadowsEnabled = effShadowsEnabled;
+        wo.effVolFogEnabled = effVolFogEnabled;
+        wo.volFogInline = effVolFogInlineVal;
+        wo.hdrOutput = hdrOutputVal;
+        wo.effNight = effNight;
+        wo.effCloudCover = effCloudCover;
+        wo.effDiag = effDiag;
+        wo.planarEnabled = false;
+        wo.tex0 = tex0;
+        this._drawWaterSurface(gl, mapCfg, wo);
       }
     }
 
-    // 6b. Single Half-Res Post-Opaque Volumetric Fog Pass (zero overdraw, exact depth reconstruction)
+    // 6b. Single Quarter-Res Post-Opaque Volumetric Fog Pass (zero overdraw, bilateral tent upsample)
     if (usePostVolFog) {
-      this._runHalfResVolFogPass(gl, mapCfg, {
-        useShadowMap,
-        effShadowsEnabled,
-        effVolFogEnabled,
-        effNight,
-        effDusk,
-        waterHeight,
-        tex0,
-      });
+      const vfo = this._volFogPassOptsScratch;
+      vfo.useShadowMap = useShadowMap;
+      vfo.effShadowsEnabled = effShadowsEnabled;
+      vfo.effVolFogEnabled = effVolFogEnabled;
+      vfo.effNight = effNight;
+      vfo.effDusk = effDusk;
+      vfo.waterHeight = waterHeight;
+      vfo.tex0 = tex0;
+      this._runHalfResVolFogPass(gl, mapCfg, vfo);
     }
 
     const targetUav = this.scenarioObjects.targetUav;
@@ -11729,17 +13497,25 @@ export class VTailRenderer {
     }
 
     // 9. Canvas2D HUD Overlay
-    const hudUiOpts = (this.mapId === 'rte_kulliyesi' && this._rteTakeoffPad)
-      ? {
-          ...uiOptions,
-          takeoffPad: {
-            ...this._rteTakeoffPad,
-            y: Number.isFinite(this._rteTakeoffPad.y)
-              ? this._rteTakeoffPad.y
-              : this.getTerrainHeight(this._rteTakeoffPad.x, this._rteTakeoffPad.z),
-          },
-        }
-      : uiOptions;
+    let hudUiOpts = uiOptions;
+    if (this.mapId === 'rte_kulliyesi' && this._rteTakeoffPad) {
+      const padSrc = this._rteTakeoffPad;
+      const padDst = this._hudTakeoffPadScratch;
+      padDst.x = padSrc.x;
+      padDst.z = padSrc.z;
+      padDst.headingDeg = padSrc.headingDeg;
+      padDst.widthM = padSrc.widthM;
+      padDst.lengthM = padSrc.lengthM;
+      padDst.y = Number.isFinite(padSrc.y) ? padSrc.y : this.getTerrainHeight(padSrc.x, padSrc.z);
+      const ho = this._hudUiOptsScratch;
+      ho.scenarioId = uiOptions?.scenarioId;
+      ho.showStallOverlay = uiOptions?.showStallOverlay;
+      ho.reviewMode = uiOptions?.reviewMode;
+      ho.sceneTimeS = uiOptions?.sceneTimeS;
+      ho.resetTemporal = uiOptions?.resetTemporal;
+      ho.takeoffPad = padDst;
+      hudUiOpts = ho;
+    }
     const hudModel = computeHudTelemetryModel(
       simState,
       this.scenarioObjects,
@@ -11970,6 +13746,8 @@ export class VTailRenderer {
     gl.uniformMatrix4fv(this._uDepth.depthModel, false, modelMat);
     gl.bindVertexArray(mesh.vao);
     gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+    this._perfStats.drawCalls++;
+    this._perfStats.triangles += Math.floor((mesh.count || 0) / 3);
   }
 
   _drawAircraftGeometry(gl, simState, impact, useModernLighting, isDepthPass, targetUav, tex0 = 0x84C0, isReflectionPass = false) {
@@ -12374,6 +14152,7 @@ export class VTailRenderer {
       outTexelWorld: this._csmTmpTexelWorld,
     });
 
+    const nowMsShadow = globalThis.performance?.now?.() || Date.now();
     const camJump = Math.hypot(
       this._camEyeScratch[0] - this._csmCascEye[0][0],
       this._camEyeScratch[1] - this._csmCascEye[0][1],
@@ -12383,6 +14162,15 @@ export class VTailRenderer {
       this._vCamForward[0] * this._csmCascFwd[0][0] +
       this._vCamForward[1] * this._csmCascFwd[0][1] +
       this._vCamForward[2] * this._csmCascFwd[0][2];
+    const camStep = Math.hypot(
+      this._camEyeScratch[0] - this._csmPrevCamEye[0],
+      this._camEyeScratch[1] - this._csmPrevCamEye[1],
+      this._camEyeScratch[2] - this._csmPrevCamEye[2]
+    );
+    const fwdStepDot =
+      this._vCamForward[0] * this._csmPrevCamFwd[0] +
+      this._vCamForward[1] * this._csmPrevCamFwd[1] +
+      this._vCamForward[2] * this._csmPrevCamFwd[2];
     const sunDelta = Math.hypot(
       this._vSunDir[0] - this._csmPrevSun[0],
       this._vSunDir[1] - this._csmPrevSun[1],
@@ -12396,23 +14184,47 @@ export class VTailRenderer {
       !Number.isFinite(camJump) || camJump > 6.0 ||
       !Number.isFinite(fwdDot) || fwdDot < 0.96 ||
       !Number.isFinite(sunDelta) || sunDelta > 1e-4;
-    let cascadesToRender;
+    let acPos = null;
+    if (simState?.pose && !impact) {
+      acPos = isFiniteVec3(simState.pose.webglPos)
+        ? simState.pose.webglPos
+        : aerospaceToWebgl(simState.pose);
+    }
+    const acStep = acPos
+      ? Math.hypot(
+          acPos[0] - this._csmPrevAcPos[0],
+          acPos[1] - this._csmPrevAcPos[1],
+          acPos[2] - this._csmPrevAcPos[2]
+        )
+      : NaN;
+    const cascadesToRender = this._csmCascadesScratch;
+    cascadesToRender.length = 0;
     if (needAll) {
-      cascadesToRender = [0, 1, 2, 3];
+      cascadesToRender.push(0, 1, 2, 3);
       this._csmDirtyAll = false;
+      this._csmLastFarMs = nowMsShadow;
     } else {
-      const rot = 1 + (this._csmFrameCounter % 3);
-      this._csmFrameCounter++;
-      const selected = new Set([0, rot]);
-      // Always refresh the cascade containing the aircraft (prevents 1/3 FPS shadow stutter in LOS mode)
-      if (simState?.pose && !impact) {
-        const ap = isFiniteVec3(simState.pose.webglPos)
-          ? simState.pose.webglPos
-          : aerospaceToWebgl(simState.pose);
+      const flags = this._csmSelectedFlags;
+      flags.fill(0);
+      const camMoved = !Number.isFinite(camStep) || camStep >= 0.005 || !Number.isFinite(fwdStepDot) || fwdStepDot < 0.999995;
+      const acMoved = Boolean(impact) || !Number.isFinite(acStep) || acStep >= 0.002 || Math.abs(this._propAngleL - this._csmPrevPropAngle) > 1e-3;
+      if (camMoved || acMoved) {
+        flags[0] = 1;
+      }
+      // Rotate far cascades 1..3 only when camera moved (and at 60 Hz cadence on RTE) so sub-60Hz frames skip far shadow work
+      const farDueRte = !isRteShadow || !Number.isFinite(this._csmLastFarMs) || (nowMsShadow - this._csmLastFarMs) >= 15.0;
+      if (camMoved && farDueRte) {
+        const rot = 1 + (this._csmFrameCounter % 3);
+        this._csmFrameCounter++;
+        flags[rot] = 1;
+        this._csmLastFarMs = nowMsShadow;
+      }
+      // Always refresh the cascade containing the aircraft when aircraft or camera moved
+      if (acPos && (camMoved || acMoved)) {
         const acDepth =
-          (ap[0] - this._camEyeScratch[0]) * this._vCamForward[0] +
-          (ap[1] - this._camEyeScratch[1]) * this._vCamForward[1] +
-          (ap[2] - this._camEyeScratch[2]) * this._vCamForward[2];
+          (acPos[0] - this._camEyeScratch[0]) * this._vCamForward[0] +
+          (acPos[1] - this._camEyeScratch[1]) * this._vCamForward[1] +
+          (acPos[2] - this._camEyeScratch[2]) * this._vCamForward[2];
         if (Number.isFinite(acDepth) && acDepth >= 0 && acDepth <= effShadowMaxDist) {
           let acCasc = 3;
           let splitStart = this._csmSplits[2];
@@ -12424,16 +14236,18 @@ export class VTailRenderer {
           } else if (acDepth <= this._csmSplits[2]) {
             acCasc = 2; splitStart = this._csmSplits[1]; splitEnd = this._csmSplits[2];
           }
-          selected.add(acCasc);
+          flags[acCasc] = 1;
           if (acCasc < CSM_CASCADE_COUNT - 1) {
             const blendSpan = Math.max(1.0, splitEnd - splitStart) * 0.15;
-            if (acDepth > splitEnd - blendSpan) selected.add(acCasc + 1);
+            if (acDepth > splitEnd - blendSpan) flags[acCasc + 1] = 1;
           }
         }
       }
       // Per-cascade baseline check prevents cumulative drift on far cascades 1..3
+      const driftDist = isRteShadow ? 2.5 : 6.0;
+      const driftDot = isRteShadow ? 0.992 : 0.96;
       for (let c = 1; c < CSM_CASCADE_COUNT; c++) {
-        if (selected.has(c)) continue;
+        if (flags[c]) continue;
         const cJump = Math.hypot(
           this._camEyeScratch[0] - this._csmCascEye[c][0],
           this._camEyeScratch[1] - this._csmCascEye[c][1],
@@ -12443,11 +14257,14 @@ export class VTailRenderer {
           this._vCamForward[0] * this._csmCascFwd[c][0] +
           this._vCamForward[1] * this._csmCascFwd[c][1] +
           this._vCamForward[2] * this._csmCascFwd[c][2];
-        if (!Number.isFinite(cJump) || cJump > 6.0 || !Number.isFinite(cDot) || cDot < 0.96) {
-          selected.add(c);
+        if (!Number.isFinite(cJump) || cJump > driftDist || !Number.isFinite(cDot) || cDot < driftDot) {
+          flags[c] = 1;
+          this._csmLastFarMs = nowMsShadow;
         }
       }
-      cascadesToRender = Array.from(selected).sort((a, b) => a - b);
+      for (let c = 0; c < CSM_CASCADE_COUNT; c++) {
+        if (flags[c]) cascadesToRender.push(c);
+      }
     }
     this._csmPrevCamEye[0] = this._camEyeScratch[0];
     this._csmPrevCamEye[1] = this._camEyeScratch[1];
@@ -12461,6 +14278,13 @@ export class VTailRenderer {
     this._csmPrevSun[1] = this._vSunDir[1];
     this._csmPrevSun[2] = this._vSunDir[2];
     this._csmPrevMapStyle = mapCfg.mapStyle;
+    if (acPos) {
+      this._csmPrevAcPos[0] = acPos[0];
+      this._csmPrevAcPos[1] = acPos[1];
+      this._csmPrevAcPos[2] = acPos[2];
+    }
+    this._csmPrevPropAngle = this._propAngleL;
+    if (cascadesToRender.length === 0) return;
     for (let ci = 0; ci < cascadesToRender.length; ci++) {
       const c = cascadesToRender[ci];
       this._csmCascEye[c][0] = this._camEyeScratch[0];
@@ -12525,7 +14349,7 @@ export class VTailRenderer {
       } else if (mapCfg.mapStyle === 4 && this._rteLoadedGl) {
         for (let bi = 0; bi < this._rteBatches.length; bi++) {
           const b = this._rteBatches[bi];
-          if (b.preset > 5) continue;
+          if (!((b.preset >= 0 && b.preset <= 9) || b.preset === 14 || b.preset === 15)) continue;
           if (!aabbIntersectsFrustum(b.boundsMin, b.boundsMax, this._csmFrustumPlanes)) {
             this._perfStats.shadowCulled++;
             continue;
@@ -12742,6 +14566,11 @@ export class VTailRenderer {
     }
     gl.activeTexture(tex0);
     if (mapCfg.mapStyle === 4 && this._rteTerrainChunks.length > 0) {
+      const useTerrainCull = !isReflectionPass && typeof gl.CULL_FACE === 'number' && typeof gl.BACK === 'number' && typeof gl.cullFace === 'function';
+      if (useTerrainCull) {
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.BACK);
+      }
       const isSimple = this.graphicsQuality === 'simple';
       const lod1Dist = isSimple ? 220.0 : 500.0;
       const lod2Dist = isSimple ? 900.0 : 1300.0;
@@ -12768,6 +14597,9 @@ export class VTailRenderer {
         this._perfStats.visibleChunks++;
         this._perfStats.drawCalls++;
         this._perfStats.triangles += lodMesh.triCount || 0;
+      }
+      if (useTerrainCull) {
+        gl.disable(gl.CULL_FACE);
       }
     } else {
       gl.vertexAttrib3f?.(1, 0.0, 1.0, 0.0);
@@ -13094,6 +14926,8 @@ export class VTailRenderer {
     this._uploadVolFogUniforms(gl, this._uVolFogSky, { effVolFogEnabled, volFogInline: effVolFogInline, isReflectionPass, waterHeight });
     gl.bindVertexArray(this._meshSky.vao);
     gl.drawElements(gl.TRIANGLES, this._meshSky.count, this._meshSky.indexType, 0);
+    this._perfStats.drawCalls++;
+    this._perfStats.triangles += Math.floor((this._meshSky.count || 0) / 3);
     gl.depthMask(true);
   }
 
@@ -13103,7 +14937,7 @@ export class VTailRenderer {
     const effShadowMaxDist = mapCfg.mapStyle === 4 ? RTE_SCALE_PROFILE.shadowMaxDistance : this._shadowConfig.maxDistance;
     const warmTint = (mapCfg.mapStyle === 2) ? 1.0 : (mapCfg.mapStyle === 4 ? effDusk * 0.6 : 0.0);
 
-    // 1) Raymarch volumetric fog ONCE at half resolution into _volFogFbo (zero overdraw!)
+    // 1) Raymarch volumetric fog ONCE at quarter resolution into _volFogFbo (zero overdraw!)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._volFogFbo);
     gl.viewport(0, 0, this._volFogWidth, this._volFogHeight);
     gl.disable(gl.DEPTH_TEST);
@@ -13129,14 +14963,18 @@ export class VTailRenderer {
     this._uploadVolFogUniforms(gl, this._uVolFogPassCommon, { effVolFogEnabled, volFogInline: 1.0, isReflectionPass: false, waterHeight });
     gl.bindVertexArray(this._meshFullscreenTri.vao);
     gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+    this._perfStats.drawCalls++;
 
-    // 2) Composite fog (dst = dst * vf.a + vf.rgb) straight back into _hdrSceneFbo
+    // 2) Edge-preserving bilateral tent upsample & composite (dst = dst * vf.a + vf.rgb) straight back into _hdrSceneFbo
     gl.activeTexture(tex0);
     gl.bindTexture(gl.TEXTURE_2D, this._whiteFallbackTex || null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._hdrSceneFbo);
     gl.viewport(0, 0, this.webglCanvas.width, this.webglCanvas.height);
     gl.useProgram(this._progBlitFog);
     gl.bindTexture(gl.TEXTURE_2D, this._volFogTex);
+    if (this._uBlitFogTexelSize !== null && this._uBlitFogTexelSize !== undefined) {
+      gl.uniform2f?.(this._uBlitFogTexelSize, 1.0 / Math.max(1, this._volFogWidth), 1.0 / Math.max(1, this._volFogHeight));
+    }
     gl.enable(gl.BLEND);
     if (typeof gl.blendFuncSeparate === 'function') {
       gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ONE);
@@ -13144,6 +14982,7 @@ export class VTailRenderer {
       gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
     }
     gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+    this._perfStats.drawCalls++;
     gl.disable(gl.BLEND);
     gl.bindTexture(gl.TEXTURE_2D, this._whiteFallbackTex || null);
     gl.enable(gl.DEPTH_TEST);
@@ -13183,7 +15022,12 @@ export class VTailRenderer {
     }
     gl.activeTexture(tex0);
 
-    // 1) Static batched campus geometry (frustum culled + distance cull for SURROUNDING)
+    // 1) Static batched campus geometry (frustum culled + distance cull for SURROUNDING + back-face culling for closed CCW solids)
+    const canBackCull = !isReflectionPass && typeof gl.CULL_FACE === 'number' && typeof gl.BACK === 'number' && typeof gl.cullFace === 'function';
+    if (canBackCull) {
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+    }
     const isSimpleMode = this.graphicsQuality === 'simple';
     const effSurrCull = isSimpleMode ? 1100.0 : RTE_SCALE_PROFILE.surroundingCullDist;
     gl.uniform1f(this._uRte.instanced, 0.0);
@@ -13233,10 +15077,11 @@ export class VTailRenderer {
         this._perfStats.culledBatches++;
       }
     }
-    // 3) Instanced campus props (frustum culled per group + per-instance distance cull in VS)
+    // 3) Instanced campus props (frustum culled per group + per-instance distance cull in VS; two-sided foliage disables back-face cull)
     if (this._campusPropsEnabled && typeof gl.drawElementsInstanced === 'function') {
       gl.uniform1f(this._uRte.instanced, 1.0);
       const keys = Object.keys(this._rteInstGroups);
+      let cullActive = canBackCull;
       for (let i = 0; i < keys.length; i++) {
         const gKey = keys[i];
         if (isSimpleMode && (gKey === 'hvac' || gKey === 'skylights' || gKey === 'cars' || gKey === 'solarRacks' || gKey === 'beacons' || gKey === 'mosqueLights' || gKey === 'flagpoles')) {
@@ -13249,11 +15094,155 @@ export class VTailRenderer {
           this._perfStats.culledBatches++;
           continue;
         }
+        if (canBackCull) {
+          const wantCull = !(gKey === 'trees' || gKey === 'treesConifer' || gKey === 'treesPurple');
+          if (wantCull !== cullActive) {
+            if (wantCull) gl.enable(gl.CULL_FACE);
+            else gl.disable(gl.CULL_FACE);
+            cullActive = wantCull;
+          }
+        }
         gl.uniform1f(this._uRte.rtePreset, g.preset);
         gl.bindVertexArray(g.vao);
         gl.drawElementsInstanced(gl.TRIANGLES, g.count, g.indexType, 0, g.instanceCount);
         this._perfStats.drawCalls++;
         this._perfStats.triangles += (g.triCount || 0) * g.instanceCount;
+      }
+      if (canBackCull && cullActive) gl.disable(gl.CULL_FACE);
+    } else if (canBackCull) {
+      gl.disable(gl.CULL_FACE);
+    }
+    // 4) Offline high-res Millî Teknoloji Atölyesi (TH4) + Campus Building Code plaques + MTA forecourt Y-billboard cutout (reusing _progRteSign)
+    const signDraws = [];
+    if (this._rteMtaSignMesh && this._rteMtaSignTex) signDraws.push([this._rteMtaSignMesh, this._rteMtaSignTex, false]);
+    if (this._rteCodeSignMesh && this._rteCodeSignTex) signDraws.push([this._rteCodeSignMesh, this._rteCodeSignTex, false]);
+    if (this._rteMtaFriendsMesh && this._rteMtaFriendsTex) signDraws.push([this._rteMtaFriendsMesh, this._rteMtaFriendsTex, true]);
+    if (this._rteM5MeetingData && this._rteM5MeetingTex) {
+      for (let mi = 0; mi < this._rteM5MeetingData.length; mi++) {
+        signDraws.push([this._rteM5MeetingData[mi].mesh, this._rteM5MeetingTex, true]);
+      }
+    }
+    const drawM5Logo = Boolean(this._rteM5LogoMesh && this._rteM5LogoTex &&
+      aabbIntersectsFrustum(this._rteM5LogoMesh.boundsMin, this._rteM5LogoMesh.boundsMax, this._camFrustumPlanes));
+    const drawFriendsShadow = Boolean(this._rteMtaFriendsShadowMesh && this._rteMtaFriendsShadowTex &&
+      aabbIntersectsFrustum(this._rteMtaFriendsShadowMesh.boundsMin, this._rteMtaFriendsShadowMesh.boundsMax, this._camFrustumPlanes));
+    const drawM5Shadows = Boolean(this._rteM5MeetingData && this._rteMtaFriendsShadowTex);
+    if ((signDraws.length > 0 || drawFriendsShadow || drawM5Logo || drawM5Shadows) && this._progRteSign && this._uRteSign) {
+      let boundSignProg = false;
+      let modelIsIdentity = false;
+      const setModelIdentity = () => {
+        if (this._uRteSign.model && !modelIsIdentity) {
+          gl.uniformMatrix4fv(this._uRteSign.model, false, this._rteSignIdentityMat);
+          modelIsIdentity = true;
+        }
+      };
+      const ensureSignProg = () => {
+        if (boundSignProg) return;
+        gl.useProgram(this._progRteSign);
+        gl.uniformMatrix4fv(this._uRteSign.viewProj, false, viewProj);
+        gl.uniform4fv(this._uRteSign.clipPlane, clipPlane);
+        gl.uniform3fv(this._uRteSign.sunDir, this._vSunDir);
+        gl.uniform3fv(this._uRteSign.camPos, camPos);
+        gl.uniform3fv(this._uRteSign.fogColor, this._vFogColor);
+        gl.uniform1f(this._uRteSign.fogDensity, mapCfg.fogDensity);
+        gl.uniform1f(this._uRteSign.fogMaxDist, mapCfg.mapStyle === 4 ? RTE_SCALE_PROFILE.fogMaxDist : this._volFogConfig.maxDist);
+        gl.uniform1f(this._uRteSign.duskFactor, this._effDuskFrame || 0.0);
+        gl.uniform1f(this._uRteSign.nightFactor, this._effNightFrame || 0.0);
+        gl.uniform1f(this._uRteSign.hdrOutput, hdrOutput);
+        setModelIdentity();
+        if (canBackCull) {
+          gl.enable(gl.CULL_FACE);
+          gl.cullFace(gl.BACK);
+        }
+        gl.activeTexture(tex0);
+        boundSignProg = true;
+      };
+      for (let sd = 0; sd < signDraws.length; sd++) {
+        const [mesh, tex, isBillboard] = signDraws[sd];
+        if (!aabbIntersectsFrustum(mesh.boundsMin, mesh.boundsMax, this._camFrustumPlanes)) {
+          this._perfStats.culledBatches++;
+          continue;
+        }
+        ensureSignProg();
+        if (isBillboard && this._uRteSign.model && mesh.anchor && mesh.normal) {
+          const ax = mesh.anchor[0], az = mesh.anchor[2];
+          const dx = camPos[0] - ax, dz = camPos[2] - az;
+          const dl = Math.hypot(dx, dz);
+          if (dl > 1e-3) {
+            const nCamX = dx / dl, nCamZ = dz / dl;
+            const n0x = mesh.normal[0], n0z = mesh.normal[2];
+            const c = n0x * nCamX + n0z * nCamZ;
+            const s = n0z * nCamX - n0x * nCamZ;
+            const m = this._rteFriendsModelMat;
+            m[0] = c;  m[1] = 0; m[2] = -s; m[3] = 0;
+            m[4] = 0;  m[5] = 1; m[6] = 0;  m[7] = 0;
+            m[8] = s;  m[9] = 0; m[10] = c; m[11] = 0;
+            m[12] = ax - (c * ax + s * az);
+            m[13] = 0;
+            m[14] = az - (-s * ax + c * az);
+            m[15] = 1;
+            gl.uniformMatrix4fv(this._uRteSign.model, false, m);
+            modelIsIdentity = false;
+          } else {
+            setModelIdentity();
+          }
+        } else {
+          setModelIdentity();
+        }
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+        this._perfStats.drawCalls++;
+        this._perfStats.triangles += mesh.triCount || 0;
+      }
+      if (drawM5Logo) {
+        ensureSignProg();
+        setModelIdentity();
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        const hasPolyOff = typeof gl.polygonOffset === 'function' && gl.POLYGON_OFFSET_FILL !== undefined;
+        if (hasPolyOff) {
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(-3.0, -3.0);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, this._rteM5LogoTex);
+        gl.bindVertexArray(this._rteM5LogoMesh.vao);
+        gl.drawElements(gl.TRIANGLES, this._rteM5LogoMesh.count, this._rteM5LogoMesh.indexType, 0);
+        this._perfStats.drawCalls++;
+        this._perfStats.triangles += this._rteM5LogoMesh.triCount || 0;
+        if (hasPolyOff) {
+          gl.polygonOffset(0.0, 0.0);
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+        }
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+      if (drawFriendsShadow || drawM5Shadows) {
+        ensureSignProg();
+        setModelIdentity();
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.bindTexture(gl.TEXTURE_2D, this._rteMtaFriendsShadowTex);
+        if (drawFriendsShadow) {
+          gl.bindVertexArray(this._rteMtaFriendsShadowMesh.vao);
+          gl.drawElements(gl.TRIANGLES, this._rteMtaFriendsShadowMesh.count, this._rteMtaFriendsShadowMesh.indexType, 0);
+        }
+        if (drawM5Shadows) {
+          for (let mi = 0; mi < this._rteM5MeetingData.length; mi++) {
+            const sh = this._rteM5MeetingData[mi].shadow;
+            if (!aabbIntersectsFrustum(sh.boundsMin, sh.boundsMax, this._camFrustumPlanes)) continue;
+            gl.bindVertexArray(sh.vao);
+            gl.drawElements(gl.TRIANGLES, sh.count, sh.indexType, 0);
+          }
+        }
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+      if (boundSignProg) {
+        if (canBackCull) gl.disable(gl.CULL_FACE);
+        gl.bindTexture(gl.TEXTURE_2D, this._whiteFallbackTex || null);
       }
     }
     gl.bindVertexArray(null);
@@ -13400,6 +15389,8 @@ export class VTailRenderer {
     gl.depthMask(planarEnabled);
     gl.bindVertexArray(waterMesh.vao);
     gl.drawElements(gl.TRIANGLES, waterMesh.count, waterMesh.indexType, 0);
+    this._perfStats.drawCalls++;
+    this._perfStats.triangles += Math.floor((waterMesh.count || 0) / 3);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     // Cleanly unbind water FBO textures from units 0/1/2
@@ -13433,6 +15424,8 @@ export class VTailRenderer {
     gl.disable(gl.BLEND);
     gl.bindVertexArray(this._meshFlarePlume.vao);
     gl.drawElements(gl.TRIANGLES, this._meshFlarePlume.count, this._meshFlarePlume.indexType, 0);
+    this._perfStats.drawCalls++;
+    this._perfStats.triangles += Math.floor((this._meshFlarePlume.count || 0) / 3);
   }
 
   _runBloomAndComposite(gl, tex0) {
@@ -13454,6 +15447,7 @@ export class VTailRenderer {
       gl.uniform1f(this._uBloomBright.softKnee, this._bloomConfig.softKnee);
       gl.bindVertexArray(this._meshFullscreenTri.vao);
       gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+      this._perfStats.drawCalls++;
 
       // 2) Jimenez 13-tap downsample chain (Karis weight on mip 0)
       gl.useProgram(this._progBloomDown);
@@ -13467,6 +15461,7 @@ export class VTailRenderer {
         gl.uniform2f?.(this._uBloomDown.texelSize, 1.0 / pw, 1.0 / ph);
         gl.uniform1f(this._uBloomDown.karisWeight, i === 1 ? 1.0 : 0.0);
         gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+        this._perfStats.drawCalls++;
       }
 
       // 3) 9-tap tent upsample chain
@@ -13484,6 +15479,7 @@ export class VTailRenderer {
         gl.bindTexture(gl.TEXTURE_2D, i === lastUp ? this._bloomDownTex[i + 1] : this._bloomUpTex[i + 1]);
         gl.uniform2f?.(this._uBloomUp.texelSize, 1.0 / uw, 1.0 / uh);
         gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+        this._perfStats.drawCalls++;
       }
       bloomTexForComposite = this._bloomUpTex[0];
     }
@@ -13503,6 +15499,7 @@ export class VTailRenderer {
     gl.uniform1f(this._uHdrComposite.bloomIntensity, this._bloomConfig.intensity);
     gl.bindVertexArray(this._meshFullscreenTri.vao);
     gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+    this._perfStats.drawCalls++;
 
     if (useFxaa) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -13516,6 +15513,7 @@ export class VTailRenderer {
         1.0 / Math.max(1, this.webglCanvas.height)
       );
       gl.drawElements(gl.TRIANGLES, this._meshFullscreenTri.count, this._meshFullscreenTri.indexType, 0);
+      this._perfStats.drawCalls++;
     }
 
     // Cleanly restore state & unbind FBO textures so next frame starts clean
@@ -13542,6 +15540,8 @@ export class VTailRenderer {
     }
     gl.bindVertexArray(mesh.vao);
     gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
+    this._perfStats.drawCalls++;
+    this._perfStats.triangles += Math.floor((mesh.count || 0) / 3);
   }
 
   _renderScenarioObjects(gl) {

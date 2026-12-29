@@ -10,6 +10,7 @@ import {
   resolveMapId,
   RTE_TIME_OF_DAY_PRESETS,
   RTE_SCALE_PROFILE,
+  RTE_PRESET_INDEX,
   computeCameraDepthProfile,
   extractFrustumPlanes,
   aabbIntersectsFrustum,
@@ -17,6 +18,12 @@ import {
   checkRtePointCollision,
   RTE_VERTEX_SHADER_SRC,
   RTE_FRAGMENT_SHADER_SRC,
+  RTE_SIGN_VERTEX_SHADER_SRC,
+  RTE_SIGN_FRAGMENT_SHADER_SRC,
+  buildRteMtaSignGeometry,
+  buildRteCodeSignGeometry,
+  buildRteMtaFriendsGeometry,
+  buildRteM5MeetingGeometry,
   ALBEDO_TEXTURE_TARGETS,
   CAMERA_MODES,
   WATER_POND_SPEC,
@@ -33,6 +40,7 @@ import {
   DEFAULT_VOLUMETRIC_FOG_CONFIG,
   VOLUMETRIC_FOG_MAP_ZONES,
   VOLUMETRIC_FOG_GLSL_CHUNK,
+  VOLUMETRIC_FOG_APPLY_FRAGMENT_SHADER_SRC,
   snapVolumetricFogSteps,
   interleavedGradientNoiseJs,
   computeVolumetricFogPhase,
@@ -280,7 +288,11 @@ function makeMockWebGL2Canvas(w = 1280, h = 720) {
     clientWidth: w,
     clientHeight: h,
     getBoundingClientRect: () => ({ width: w, height: h }),
-    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getContext: (type, opts) => {
+      if (type !== 'webgl2') return null;
+      stats.contextOpts = opts || null;
+      return gl;
+    },
     _stats: stats,
   };
 }
@@ -3373,4 +3385,329 @@ test('T36: F4 visual-aligned collision (eaves, visualTopY, obstacles, multi-cell
   renderer.dispose();
   assert.equal(canvas._stats.buffersDeleted, bufBefore, 'all LOD buffers must be disposed');
   assert.equal(canvas._stats.vaosDeleted, vaoBefore, 'all LOD VAOs must be disposed');
+});
+
+test('T37: RTE architectural presets 6/7/8/9/14/15, towerCrane prop, quarter-res VolFog, powerPreference & setResolutionTarget', () => {
+  // 1) Locked RTE_PRESET_INDEX contract matches campus builder
+  assert.equal(RTE_PRESET_INDEX.FACULTY_MODERN, 0);
+  assert.equal(RTE_PRESET_INDEX.ADMIN_GLASS, 1);
+  assert.equal(RTE_PRESET_INDEX.SURROUNDING, 2);
+  assert.equal(RTE_PRESET_INDEX.SPORTS, 3);
+  assert.equal(RTE_PRESET_INDEX.UTILITY, 4);
+  assert.equal(RTE_PRESET_INDEX.MOSQUE, 5);
+  assert.equal(RTE_PRESET_INDEX.FACULTY_TECH, 6);
+  assert.equal(RTE_PRESET_INDEX.HANGAR_WORKSHOP, 7);
+  assert.equal(RTE_PRESET_INDEX.MTA_HANGAR, 8);
+  assert.equal(RTE_PRESET_INDEX.HEALTH_CHECKER, 9);
+  assert.equal(RTE_PRESET_INDEX.ROAD_ASPHALT, 10);
+  assert.equal(RTE_PRESET_INDEX.WALKWAY, 11);
+  assert.equal(RTE_PRESET_INDEX.PARKING_PLAZA, 11);
+  assert.equal(RTE_PRESET_INDEX.SPORTS_PITCH, 12);
+  assert.equal(RTE_PRESET_INDEX.MOSQUE_DETAILS, 13);
+  assert.equal(RTE_PRESET_INDEX.DORMITORY, 14);
+  assert.equal(RTE_PRESET_INDEX.CONSTRUCTION_YURT, 15);
+
+  // 2) RTE shader covers all new presets cleanly, removes ADMIN_GLASS health hack, adds crane & far-tree cutout skip
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isRteBuilding = (uRtePreset < 9.5) || (uRtePreset > 13.5 && uRtePreset < 15.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isFacTech = (uRtePreset > 5.5 && uRtePreset < 6.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isHangarWork = (uRtePreset > 6.5 && uRtePreset < 7.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isMtaHangar = (uRtePreset > 7.5 && uRtePreset < 8.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isHealthChecker = (uRtePreset > 8.5 && uRtePreset < 9.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isDormitory = (uRtePreset > 13.5 && uRtePreset < 14.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('bool isConstYurt = (uRtePreset > 14.5 && uRtePreset < 15.5);'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('uRtePreset > 26.5 && uRtePreset < 27.5'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('isGreenRoof'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('inLouver'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('camDist <= 260.0'));
+  assert.ok(RTE_VERTEX_SHADER_SRC.includes('uRtePreset > 26.5 && uRtePreset < 27.5'));
+  assert.ok(VOLUMETRIC_FOG_APPLY_FRAGMENT_SHADER_SRC.includes('uFogTexelSize'));
+  assert.equal(snapVolumetricFogSteps(12), 12);
+
+  // 3) towerCrane mesh geometry validity, instanced group AABB extent & clean GL disposal
+  const srcRenderer = fs.readFileSync(path.join(__dirname, 'sim_renderer.js'), 'utf8');
+  assert.ok(srcRenderer.includes("['towerCranes', 'towerCrane', 27]"));
+  assert.equal(/\bv2\.[1-9]\b/i.test(srcRenderer), false, 'sim_renderer.js must stay strictly v2.0');
+
+  const canvas = makeMockWebGL2Canvas(1920, 1080);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.COLOR_ATTACHMENT0 = 0x8CE0;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
+  gl.RGBA16F = 0x881A;
+  gl.RGBA8 = 0x8058;
+  gl.HALF_FLOAT = 0x140B;
+  gl.NEAREST = 0x2600;
+  gl.LINEAR = 0x2601;
+  gl.ALWAYS = 0x0207;
+  gl.LEQUAL = 0x0203;
+  gl.CULL_FACE = 0x0B44;
+  gl.BACK = 0x0405;
+  gl.cullFace = () => {};
+  gl.uniform1i = () => {};
+  gl.uniform2f = () => {};
+  gl.getExtension = (ext) => (ext === 'EXT_color_buffer_float' ? {} : null);
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.framebufferTexture2D = () => {};
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+
+  const hud = makeHudCanvasSpy(1920, 1080);
+  const renderer = new VTailRenderer(canvas, hud);
+
+  // Quarter-res VolFog FBO at 1920x1080 -> 480x270
+  assert.deepEqual(renderer.getMetrics().volFogResolution, [480, 270], '1080p VolFog must be quarter-res 480x270');
+
+  const craneMesh = renderer._buildRtePropMesh(renderer.gl, 'towerCrane');
+  assert.ok(craneMesh.pos.length > 300 && craneMesh.idx.length > 300, 'towerCrane must have recognizable lattice geometry');
+  assert.equal(craneMesh.pos.length, craneMesh.norm.length);
+  let maxY = -Infinity, maxX = -Infinity, minX = Infinity, hasBeaconRed = false;
+  for (let i = 0; i < craneMesh.pos.length; i += 3) {
+    const x = craneMesh.pos[i], y = craneMesh.pos[i + 1], z = craneMesh.pos[i + 2];
+    assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z));
+    if (y > maxY) maxY = y;
+    if (x > maxX) maxX = x;
+    if (x < minX) minX = x;
+    const nLen = Math.hypot(craneMesh.norm[i], craneMesh.norm[i + 1], craneMesh.norm[i + 2]);
+    assert.ok(nLen >= 0.95 && nLen <= 1.05, `towerCrane normal must be unit length, got ${nLen}`);
+    if (craneMesh.col[i] > 0.90 && craneMesh.col[i + 1] < 0.25 && craneMesh.col[i + 2] < 0.20) hasBeaconRed = true;
+  }
+  assert.ok(maxY >= 44.0, `towerCrane mast/apex height expected >=44m, got ${maxY}`);
+  assert.ok(maxX >= 35.0 && minX <= -12.0, `towerCrane jib/counter-jib span expected [-12..35], got [${minX}..${maxX}]`);
+  assert.equal(hasBeaconRed, true, 'towerCrane must include red aviation warning beacon tips');
+
+  const instArr = new Float32Array([10, 5, -20, 0.5, 1.0, 0.0]);
+  const grp = renderer._createInstancedRteGroup(renderer.gl, 'towerCrane', instArr.buffer, { count: 1, offsetBytes: 0 });
+  assert.ok(grp && grp.instanceCount === 1);
+  assert.ok(grp.boundsMax[1] >= 50, `towerCrane instanced AABB must cover full mast+apex height, got ${grp.boundsMax[1]}`);
+
+  // 4) setResolutionTarget resizes GL & offscreen FBOs while keeping HUD at native DPR
+  const fixedRes = renderer.setResolutionTarget({ width: 2560, height: 1600 });
+  assert.deepEqual(fixedRes, { width: 2560, height: 1600 });
+  assert.equal(renderer.getMetrics().glWidth, 2560);
+  assert.equal(renderer.getMetrics().glHeight, 1600);
+  assert.deepEqual(renderer.getMetrics().volFogResolution, [480, 300], '1600p VolFog must cap at 480x300 for <=4.16 ms budget');
+  assert.equal(renderer.getMetrics().hudWidth, 1920, 'HUD width must stay native DPR');
+  assert.equal(renderer.getMetrics().hudHeight, 1080, 'HUD height must stay native DPR');
+  assert.equal(renderer.setResolutionTarget(null), null);
+  assert.equal(renderer.getMetrics().glWidth, 1920);
+  assert.equal(renderer.getMetrics().glHeight, 1080);
+
+  renderer.dispose();
+  assert.equal(fbosDeleted, fbosCreated, 'All FBOs including quarter-res VolFog must be deleted on dispose');
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+
+  // 5) powerPreference constructor option is forwarded to getContext('webgl2', ...)
+  for (const [inputPref, expectedPref] of [
+    [undefined, 'high-performance'],
+    ['high-performance', 'high-performance'],
+    ['low-power', 'low-power'],
+    ['default', 'default'],
+    ['invalid_pref', 'high-performance'],
+  ]) {
+    const c = makeMockWebGL2Canvas(1024, 640);
+    const h = makeHudCanvasSpy(1024, 640);
+    const r = new VTailRenderer(c, h, inputPref !== undefined ? { powerPreference: inputPref } : undefined);
+    assert.equal(r.getPowerPreference(), expectedPref);
+    assert.equal(r.getMetrics().powerPreference, expectedPref);
+    assert.equal(c._stats.contextOpts?.powerPreference, expectedPref);
+    r.dispose();
+  }
+
+  // 6) sim_ui.js exposes unique display controls, 60->240 Hz pose interpolation, and zero external URLs / post-v2.0 tags
+  const srcUi = fs.readFileSync(path.join(__dirname, 'sim_ui.js'), 'utf8');
+  assert.equal(/https?:\/\//i.test(srcUi), false, 'sim_ui.js must stay 100% offline');
+  assert.equal(/\bv2\.[1-9]\b/i.test(srcUi), false, 'sim_ui.js must stay strictly v2.0');
+  assert.equal((srcUi.match(/id="simFpsLimit"/g) || []).length, 1, '#simFpsLimit must be unique in sim_ui.js');
+  assert.equal((srcUi.match(/id="simVsync"/g) || []).length, 1, '#simVsync must be unique in sim_ui.js');
+  assert.equal((srcUi.match(/id="simGpuPref"/g) || []).length, 1, '#simGpuPref must be unique in sim_ui.js');
+  assert.equal((srcUi.match(/id="simResolution"/g) || []).length, 1, '#simResolution must be unique in sim_ui.js');
+  assert.ok(srcUi.includes('function interpolateVisualState('));
+  for (const api of ['setVsync(', 'setFpsLimit(', 'setGpuPreference(', 'setResolutionPreset(']) {
+    assert.ok(srcUi.includes(api), `window.__supernovaSim must expose ${api}`);
+  }
+});
+
+test('T38: MTA (TH4) signage shader hygiene, CCW outward winding & non-mirrored UV layout', () => {
+  // 1) WebGL2 GLSL ES 3.00 strict hygiene (no GL4, no HLSL, no external URLs)
+  for (const [label, src] of [
+    ['RTE_SIGN_VERTEX_SHADER_SRC', RTE_SIGN_VERTEX_SHADER_SRC],
+    ['RTE_SIGN_FRAGMENT_SHADER_SRC', RTE_SIGN_FRAGMENT_SHADER_SRC],
+  ]) {
+    assert.ok(src.trimStart().startsWith('#version 300 es'), `${label} must be #version 300 es`);
+    assert.equal(/https?:\/\//i.test(src), false, `${label} must not contain URLs`);
+    assert.equal(/\b(saturate|lerp|SV_Depth|tex2D|float[234]|half[234]|layout\s*\(\s*binding|image2D|glClipControl)\b/.test(src), false, `${label} contains forbidden GL4/HLSL token`);
+  }
+  assert.match(RTE_SIGN_VERTEX_SHADER_SRC, /layout\s*\(\s*location\s*=\s*2\s*\)\s*in\s+vec3\s+aColor\s*;/, 'location=2 must bind aColor to match _uploadMesh');
+  assert.match(RTE_SIGN_VERTEX_SHADER_SRC, /layout\s*\(\s*location\s*=\s*3\s*\)\s*in\s+vec2\s+aUv\s*;/, 'location=3 must bind aUv to match _uploadMesh');
+
+  // 2) Geometry winding & outward normal check against live campus_geometry_manifest.json (fallback synthetic)
+  const manifestPath = path.join(__dirname, '..', 'maps', 'rte_kulliyesi', 'campus_geometry_manifest.json');
+  const specs = fs.existsSync(manifestPath)
+    ? JSON.parse(fs.readFileSync(manifestPath, 'utf8')).mtaSignage
+    : [
+      { id: 'crest_ne', region: 'banner', center: [0, 12, 0], up: [0, 1, 0], normal: [0.68, 0, -0.73], width: 20, height: 3, emissiveDusk: 1.0 },
+      { id: 'facade_ne', region: 'facade', center: [8, 3, -2], up: [0, 1, 0], normal: [0.68, 0, -0.73], width: 15, height: 3.8, emissiveDusk: 0.35 },
+    ];
+  assert.ok(Array.isArray(specs) && specs.length >= 2);
+  const geom = buildRteMtaSignGeometry(specs);
+  assert.ok(geom && geom.quadCount === specs.length && geom.triCount === specs.length * 2);
+
+  for (let t = 0; t < geom.triCount; t++) {
+    const i0 = geom.idx[t * 3] * 3;
+    const i1 = geom.idx[t * 3 + 1] * 3;
+    const i2 = geom.idx[t * 3 + 2] * 3;
+    const e1x = geom.pos[i1] - geom.pos[i0], e1y = geom.pos[i1 + 1] - geom.pos[i0 + 1], e1z = geom.pos[i1 + 2] - geom.pos[i0 + 2];
+    const e2x = geom.pos[i2] - geom.pos[i0], e2y = geom.pos[i2 + 1] - geom.pos[i0 + 1], e2z = geom.pos[i2 + 2] - geom.pos[i0 + 2];
+    const cx = e1y * e2z - e1z * e2y;
+    const cy = e1z * e2x - e1x * e2z;
+    const cz = e1x * e2y - e1y * e2x;
+    const dotN = cx * geom.norm[i0] + cy * geom.norm[i0 + 1] + cz * geom.norm[i0 + 2];
+    assert.ok(dotN > 0, `Triangle ${t} has inverted winding (dotN=${dotN})`);
+  }
+  // Check top/bottom atlas UV isolation margin around v = 0.5
+  for (let q = 0; q < geom.quadCount; q++) {
+    const vTL = geom.uv[q * 8 + 1];
+    const vBL = geom.uv[q * 8 + 3];
+    assert.ok(vTL < vBL, `Quad ${q} V coordinate must run top->bottom`);
+    assert.ok((vTL <= 0.01 && vBL <= 0.499) || (vTL >= 0.501 && vBL <= 0.999), `Quad ${q} UV crosses atlas split at v=0.5`);
+  }
+});
+
+test('T39: Exact gable slope collision above TH4 MTA roof, tight crest obstacles & building code plaques', () => {
+  const colPath = path.join(__dirname, '..', 'maps', 'rte_kulliyesi', 'campus_colliders.json');
+  const gmPath = path.join(__dirname, '..', 'maps', 'rte_kulliyesi', 'campus_geometry_manifest.json');
+  if (fs.existsSync(colPath) && fs.existsSync(gmPath)) {
+    const col = JSON.parse(fs.readFileSync(colPath, 'utf8'));
+    const gm = JSON.parse(fs.readFileSync(gmPath, 'utf8'));
+    const mta = col.buildings.find(b => b.id === 'w1315495923');
+    assert.ok(mta && mta.gable, 'TH4 MTA building must carry exact gable slope bounds');
+    const g = mta.gable;
+    assert.equal(mta.visualTopY, g.ridgeY, 'TH4 visualTopY must match ridgeY (NOT inflated by signboard height)');
+
+    // 1) Flying 1.2 m above the sloped NE/SW roof (previously crashed at 15.21 m forcefield!) must be CLEAR
+    for (const side of [1, -1]) {
+      const sv = side * 0.65 * g.halfV;
+      const sx = g.cx + g.vx * sv;
+      const sz = g.cz + g.vz * sv;
+      const slopeY = g.ridgeY - (Math.abs(sv) / g.halfV) * (g.ridgeY - g.eaveY);
+      assert.equal(checkRtePointCollision(col, sx, slopeY + 1.2, sz, 0.15), null, `Low flyover 1.2 m above sloped roof (side=${side}) must NOT crash`);
+      // Dipping inside the actual sloped roof MUST hit w1315495923
+      const hitIn = checkRtePointCollision(col, sx, slopeY - 0.6, sz, 0.0);
+      assert.equal(hitIn?.id, 'w1315495923', `Point inside sloped roof (side=${side}) must hit TH4`);
+    }
+    // 2) Flying 0.8 m above ridge away from the narrow signboard (u=+18 m along ridge) must be CLEAR
+    const rx = g.cx - g.vz * 18.0;
+    const rz = g.cz + g.vx * 18.0;
+    assert.equal(checkRtePointCollision(col, rx, g.ridgeY + 0.8, rz, 0.15), null, 'Flyover 0.8 m above ridge end must be CLEAR');
+
+    // 3) Tight signboard spine MUST hit mta_crest_sign_*, while 1.5 m in front of it is CLEAR
+    const crest = col.obstacles.find(o => o.id === 'mta_crest_sign_5');
+    assert.ok(crest, 'mta_crest_sign_5 obstacle must exist');
+    const hitSign = checkRtePointCollision(col, crest.x, (crest.minY + crest.maxY) * 0.5, crest.z, 0.0);
+    assert.equal(hitSign?.kind, 'mta_crest_sign', 'Direct hit on signboard spine must collide');
+    assert.equal(checkRtePointCollision(col, crest.x + g.vx * 1.5, (crest.minY + crest.maxY) * 0.5, crest.z + g.vz * 1.5, 0.15), null, 'Flying 1.5 m in front of signboard must be CLEAR');
+
+    // 4) Campus building code plaques (T1-T4, M1-M5, TH*, MH*, etc.): CCW outward normals & isolated tile UVs
+    const codeSpecs = gm.buildingCodeSigns || [];
+    assert.ok(codeSpecs.length >= 60, `Expected >=60 building code plaques, got ${codeSpecs.length}`);
+    const cg = buildRteCodeSignGeometry(codeSpecs);
+    assert.ok(cg && cg.quadCount === codeSpecs.length && cg.entries.length >= 25);
+    for (let t = 0; t < cg.triCount; t++) {
+      const i0 = cg.idx[t * 3] * 3, i1 = cg.idx[t * 3 + 1] * 3, i2 = cg.idx[t * 3 + 2] * 3;
+      const e1x = cg.pos[i1] - cg.pos[i0], e1y = cg.pos[i1 + 1] - cg.pos[i0 + 1], e1z = cg.pos[i1 + 2] - cg.pos[i0 + 2];
+      const e2x = cg.pos[i2] - cg.pos[i0], e2y = cg.pos[i2 + 1] - cg.pos[i0 + 1], e2z = cg.pos[i2 + 2] - cg.pos[i0 + 2];
+      const dotN = (e1y * e2z - e1z * e2y) * cg.norm[i0] + (e1z * e2x - e1x * e2z) * cg.norm[i0 + 1] + (e1x * e2y - e1y * e2x) * cg.norm[i0 + 2];
+      assert.ok(dotN > 0, `Code sign triangle ${t} has inverted winding (dotN=${dotN})`);
+    }
+    for (let q = 0; q < cg.quadCount; q++) {
+      const uL = cg.uv[q * 8], vT = cg.uv[q * 8 + 1], uR = cg.uv[q * 8 + 4], vB = cg.uv[q * 8 + 3];
+      assert.ok(uL >= 0 && uR <= 1 && uL < uR && vT >= 0 && vB <= 1 && vT < vB, `Code sign quad ${q} invalid UV`);
+      // Flat roof quads (normal.y > 0.99) must keep all 4 corners strictly horizontal (no 0||1 up-vector tilt bug!)
+      if (cg.norm[q * 12 + 1] > 0.99) {
+        const y0 = cg.pos[q * 12 + 1];
+        for (let k = 1; k < 4; k++) {
+          assert.ok(Math.abs(cg.pos[q * 12 + k * 3 + 1] - y0) < 1e-3, `Flat roof code sign quad ${q} is tilted off horizontal`);
+        }
+      }
+    }
+  }
+});
+
+test('T40: MTA forecourt photo cutout geometry has real human scale, CCW winding & zero emissive', () => {
+  const facadeSign = {
+    id: 'facade_ne',
+    center: [7.1817, 3.1926, -3.9717],
+    normal: [0.677796, 0.0, -0.73525],
+    up: [0.0, 1.0, 0.0],
+    width: 15.6,
+    height: 3.9,
+  };
+  const groundY = 0.71;
+  const g = buildRteMtaFriendsGeometry(facadeSign, groundY, 350, 708);
+  assert.ok(g && g.cutout && g.shadow);
+  assert.ok(g.totalHeightM >= 2.85 && g.totalHeightM <= 3.05, `Expected 1.5x cutout height (~2.94 m), got ${g.totalHeightM}`);
+  assert.ok(Math.abs(g.totalWidthM / g.totalHeightM - 350 / 708) < 1e-4, 'Aspect ratio must match source cutout 1:1');
+  assert.equal(g.cutout.quadCount, 2);
+  assert.equal(g.cutout.triCount, 4);
+  for (let i = 0; i < g.cutout.col.length; i++) {
+    assert.equal(g.cutout.col[i], 0, 'Photo cutout must have zero dusk emissive glow');
+  }
+  const checkCCW = (mesh, label) => {
+    for (let t = 0; t < mesh.triCount; t++) {
+      const i0 = mesh.idx[t * 3] * 3, i1 = mesh.idx[t * 3 + 1] * 3, i2 = mesh.idx[t * 3 + 2] * 3;
+      const e1x = mesh.pos[i1] - mesh.pos[i0], e1y = mesh.pos[i1 + 1] - mesh.pos[i0 + 1], e1z = mesh.pos[i1 + 2] - mesh.pos[i0 + 2];
+      const e2x = mesh.pos[i2] - mesh.pos[i0], e2y = mesh.pos[i2 + 1] - mesh.pos[i0 + 1], e2z = mesh.pos[i2 + 2] - mesh.pos[i0 + 2];
+      const dotN = (e1y * e2z - e1z * e2y) * mesh.norm[i0] + (e1z * e2x - e1x * e2z) * mesh.norm[i0 + 1] + (e1x * e2y - e1y * e2x) * mesh.norm[i0 + 2];
+      assert.ok(dotN > 0, `${label} tri ${t} inverted winding dotN=${dotN}`);
+    }
+  };
+  checkCCW(g.cutout, 'friends_cutout');
+  checkCCW(g.shadow, 'friends_shadow');
+  // Front UVs non-mirrored (uL < uR), back UVs mirrored (uL > uR) so silhouette aligns pixel-for-pixel
+  assert.ok(g.cutout.uv[0] < g.cutout.uv[4], 'Front face UV must not be mirrored');
+  assert.ok(g.cutout.uv[8] > g.cutout.uv[12], 'Back face UV must be mirrored to match silhouette');
+  const pngPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'maps', 'rte_kulliyesi', 'mta_friends_cutout.png');
+  assert.ok(fs.existsSync(pngPath), 'maps/rte_kulliyesi/mta_friends_cutout.png must exist');
+});
+
+test('T41: M5 4-person meeting circle & SuperNova asphalt logo decal geometry, CCW winding & assets', () => {
+  const m5Fac = {
+    id: 'w1316170949_fac_1',
+    center: [-91.3817, -10.6435, 544.5983],
+    normal: [0.882991, 0.0, 0.46939],
+  };
+  const m = buildRteM5MeetingGeometry(m5Fac, (x, z) => -27.5 + (x + 71.6) * 0.02 + (z - 555.1) * 0.01);
+  assert.ok(m && m.decal && Array.isArray(m.members) && m.members.length === 4);
+  assert.ok(m.figSizeM >= 2.8 && m.figSizeM <= 3.1, `Expected full-body 1.5x figureSizeM ~2.95, got ${m.figSizeM}`);
+  const checkCCW = (mesh, label) => {
+    for (let t = 0; t < mesh.triCount; t++) {
+      const i0 = mesh.idx[t * 3] * 3, i1 = mesh.idx[t * 3 + 1] * 3, i2 = mesh.idx[t * 3 + 2] * 3;
+      const e1x = mesh.pos[i1] - mesh.pos[i0], e1y = mesh.pos[i1 + 1] - mesh.pos[i0 + 1], e1z = mesh.pos[i1 + 2] - mesh.pos[i0 + 2];
+      const e2x = mesh.pos[i2] - mesh.pos[i0], e2y = mesh.pos[i2 + 1] - mesh.pos[i0 + 1], e2z = mesh.pos[i2 + 2] - mesh.pos[i0 + 2];
+      const dotN = (e1y * e2z - e1z * e2y) * mesh.norm[i0] + (e1z * e2x - e1x * e2z) * mesh.norm[i0 + 1] + (e1x * e2y - e1y * e2x) * mesh.norm[i0 + 2];
+      assert.ok(dotN > 0, `${label} tri ${t} inverted winding dotN=${dotN}`);
+    }
+  };
+  checkCCW(m.decal, 'm5_logo_decal');
+  assert.ok(m.decal.norm[1] > 0.95, 'SuperNova logo decal must face upward');
+  for (let i = 0; i < 4; i++) {
+    checkCCW(m.members[i].mesh, `m5_member_${i}`);
+    checkCCW(m.members[i].shadow, `m5_shadow_${i}`);
+    const d = Math.hypot(m.members[i].anchor[0] - m.center[0], m.members[i].anchor[2] - m.center[2]);
+    assert.ok(Math.abs(d - m.ringRadiusM) < 1e-3, `Member ${i} must sit on meeting circle`);
+  }
+  const baseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'maps', 'rte_kulliyesi');
+  assert.ok(fs.existsSync(path.join(baseDir, 'm5_meeting_atlas.png')));
+  assert.ok(fs.existsSync(path.join(baseDir, 'supernova_logo_decal.png')));
 });

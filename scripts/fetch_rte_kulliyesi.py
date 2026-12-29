@@ -481,7 +481,9 @@ def compute_academic_spine_origin(
         if t == "node":
             nodes[int(el["id"])] = (float(el["lat"]), float(el["lon"]))
         elif t == "way":
-            ways[int(el["id"])] = el
+            wid_int = int(el["id"])
+            if wid_int not in ways or el.get("tags"):
+                ways[wid_int] = el
         elif t == "relation":
             rels.append(el)
 
@@ -640,7 +642,9 @@ def compute_ortho_core_bounds(
         if t == "node":
             nodes[int(el["id"])] = (float(el["lat"]), float(el["lon"]))
         elif t == "way":
-            ways[int(el["id"])] = el
+            wid_int = int(el["id"])
+            if wid_int not in ways or el.get("tags"):
+                ways[wid_int] = el
             if int(el["id"]) == primary_way_id:
                 primary_w = el
         elif t == "relation":
@@ -1109,7 +1113,9 @@ def normalize_osm(
         if t == "node":
             nodes[int(el["id"])] = (float(el["lat"]), float(el["lon"]), el.get("tags") or {})
         elif t == "way":
-            ways[int(el["id"])] = el
+            wid_int = int(el["id"])
+            if wid_int not in ways or el.get("tags"):
+                ways[wid_int] = el
         elif t == "relation":
             relations.append(el)
 

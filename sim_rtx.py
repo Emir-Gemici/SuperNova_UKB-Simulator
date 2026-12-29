@@ -50,6 +50,13 @@ def launcher_args(argv=None):
     flags.add_argument("--local-only", action="store_true", help="Sunucuyu yalnızca bu bilgisayara bağla")
     flags.add_argument("--allow-lan-ukb", action="store_true", help="LAN üzerinden UKB yazmayı aç")
     parser.add_argument("--sim-only", action="store_true", help="Aygıtsız sivil simülasyon kipinde başlat (seri port ve UKB kapalı)")
+    parser.add_argument("--vsync-off", action="store_true", help="Donanım VSync sınırını kapat (--disable-gpu-vsync --disable-frame-rate-limit)")
+    parser.add_argument(
+        "--gpu",
+        choices=("high-performance", "low-power", "default"),
+        default="high-performance",
+        help="Chromium GPU seçimi (varsayılan: high-performance)",
+    )
     parser.add_argument("--url", default=URL, help="Simülatörün HTTP(S) adresi")
     args = parser.parse_args(argv)
     if args.sim_only and args.allow_lan_ukb:
@@ -185,6 +192,30 @@ def _start_and_wait(command, base, profile_base):
     return None, "timeout", tail
 
 
+def _build_browser_command(browser, profile, page, *, gpu="high-performance", vsync_off=False, platform=None):
+    plat = sys.platform if platform is None else platform
+    cmd = [str(browser)]
+    if gpu == "high-performance":
+        cmd.append("--force-high-performance-gpu")
+    elif gpu == "low-power":
+        cmd.append("--force-low-power-gpu")
+    cmd.append("--use-gl=angle")
+    if str(plat).startswith("win"):
+        cmd.extend(["--use-angle=d3d11", "--disable-direct-composition"])
+    cmd.extend(["--enable-webgl", "--ignore-gpu-blocklist"])
+    if vsync_off:
+        cmd.extend(["--disable-gpu-vsync", "--disable-frame-rate-limit"])
+    cmd.extend([
+        "--disable-background-networking",
+        "--disable-sync",
+        "--no-first-run",
+        "--no-default-browser-check",
+        f"--user-data-dir={profile}",
+        f"--app={page}",
+    ])
+    return cmd
+
+
 def main():
     args, target, local = launcher_args()
     base = urlunsplit((target.scheme, target.netloc, "", "", ""))
@@ -249,9 +280,15 @@ def main():
             print("LAN erişimi kapalı")
         print("LAN UKB yazma", "açık" if info["allow_lan_ukb"] else "kapalı")
     profile = Path(profile_base) / "SuperNova" / "SimulatorBrowser"
-    subprocess.Popen([str(browser), "--force-high-performance-gpu", "--disable-background-networking",
-                      "--disable-sync", "--no-first-run", "--no-default-browser-check",
-                      f"--user-data-dir={profile}", f"--app={page}"])
+    subprocess.Popen(
+        _build_browser_command(
+            browser,
+            profile,
+            page,
+            gpu=args.gpu,
+            vsync_off=args.vsync_off,
+        )
+    )
 
 
 if __name__ == "__main__":

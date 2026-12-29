@@ -164,6 +164,10 @@ root.innerHTML = `
         <label class="sim-inline-field" id="startLabel">Başlangıç<select id="simStart"><option value="runway">Pist</option><option value="airborne">Havada</option><option value="hand_launch">El Fırlatma (Hand Launch)</option></select></label>
         <label class="sim-inline-field">Harita<select id="simMap">${options(Object.values(AIRFIELD_MAPS).map(m => [m.id, m.label]))}</select></label>
         <label class="sim-inline-field">Grafik<select id="simGraphics">${options(Object.values(GRAPHICS_QUALITIES).map(g => [g.id, g.label]))}</select></label>
+        <label class="sim-inline-field" title="Açık: donanım VSync (requestAnimationFrame). Kapalı: tarayıcı içi sınırsız zamanlayıcı; gerçek Chrome/Edge DXGI swapchain VSync kapatma için python sim_rtx.py --vsync-off gerekir.">VSync<select id="simVsync"><option value="on" selected>Açık</option><option value="off">Kapalı</option></select></label>
+        <label class="sim-inline-field">FPS Sınırı<select id="simFpsLimit"><option value="0" selected>VSync / Sınırsız</option><option value="240">240 FPS</option><option value="144">144 FPS</option><option value="120">120 FPS</option><option value="60">60 FPS</option><option value="30">30 FPS</option></select></label>
+        <label class="sim-inline-field" title="WebGL2 powerPreference tercihi. Windows Optimus dizüstülerde işletim sistemi GPU sabitlemesi için python sim_rtx.py --gpu low-power veya high-performance gerekebilir.">GPU<select id="simGpuPref"><option value="high-performance" selected>Harici GPU (Yüksek Perf.)</option><option value="low-power">Dahili GPU (Düşük Güç)</option><option value="default">Sistem Varsayılanı</option></select></label>
+        <label class="sim-inline-field">Çözünürlük<select id="simResolution"><option value="auto" selected>Otomatik (%100)</option><option value="scale:0.75">%75 Ölçek</option><option value="scale:0.5">%50 Ölçek</option><option value="1280x720">1280×720</option><option value="1920x1080">1920×1080</option><option value="2560x1440">2560×1440</option><option value="2560x1600">2560×1600</option></select></label>
         <button id="simReset">Uçuşu Sıfırla</button>
         <button type="button" id="simOpenReview">Kayıt İncele</button>
         <button type="button" id="simFullscreen" title="Tam ekran">Tam Ekran</button>
@@ -212,9 +216,8 @@ root.innerHTML = `
         <label class="sim-check"><input id="simPlanarReflectionEnabled" type="checkbox" checked>Düzlemsel Yansıma (05 Water · Alt+R)</label>
         <label class="sim-check"><input id="simCausticsEnabled" type="checkbox" checked>Su Kaustikleri (06 Caustics · Alt+C)</label>
         <label class="sim-check"><input id="simVolumetricFogEnabled" type="checkbox" checked>Hacimsel Sis (07 VolFog · Alt+F)</label>
-        <label class="sim-inline-field">Sis Adımı<select id="simVolFogSteps"><option value="16" selected>16 (Hızlı)</option><option value="24">24 (Dengeli)</option><option value="30">30 (Yüksek)</option></select></label>
+        <label class="sim-inline-field">Sis Adımı<select id="simVolFogSteps"><option value="12" selected>12 (240 FPS)</option><option value="16">16 (Hızlı)</option><option value="24">24 (Dengeli)</option><option value="30">30 (Yüksek)</option></select></label>
         <label class="sim-inline-field">Gölge<select id="simShadowRes"><option value="2048" selected>2048 (Dengeli)</option><option value="4096">4096 (Ultra)</option></select></label>
-        <label class="sim-inline-field">FPS Limiti<select id="simFpsLimit"><option value="120" selected>120 FPS</option><option value="60">60 FPS</option><option value="0">Sınırsız</option></select></label>
         <label class="sim-check"><input id="simBloomEnabled" type="checkbox" checked>HDR Parlama (08 Bloom · Alt+E)</label>
         <label class="sim-check"><input id="simFxaaEnabled" type="checkbox" checked>FXAA Kenar Yumuşatma (Alt+X)</label>
         <label class="sim-check"><input id="simFlareTestEnabled" type="checkbox">Alev / Flare Testi (08 Flare · Alt+L)</label>
@@ -326,6 +329,147 @@ let cachedAircraftParams = sim.getAircraftParams();
 const alertTileCache = new Map();
 let lastRenderAtMs = 0;
 let renderDtAcc = 0;
+let prevSimState = null;
+let currSimState = null;
+const syncVisualStateSnap = (state) => {
+  prevSimState = state || null;
+  currSimState = state || null;
+};
+const lerpNum = (a, b, t) => (Number.isFinite(a) && Number.isFinite(b) ? (a + (b - a) * t) : b);
+const lerpAngleDeg = (a, b, t) => {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return b;
+  const da = (((b - a) % 360) + 540) % 360 - 180;
+  return a + da * t;
+};
+const visualInterpScratch = {
+  pose: { webglPos: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], upVec: [0, 1, 0] },
+  velocity: { windVector: [0, 0, 0] },
+  surfaces: {},
+  propulsion: null,
+};
+function interpolateVisualState(prev, curr, alpha) {
+  if (!prev || !curr || prev === curr) return curr;
+  const t = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+  if (t >= 0.999) return curr;
+  if (Boolean(prev.status?.crashed) !== Boolean(curr.status?.crashed)) return curr;
+  const pp = prev.pose;
+  const cp = curr.pose;
+  if (!pp || !cp || !Array.isArray(pp.webglPos) || !Array.isArray(cp.webglPos)) return curr;
+  const dx = cp.webglPos[0] - pp.webglPos[0];
+  const dy = cp.webglPos[1] - pp.webglPos[1];
+  const dz = cp.webglPos[2] - pp.webglPos[2];
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz) || (dx * dx + dy * dy + dz * dz) > 2500) {
+    return curr;
+  }
+
+  const out = visualInterpScratch;
+  const op = out.pose;
+  op.north = lerpNum(pp.north, cp.north, t);
+  op.east = lerpNum(pp.east, cp.east, t);
+  op.up = lerpNum(pp.up, cp.up, t);
+  op.agl = lerpNum(pp.agl, cp.agl, t);
+  op.webglPos[0] = pp.webglPos[0] + dx * t;
+  op.webglPos[1] = pp.webglPos[1] + dy * t;
+  op.webglPos[2] = pp.webglPos[2] + dz * t;
+  const rawYaw = lerpAngleDeg(pp.yawDeg, cp.yawDeg, t);
+  op.yawDeg = ((rawYaw % 360) + 360) % 360;
+  op.pitchDeg = lerpNum(pp.pitchDeg, cp.pitchDeg, t);
+  op.rollDeg = lerpAngleDeg(pp.rollDeg, cp.rollDeg, t);
+
+  // Gimbal-lock-free orthonormal basis nlerp for 3D attitude & camera continuity
+  const pf = pp.forward, cf = cp.forward, pu = pp.upVec, cu = cp.upVec;
+  if (Array.isArray(pf) && Array.isArray(cf) && Array.isArray(pu) && Array.isArray(cu)) {
+    let fx = pf[0] + (cf[0] - pf[0]) * t;
+    let fy = pf[1] + (cf[1] - pf[1]) * t;
+    let fz = pf[2] + (cf[2] - pf[2]) * t;
+    const fl = Math.hypot(fx, fy, fz);
+    if (fl > 1e-6) { fx /= fl; fy /= fl; fz /= fl; }
+    else { fx = cf[0]; fy = cf[1]; fz = cf[2]; }
+    let ux = pu[0] + (cu[0] - pu[0]) * t;
+    let uy = pu[1] + (cu[1] - pu[1]) * t;
+    let uz = pu[2] + (cu[2] - pu[2]) * t;
+    const dotFU = ux * fx + uy * fy + uz * fz;
+    ux -= dotFU * fx; uy -= dotFU * fy; uz -= dotFU * fz;
+    const ul = Math.hypot(ux, uy, uz);
+    if (ul > 1e-6) { ux /= ul; uy /= ul; uz /= ul; }
+    else { ux = cu[0]; uy = cu[1]; uz = cu[2]; }
+    let rx = fy * uz - fz * uy;
+    let ry = fz * ux - fx * uz;
+    let rz = fx * uy - fy * ux;
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    op.forward[0] = fx; op.forward[1] = fy; op.forward[2] = fz;
+    op.upVec[0] = ux; op.upVec[1] = uy; op.upVec[2] = uz;
+    op.right[0] = rx / rl; op.right[1] = ry / rl; op.right[2] = rz / rl;
+  } else {
+    op.forward[0] = cf?.[0] ?? 0; op.forward[1] = cf?.[1] ?? 0; op.forward[2] = cf?.[2] ?? -1;
+    op.upVec[0] = cu?.[0] ?? 0; op.upVec[1] = cu?.[1] ?? 1; op.upVec[2] = cu?.[2] ?? 0;
+    op.right[0] = cp.right?.[0] ?? 1; op.right[1] = cp.right?.[1] ?? 0; op.right[2] = cp.right?.[2] ?? 0;
+  }
+
+  const pv = prev.velocity, cv = curr.velocity;
+  if (pv && cv) {
+    const ov = out.velocity;
+    Object.assign(ov, cv);
+    ov.airspeedMs = lerpNum(pv.airspeedMs, cv.airspeedMs, t);
+    ov.airspeedKmh = lerpNum(pv.airspeedKmh, cv.airspeedKmh, t);
+    ov.groundspeedMs = lerpNum(pv.groundspeedMs, cv.groundspeedMs, t);
+    ov.verticalSpeedMs = lerpNum(pv.verticalSpeedMs, cv.verticalSpeedMs, t);
+    ov.aoaDeg = lerpNum(pv.aoaDeg, cv.aoaDeg, t);
+    ov.betaDeg = lerpNum(pv.betaDeg, cv.betaDeg, t);
+    ov.gForce = lerpNum(pv.gForce, cv.gForce, t);
+    ov.stallProximity = lerpNum(pv.stallProximity, cv.stallProximity, t);
+    ov.windSpeedMs = lerpNum(pv.windSpeedMs, cv.windSpeedMs, t);
+    const rawWDir = lerpAngleDeg(pv.windDirDeg, cv.windDirDeg, t);
+    ov.windDirDeg = ((rawWDir % 360) + 360) % 360;
+    if (Array.isArray(pv.windVector) && Array.isArray(cv.windVector)) {
+      out.velocity.windVector = visualInterpScratch.velocity.windVector;
+      ov.windVector[0] = lerpNum(pv.windVector[0], cv.windVector[0], t);
+      ov.windVector[1] = lerpNum(pv.windVector[1], cv.windVector[1], t);
+      ov.windVector[2] = lerpNum(pv.windVector[2], cv.windVector[2], t);
+    }
+  } else {
+    out.velocity = cv;
+  }
+
+  const ps = prev.surfaces, cs = curr.surfaces;
+  if (ps && cs) {
+    const os = out.surfaces;
+    Object.assign(os, cs);
+    os.aileron = lerpNum(ps.aileron, cs.aileron, t);
+    os.elevator = lerpNum(ps.elevator, cs.elevator, t);
+    os.rudder = lerpNum(ps.rudder, cs.rudder, t);
+    os.flap = lerpNum(ps.flap, cs.flap, t);
+    os.tailLeft = lerpNum(ps.tailLeft, cs.tailLeft, t);
+    os.tailRight = lerpNum(ps.tailRight, cs.tailRight, t);
+    os.throttle = lerpNum(ps.throttle, cs.throttle, t);
+    os.propRpm = lerpNum(ps.propRpm, cs.propRpm, t);
+    if (Number.isFinite(ps.propAngle) && Number.isFinite(cs.propAngle)) {
+      os.propAngle = lerpNum(ps.propAngle, cs.propAngle, t);
+    }
+    os.motor1ThrustN = lerpNum(ps.motor1ThrustN, cs.motor1ThrustN, t);
+    os.motor2ThrustN = lerpNum(ps.motor2ThrustN, cs.motor2ThrustN, t);
+  } else {
+    out.surfaces = cs;
+  }
+
+  const ppr = prev.propulsion, cpr = curr.propulsion;
+  if (ppr && cpr) {
+    const opr = out.propulsion || (out.propulsion = {});
+    Object.assign(opr, cpr);
+    if (Number.isFinite(ppr.rotorRpmL) && Number.isFinite(cpr.rotorRpmL)) opr.rotorRpmL = lerpNum(ppr.rotorRpmL, cpr.rotorRpmL, t);
+    if (Number.isFinite(ppr.rotorRpmR) && Number.isFinite(cpr.rotorRpmR)) opr.rotorRpmR = lerpNum(ppr.rotorRpmR, cpr.rotorRpmR, t);
+  } else {
+    out.propulsion = cpr;
+  }
+
+  out.performance = curr.performance;
+  out.aero = curr.aero;
+  out.fc = curr.fc;
+  out.damage = curr.damage;
+  out.realism = curr.realism;
+  out.status = curr.status;
+  return out;
+}
 const refreshCachedAircraftParams = (p = null) => {
   cachedAircraftParams = p || sim.getAircraftParams();
   return cachedAircraftParams;
@@ -354,6 +498,7 @@ const syncReviewUiChrome = (rvState) => {
     lastReviewRenderKey = '';
     reviewPendingResetTemporal = true;
     lastRenderAtMs = 0;
+    syncVisualStateSnap(sim.getState());
   } else if (!inReview && lastReviewActive) {
     simClock.pause();
     held.clear();
@@ -367,6 +512,7 @@ const syncReviewUiChrome = (rvState) => {
     reviewPendingResetTemporal = false;
     lastRenderAtMs = 0;
     lastDisplay = -Infinity;
+    syncVisualStateSnap(sim.getState());
   }
   lastReviewActive = inReview;
 };
@@ -407,7 +553,14 @@ if (elements.simVisualWeather) {
 if (elements.simWetness) elements.simWetness.oninput = syncVisualEnv;
 if (elements.simRenderScale) {
   elements.simRenderScale.onchange = () => {
-    renderer?.setRenderScale(Number(elements.simRenderScale.value) || 1.0);
+    const sc = Number(elements.simRenderScale.value) || 1.0;
+    renderer?.setResolutionTarget?.(null);
+    renderer?.setRenderScale(sc);
+    if (elements.simResolution) {
+      const nextRes = sc === 1.0 ? 'auto' : (Math.abs(sc - 0.75) < 1e-3 ? 'scale:0.75' : elements.simResolution.value);
+      elements.simResolution.value = nextRes;
+      try { localStorage.setItem(resolutionKey, nextRes); } catch {}
+    }
     lastRenderAtMs = 0;
   };
 }
@@ -453,7 +606,7 @@ if (elements.simVolumetricFogEnabled) {
 }
 if (elements.simVolFogSteps) {
   elements.simVolFogSteps.onchange = () => {
-    renderer?.setVolumetricFogConfig({ steps: Number(elements.simVolFogSteps.value) || 16 });
+    renderer?.setVolumetricFogConfig({ steps: Number(elements.simVolFogSteps.value) || 12 });
     lastRenderAtMs = 0;
   };
 }
@@ -463,9 +616,93 @@ if (elements.simShadowRes) {
     lastRenderAtMs = 0;
   };
 }
+const vsyncKey = 'supernova_vsync_mode_v1';
+const fpsLimitKey = 'supernova_fps_limit_v1';
+const gpuPrefKey = 'supernova_gpu_pref_v1';
+const resolutionKey = 'supernova_resolution_preset_v1';
+const VALID_FPS_LIMITS = new Set(['0', '240', '144', '120', '60', '30']);
+const VALID_GPU_PREFS = new Set(['high-performance', 'low-power', 'default']);
+const VALID_RES_PRESETS = new Set(['auto', 'scale:0.75', 'scale:0.5', '1280x720', '1920x1080', '2560x1440', '2560x1600']);
+
+let vsyncMode = 'on';
+try {
+  const savedVsync = localStorage.getItem(vsyncKey);
+  if (savedVsync === 'on' || savedVsync === 'off') vsyncMode = savedVsync;
+} catch {}
+if (elements.simVsync) elements.simVsync.value = vsyncMode;
+
+let fpsLimitVal = '0';
+try {
+  const savedFps = localStorage.getItem(fpsLimitKey);
+  if (savedFps && VALID_FPS_LIMITS.has(savedFps)) fpsLimitVal = savedFps;
+} catch {}
+if (elements.simFpsLimit) elements.simFpsLimit.value = fpsLimitVal;
+
+let gpuPrefVal = 'high-performance';
+try {
+  const savedGpu = localStorage.getItem(gpuPrefKey);
+  if (savedGpu && VALID_GPU_PREFS.has(savedGpu)) gpuPrefVal = savedGpu;
+} catch {}
+if (elements.simGpuPref) elements.simGpuPref.value = gpuPrefVal;
+
+let resolutionPresetVal = 'auto';
+try {
+  const savedRes = localStorage.getItem(resolutionKey);
+  if (savedRes && VALID_RES_PRESETS.has(savedRes)) resolutionPresetVal = savedRes;
+} catch {}
+if (elements.simResolution) elements.simResolution.value = resolutionPresetVal;
+
+function applyResolutionPreset(preset) {
+  const key = VALID_RES_PRESETS.has(preset) ? preset : 'auto';
+  resolutionPresetVal = key;
+  if (elements.simResolution) elements.simResolution.value = key;
+  try { localStorage.setItem(resolutionKey, key); } catch {}
+  if (key === 'auto') {
+    renderer?.setResolutionTarget?.(null);
+    renderer?.setRenderScale?.(1.0);
+    if (elements.simRenderScale) elements.simRenderScale.value = '1';
+  } else if (key.startsWith('scale:')) {
+    const sc = Number(key.slice(6)) || 1.0;
+    renderer?.setResolutionTarget?.(null);
+    renderer?.setRenderScale?.(sc);
+    if (elements.simRenderScale && (sc === 0.75 || sc === 1.0)) {
+      elements.simRenderScale.value = String(sc);
+    }
+  } else {
+    const [rw, rh] = key.split('x').map(Number);
+    if (Number.isFinite(rw) && Number.isFinite(rh) && rw > 0 && rh > 0) {
+      renderer?.setRenderScale?.(1.0);
+      renderer?.setResolutionTarget?.({ width: rw, height: rh });
+      if (elements.simRenderScale) elements.simRenderScale.value = '1';
+    }
+  }
+  lastRenderAtMs = 0;
+  return key;
+}
+
+if (elements.simVsync) {
+  elements.simVsync.onchange = () => {
+    vsyncMode = elements.simVsync.value === 'off' ? 'off' : 'on';
+    try { localStorage.setItem(vsyncKey, vsyncMode); } catch {}
+    lastRenderAtMs = 0;
+    syncLoop();
+    stage.focus({ preventScroll: true });
+  };
+}
 if (elements.simFpsLimit) {
   elements.simFpsLimit.onchange = () => {
+    const raw = String(elements.simFpsLimit.value);
+    fpsLimitVal = VALID_FPS_LIMITS.has(raw) ? raw : '0';
+    elements.simFpsLimit.value = fpsLimitVal;
+    try { localStorage.setItem(fpsLimitKey, fpsLimitVal); } catch {}
     lastRenderAtMs = 0;
+    stage.focus({ preventScroll: true });
+  };
+}
+if (elements.simResolution) {
+  elements.simResolution.onchange = () => {
+    applyResolutionPreset(elements.simResolution.value);
+    stage.focus({ preventScroll: true });
   };
 }
 if (elements.simBloomEnabled) {
@@ -1196,6 +1433,7 @@ function resetFlight() {
   elements.startLabel.hidden = spec.id !== 'free';
   sim.reset(spec.id === 'free' ? elements.simStart.value : spec.preset, { brokenLeftProp: spec.brokenLeftProp });
   const s = sim.getState();
+  syncVisualStateSnap(s);
   drawFlightMetrics(s);
   elements.simMode.value = s.fc.modePos;
   if (virtual()) {
@@ -1812,6 +2050,59 @@ function drawReviewReadouts(sample) {
       : 'Ölçüm';
   show('simFc', `Kayıt İnceleme · t=${sample.timeS.toFixed(2)} sn · ${kindLabel}`);
 }
+let timerFrame = 0;
+let loopGeneration = 0;
+const uncappedChannel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+
+function cancelScheduledFrame() {
+  loopGeneration++;
+  if (frame) {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  }
+  if (timerFrame) {
+    clearTimeout(timerFrame);
+    timerFrame = 0;
+  }
+}
+
+function scheduleNextFrame(forceRaf = false, delayMs = 0) {
+  if (!active || document.hidden) return;
+  const gen = loopGeneration;
+  if (vsyncMode === 'off' && !forceRaf) {
+    if (delayMs > 1.2) {
+      timerFrame = setTimeout(() => {
+        timerFrame = 0;
+        if (gen !== loopGeneration || !active || document.hidden) return;
+        tick(performance.now());
+      }, Math.max(0, Math.floor(delayMs - 1.0)));
+    } else if (uncappedChannel) {
+      uncappedChannel.port1.onmessage = () => {
+        if (gen !== loopGeneration || !active || document.hidden) return;
+        tick(performance.now());
+      };
+      uncappedChannel.port2.postMessage(null);
+    } else {
+      timerFrame = setTimeout(() => {
+        timerFrame = 0;
+        if (gen !== loopGeneration || !active || document.hidden) return;
+        tick(performance.now());
+      }, 0);
+    }
+  } else {
+    frame = requestAnimationFrame((ts) => {
+      frame = 0;
+      if (gen !== loopGeneration || !active || document.hidden) return;
+      tick(ts);
+    });
+  }
+}
+
+function getEffectiveFpsCap() {
+  const raw = elements.simFpsLimit ? Number(elements.simFpsLimit.value) : Number(fpsLimitVal);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
 function tick(now) {
   const rv = displayDebrief.getState();
   if (rv.reviewMode) {
@@ -1822,8 +2113,8 @@ function tick(now) {
     if (displayDebrief.consumeResetTemporal()) reviewPendingResetTemporal = true;
     if (rvCur.sample) {
       const rvKey = `${rvCur.reviewTimeS}|${camera}|${renderer?.mapId}|${renderer?.graphicsQuality}|${renderer?.glWidth}x${renderer?.glHeight}|${renderer?._diagMode}|${renderer?._rteTimeOfDay}|${renderer?._visualEnv?.weather}|${renderer?._visualEnv?.wetness}|${renderer?._textureEnabled}|${renderer?._shadowsEnabled}|${renderer?._pbrNormalEnabled}|${renderer?._sssEnabled}|${renderer?._planarReflectionEnabled}|${renderer?._causticsEnabled}|${renderer?._volFogEnabled}|${renderer?._bloomEnabled}|${renderer?._fxaaEnabled}|${renderer?._flareTestEnabled}|${renderer?._campusPropsEnabled}|${renderer?._campusLabelsEnabled}|${renderer?._perfOverlayEnabled}|${JSON.stringify(renderer?._reviewCam)}|${JSON.stringify(renderer?._debugCamera)}`;
-      const fpsCapRv = Number(elements.simFpsLimit?.value ?? 120) || 0;
-      const minGapRvMs = fpsCapRv > 0 ? (1000 / fpsCapRv) - 0.65 : 0;
+      const fpsCapRv = getEffectiveFpsCap();
+      const minGapRvMs = fpsCapRv > 0 ? Math.max(0, (1000 / fpsCapRv) - 0.5) : 0;
       const stateChanged = rvKey !== lastReviewRenderKey || reviewPendingResetTemporal || lastRenderAtMs === 0;
       const pacedDue = fpsCapRv <= 0 || lastRenderAtMs === 0 || (now - lastRenderAtMs) >= minGapRvMs;
       if (stateChanged || (rvCur.playing && pacedDue)) {
@@ -1842,26 +2133,30 @@ function tick(now) {
         lastRenderAtMs = now;
       }
     }
-    frame = requestAnimationFrame(tick);
+    scheduleNextFrame(true);
     return;
   }
   reviewRafPrevNow = null;
   const stepInfo = simClock.advance(now);
   const frameSource = pollFrameSource();
   let s = sim.getState();
+  if (!currSimState || !prevSimState) syncVisualStateSnap(s);
   let displayInput;
   let renderDt = stepInfo.renderDt;
   if (frameSource.didReset) {
     renderDt = 0;
     displayInput = buildTickInput(frameSource, 0);
+    syncVisualStateSnap(s);
   } else if (stepInfo.steps > 0) {
     for (let i = 0; i < stepInfo.steps; i++) {
+      prevSimState = currSimState || s;
       const tickIdx = stepInfo.startTick + i;
       displayInput = buildTickInput(frameSource, stepInfo.fixedDt);
       sessionRecorder.recordInput(tickIdx, frameSource.source, displayInput);
       sim.setInput(displayInput);
       sim.step(stepInfo.fixedDt);
       s = sim.getState();
+      currSimState = s;
       lesson.step(s, stepInfo.fixedDt);
     }
     sessionRecorder.setTotalTicks(simClock.tickIndex);
@@ -1882,98 +2177,150 @@ function tick(now) {
     lastDisplay = now;
   }
   renderDtAcc = Math.min(0.1, renderDtAcc + renderDt);
-  const fpsCap = Number(elements.simFpsLimit?.value ?? 120) || 0;
-  const minRenderGapMs = fpsCap > 0 ? (1000 / fpsCap) - 0.65 : 0;
-  const shouldRender = frameSource.didReset || stepInfo.steps > 0 || fpsCap <= 0 || lastRenderAtMs === 0 || (now - lastRenderAtMs) >= minRenderGapMs;
+  const fpsCap = getEffectiveFpsCap();
+  const minRenderGapMs = fpsCap > 0 ? Math.max(0, (1000 / fpsCap) - 0.5) : 0;
+  const elapsedSinceRenderMs = lastRenderAtMs === 0 ? Infinity : (now - lastRenderAtMs);
+  const shouldRender = frameSource.didReset || fpsCap <= 0 || lastRenderAtMs === 0 || elapsedSinceRenderMs >= minRenderGapMs || (fpsCap >= 60 && stepInfo.steps > 0);
   if (shouldRender) {
-    renderer.render(s, renderDtAcc, { scenarioId: lesson.lesson.id, showStallOverlay: true });
+    const renderState = frameSource.didReset
+      ? s
+      : interpolateVisualState(prevSimState, s, stepInfo.alpha);
+    renderer.render(renderState, renderDtAcc, { scenarioId: lesson.lesson.id, showStallOverlay: true });
     audio.update(s, { cameraMode: camera });
     lastRenderAtMs = now;
     renderDtAcc = 0;
   }
-  if (now - lastDisplay >= 80) { drawReadouts(s, displayInput); lastDisplay = now; }
-  frame = requestAnimationFrame(tick);
+  if (now - lastDisplay >= 33) { drawReadouts(s, displayInput); lastDisplay = now; }
+  const waitMs = (!shouldRender && fpsCap > 0 && Number.isFinite(elapsedSinceRenderMs)) ? Math.max(0, minRenderGapMs - elapsedSinceRenderMs) : 0;
+  scheduleNextFrame(false, waitMs);
 }
+
+function createAndConfigureRenderer(powerPref = gpuPrefVal) {
+  const r = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas, { powerPreference: powerPref });
+  r.setOnRteDataReady(() => {
+    if (renderer?.getMap?.() !== 'rte_kulliyesi') return;
+    const manifest = renderer.getRteMapDataDescriptor?.();
+    const bundle = renderer.getRtePhysicsDataBundle?.();
+    if (manifest && bundle) {
+      let actualSha = '';
+      try {
+        actualSha = computeRtePhysicsDataSha256({
+          dataVersion: manifest.dataVersion,
+          meta: bundle.meta,
+          heights: bundle.heights,
+          colliders: bundle.colliders,
+        });
+      } catch (err) {
+        actualSha = `error:${err?.message || err}`;
+      }
+      const expectedSha = String(manifest.physicsDataSha256).toLowerCase();
+      if (actualSha !== expectedSha) {
+        renderer.setMap('modern');
+        elements.simMap.value = 'modern';
+        try { localStorage.setItem(mapKey, 'modern'); } catch {}
+        syncMapAttribution('modern');
+        syncTerrainContextForMap('modern', { resetToPad: false });
+        setMapNotice(
+          `RTE Külliyesi veri bütünlüğü uyuşmazlığı (SHA-256 beklenen ${expectedSha.slice(0, 12)}…, ` +
+          `bulunan ${actualSha.slice(0, 12)}…). Varsayılan haritaya dönüldü; yeniden üretin: ` +
+          `python scripts/build_rte_campus.py && python scripts/build_rte_details.py`
+        );
+        return;
+      }
+    }
+    syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true });
+  });
+  r.setOnRteDataError((msg) => {
+    if (elements.simMap.value !== 'rte_kulliyesi') return;
+    elements.simMap.value = 'modern';
+    try { localStorage.setItem(mapKey, 'modern'); } catch {}
+    syncMapAttribution('modern');
+    syncTerrainContextForMap('modern', { resetToPad: false });
+    setMapNotice(msg);
+  });
+  show('simGpu', r.glAvailable ? r.gpuName : 'WebGL2 kullanılamıyor');
+  r.setMap(elements.simMap.value);
+  syncMapAttribution(elements.simMap.value);
+  syncTerrainContextForMap(elements.simMap.value, { resetToPad: false });
+  r.setGraphicsQuality(elements.simGraphics.value);
+  r.setTextureEnabled(elements.simTextureEnabled ? elements.simTextureEnabled.checked : true);
+  r.setShadowsEnabled(elements.simShadowsEnabled ? elements.simShadowsEnabled.checked : true);
+  r.setPbrNormalEnabled(elements.simPbrNormalEnabled ? elements.simPbrNormalEnabled.checked : true);
+  r.setSssEnabled(elements.simSssEnabled ? elements.simSssEnabled.checked : true);
+  r.setPlanarReflectionEnabled(elements.simPlanarReflectionEnabled ? elements.simPlanarReflectionEnabled.checked : true);
+  r.setCausticsEnabled(elements.simCausticsEnabled ? elements.simCausticsEnabled.checked : true);
+  r.setVolumetricFogEnabled(elements.simVolumetricFogEnabled ? elements.simVolumetricFogEnabled.checked : true);
+  if (elements.simVolFogSteps) r.setVolumetricFogConfig({ steps: Number(elements.simVolFogSteps.value) || 12 });
+  if (elements.simShadowRes) r.setShadowConfig({ resolution: Number(elements.simShadowRes.value) || 2048 });
+  r.setBloomEnabled(elements.simBloomEnabled ? elements.simBloomEnabled.checked : true);
+  r.setFxaaEnabled(elements.simFxaaEnabled ? elements.simFxaaEnabled.checked : true);
+  r.setFlareTestEnabled(elements.simFlareTestEnabled ? elements.simFlareTestEnabled.checked : false);
+  r.setCampusPropsEnabled(elements.simCampusPropsEnabled ? elements.simCampusPropsEnabled.checked : true);
+  r.setCampusLabelsEnabled(elements.simCampusLabelsEnabled ? elements.simCampusLabelsEnabled.checked : false);
+  r.setPerfOverlayEnabled(elements.simPerfOverlayEnabled ? elements.simPerfOverlayEnabled.checked : false);
+  if (elements.simRteTimeOfDay) r.setRteTimeOfDay(elements.simRteTimeOfDay.value);
+  if (elements.simReducedMotion) r.setReducedMotion(elements.simReducedMotion.checked);
+  r.setVisualEnvironment({
+    weather: elements.simVisualWeather?.value || 'clear',
+    wetness: Math.max(0, Math.min(1, (+elements.simWetness?.value || 0) / 100)),
+  });
+  r.setAircraftGeometry(sim.getAircraftParams());
+  r.setCameraMode(camera);
+  return r;
+}
+
+function applyGpuPreference(pref) {
+  const next = VALID_GPU_PREFS.has(pref) ? pref : 'high-performance';
+  gpuPrefVal = next;
+  if (elements.simGpuPref) elements.simGpuPref.value = next;
+  try { localStorage.setItem(gpuPrefKey, next); } catch {}
+  if (renderer) {
+    const oldCanvas = elements.simGlCanvas;
+    renderer.dispose();
+    renderer = null;
+    if (oldCanvas && oldCanvas.parentNode) {
+      const freshCanvas = document.createElement('canvas');
+      freshCanvas.id = 'simGlCanvas';
+      freshCanvas.setAttribute('aria-label', oldCanvas.getAttribute('aria-label') || 'Üç boyutlu uçuş sahnesi');
+      oldCanvas.parentNode.replaceChild(freshCanvas, oldCanvas);
+      elements.simGlCanvas = freshCanvas;
+    }
+    renderer = createAndConfigureRenderer(next);
+    applyResolutionPreset(resolutionPresetVal);
+    if (lesson) renderer.setScenarioObjects(lesson.objects());
+    renderer.resize();
+    syncVisualStateSnap(sim.getState());
+    lastRenderAtMs = 0;
+  }
+  return next;
+}
+
+if (elements.simGpuPref) {
+  elements.simGpuPref.onchange = () => {
+    applyGpuPreference(elements.simGpuPref.value);
+    stage.focus({ preventScroll: true });
+  };
+}
+
 function syncLoop() {
   audio.setActive(active && !document.hidden).catch(() => {});
-  cancelAnimationFrame(frame);
+  cancelScheduledFrame();
   if (!active || document.hidden) sessionRecorder.recordPause(simClock.tickIndex, document.hidden ? 'hidden' : 'tab_inactive');
   simClock.pause(); held.clear();
+  syncVisualStateSnap(sim.getState());
   lastRenderAtMs = 0; renderDtAcc = 0;
   if (!active || document.hidden) { gamepad.reset(); usbRc.reset(); return; }
   if (!renderer) {
-    renderer = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas);
-    renderer.setOnRteDataReady(() => {
-      if (renderer?.getMap?.() !== 'rte_kulliyesi') return;
-      const manifest = renderer.getRteMapDataDescriptor?.();
-      const bundle = renderer.getRtePhysicsDataBundle?.();
-      if (manifest && bundle) {
-        let actualSha = '';
-        try {
-          actualSha = computeRtePhysicsDataSha256({
-            dataVersion: manifest.dataVersion,
-            meta: bundle.meta,
-            heights: bundle.heights,
-            colliders: bundle.colliders,
-          });
-        } catch (err) {
-          actualSha = `error:${err?.message || err}`;
-        }
-        const expectedSha = String(manifest.physicsDataSha256).toLowerCase();
-        if (actualSha !== expectedSha) {
-          renderer.setMap('modern');
-          elements.simMap.value = 'modern';
-          try { localStorage.setItem(mapKey, 'modern'); } catch {}
-          syncMapAttribution('modern');
-          syncTerrainContextForMap('modern', { resetToPad: false });
-          setMapNotice(
-            `RTE Külliyesi veri bütünlüğü uyuşmazlığı (SHA-256 beklenen ${expectedSha.slice(0, 12)}…, ` +
-            `bulunan ${actualSha.slice(0, 12)}…). Varsayılan haritaya dönüldü; yeniden üretin: ` +
-            `python scripts/build_rte_campus.py && python scripts/build_rte_details.py`
-          );
-          return;
-        }
-      }
-      syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true });
-    });
-    renderer.setOnRteDataError((msg) => {
-      if (elements.simMap.value !== 'rte_kulliyesi') return;
-      elements.simMap.value = 'modern';
-      try { localStorage.setItem(mapKey, 'modern'); } catch {}
-      syncMapAttribution('modern');
-      syncTerrainContextForMap('modern', { resetToPad: false });
-      setMapNotice(msg);
-    });
-    show('simGpu', renderer.glAvailable ? renderer.gpuName : 'WebGL2 kullanılamıyor');
-    renderer.setMap(elements.simMap.value);
-    syncMapAttribution(elements.simMap.value);
-    syncTerrainContextForMap(elements.simMap.value, { resetToPad: false });
-    renderer.setGraphicsQuality(elements.simGraphics.value);
-    renderer.setTextureEnabled(elements.simTextureEnabled ? elements.simTextureEnabled.checked : true);
-    renderer.setShadowsEnabled(elements.simShadowsEnabled ? elements.simShadowsEnabled.checked : true);
-    renderer.setPbrNormalEnabled(elements.simPbrNormalEnabled ? elements.simPbrNormalEnabled.checked : true);
-    renderer.setSssEnabled(elements.simSssEnabled ? elements.simSssEnabled.checked : true);
-    renderer.setPlanarReflectionEnabled(elements.simPlanarReflectionEnabled ? elements.simPlanarReflectionEnabled.checked : true);
-    renderer.setCausticsEnabled(elements.simCausticsEnabled ? elements.simCausticsEnabled.checked : true);
-    renderer.setVolumetricFogEnabled(elements.simVolumetricFogEnabled ? elements.simVolumetricFogEnabled.checked : true);
-    if (elements.simVolFogSteps) renderer.setVolumetricFogConfig({ steps: Number(elements.simVolFogSteps.value) || 16 });
-    if (elements.simShadowRes) renderer.setShadowConfig({ resolution: Number(elements.simShadowRes.value) || 2048 });
-    renderer.setBloomEnabled(elements.simBloomEnabled ? elements.simBloomEnabled.checked : true);
-    renderer.setFxaaEnabled(elements.simFxaaEnabled ? elements.simFxaaEnabled.checked : true);
-    renderer.setFlareTestEnabled(elements.simFlareTestEnabled ? elements.simFlareTestEnabled.checked : false);
-    renderer.setCampusPropsEnabled(elements.simCampusPropsEnabled ? elements.simCampusPropsEnabled.checked : true);
-    renderer.setCampusLabelsEnabled(elements.simCampusLabelsEnabled ? elements.simCampusLabelsEnabled.checked : false);
-    renderer.setPerfOverlayEnabled(elements.simPerfOverlayEnabled ? elements.simPerfOverlayEnabled.checked : false);
-    if (elements.simRteTimeOfDay) renderer.setRteTimeOfDay(elements.simRteTimeOfDay.value);
-    renderer.setAircraftGeometry(sim.getAircraftParams());
-    renderer.setCameraMode(camera);
+    renderer = createAndConfigureRenderer(gpuPrefVal);
+    applyResolutionPreset(resolutionPresetVal);
+    if (lesson) renderer.setScenarioObjects(lesson.objects());
   }
   renderer.resize();
-  frame = requestAnimationFrame(tick);
+  scheduleNextFrame(Boolean(displayDebrief.getState().reviewMode));
 }
 new ResizeObserver(() => { if (active) { renderer?.resize(); lastRenderAtMs = 0; } }).observe(stage);
 document.addEventListener('visibilitychange', syncLoop);
-window.addEventListener('pagehide', () => { cancelAnimationFrame(frame); displayDebrief.dispose?.(); audio.dispose?.(); renderer?.dispose(); });
+window.addEventListener('pagehide', () => { cancelScheduledFrame(); displayDebrief.dispose?.(); audio.dispose?.(); renderer?.dispose(); });
 resetFlight();
 window.__supernovaSim = {
   onTelemetry(d) {
@@ -1992,7 +2339,36 @@ window.__supernovaSim = {
     return renderer?.getVisualEnvironment?.();
   },
   setDiagnosticMode(mode) { return renderer?.setDiagnosticMode?.(mode); },
-  setRenderScale(scale) { const r = renderer?.setRenderScale?.(scale); lastRenderAtMs = 0; return r; },
+  setRenderScale(scale) {
+    renderer?.setResolutionTarget?.(null);
+    const r = renderer?.setRenderScale?.(scale);
+    lastRenderAtMs = 0;
+    return r;
+  },
+  setVsync(mode) {
+    const next = (mode === false || mode === 'off') ? 'off' : 'on';
+    vsyncMode = next;
+    if (elements.simVsync) elements.simVsync.value = next;
+    try { localStorage.setItem(vsyncKey, next); } catch {}
+    lastRenderAtMs = 0;
+    syncLoop();
+    return next;
+  },
+  getVsync() { return vsyncMode; },
+  setFpsLimit(fps) {
+    const raw = String(Number(fps) || 0);
+    const next = VALID_FPS_LIMITS.has(raw) ? raw : '0';
+    fpsLimitVal = next;
+    if (elements.simFpsLimit) elements.simFpsLimit.value = next;
+    try { localStorage.setItem(fpsLimitKey, next); } catch {}
+    lastRenderAtMs = 0;
+    return Number(next);
+  },
+  getFpsLimit() { return getEffectiveFpsCap(); },
+  setGpuPreference(pref) { return applyGpuPreference(pref); },
+  getGpuPreference() { return gpuPrefVal; },
+  setResolutionPreset(preset) { return applyResolutionPreset(preset); },
+  getResolutionPreset() { return resolutionPresetVal; },
   setTextureEnabled(enabled) {
     const val = Boolean(enabled);
     if (elements.simTextureEnabled) elements.simTextureEnabled.checked = val;
@@ -2137,6 +2513,10 @@ window.__supernovaSim = {
       camera,
       map: elements.simMap.value,
       graphics: elements.simGraphics.value,
+      vsync: vsyncMode,
+      fpsLimit: getEffectiveFpsCap(),
+      gpuPreference: gpuPrefVal,
+      resolutionPreset: resolutionPresetVal,
       review: displayDebrief.getState(),
       renderer: renderer?.getMetrics?.() || null,
     };

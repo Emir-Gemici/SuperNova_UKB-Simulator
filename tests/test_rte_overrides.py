@@ -159,6 +159,150 @@ class TestRteOverridesF2(unittest.TestCase):
         self.assertEqual(by_id["w1315895026"]["heightSource"], "levels_x3.8")
         self.assertEqual(by_id["w1316170946"]["heightSource"], "levels_x3.8")
 
+    def test_live_campus_new_presets_mosque_cranes_and_budget(self) -> None:
+        data_dir = ROOT_DIR / "maps" / "rte_kulliyesi"
+        col_path = data_dir / "campus_colliders.json"
+        if not col_path.is_file():
+            self.skipTest("local campus_colliders.json not present")
+        col = json.loads(col_path.read_text(encoding="utf-8"))
+        by_id = {b["id"]: b for b in col["buildings"]}
+
+        # ADMIN_GLASS strictly reserved for Merkezi Yemekhane & Kütüphane (r18072762, 15.2 m)
+        admin_ids = [b["id"] for b in col["buildings"] if b["preset"] == "ADMIN_GLASS"]
+        self.assertEqual(admin_ids, ["r18072762"])
+        self.assertAlmostEqual(by_id["r18072762"]["heightM"], 15.2, places=2)
+
+        # FACULTY_TECH: T1-T4 hosts and paired roof wings
+        for tid in ("w1041524152", "w1317068723", "w1041524136", "w1317068721",
+                    "w1041524137", "w1317068724", "w1041524138", "w1317068722"):
+            self.assertEqual(by_id[tid]["preset"], "FACULTY_TECH", msg=f"{tid} preset mismatch")
+
+        # HANGAR_WORKSHOP: true gabled metal roof (visualTopY > roofY + 2.0), incl. restored İTAM row r18043735
+        for hid in ("r18043735_2", "r18043735_1", "r18043735", "w1315495925", "w1315495924",
+                    "w1134215292", "w1041524139", "w1041524151",
+                    "w1085198661", "w1134215287", "w1134215295", "w1315895038"):
+            self.assertEqual(by_id[hid]["preset"], "HANGAR_WORKSHOP", msg=f"{hid} preset mismatch")
+            self.assertAlmostEqual(by_id[hid]["heightM"], 9.0, places=2)
+            self.assertGreater(by_id[hid]["visualTopY"], by_id[hid]["roofY"] + 2.5)
+
+        # MTA_HANGAR (verified official TÜBİTAK MTA360 GPS -> TH4 w1315495923, gable-accurate visualTopY = ridgeY)
+        self.assertEqual(by_id["w1315495923"]["preset"], "MTA_HANGAR")
+        self.assertAlmostEqual(by_id["w1315495923"]["heightM"], 9.0, places=2)
+        self.assertAlmostEqual(by_id["w1315495923"]["visualTopY"], by_id["w1315495923"]["roofY"] + 2.0, places=2)
+        self.assertIn("gable", by_id["w1315495923"])
+        self.assertAlmostEqual(by_id["w1315495923"]["gable"]["eaveY"], by_id["w1315495923"]["roofY"], places=2)
+        self.assertAlmostEqual(by_id["w1315495923"]["gable"]["ridgeY"], by_id["w1315495923"]["roofY"] + 2.0, places=2)
+
+        # HEALTH_CHECKER
+        for hid in ("r9495751", "w684465683", "w684465689", "w684465690", "w684465694", "w684465698"):
+            self.assertEqual(by_id[hid]["preset"], "HEALTH_CHECKER", msg=f"{hid} preset mismatch")
+
+        # DORMITORY vs CONSTRUCTION_YURT
+        for did in ("w1300093028", "w1300093029", "w1300093030", "w1300093031", "w1300093032", "w1300093033"):
+            self.assertEqual(by_id[did]["preset"], "DORMITORY", msg=f"{did} preset mismatch")
+            self.assertAlmostEqual(by_id[did]["heightM"], 26.6, places=2)
+        for cid in ("w1300093034", "w1300093035", "w1300093036", "w1300093037",
+                    "w1383856194", "w1383856195", "w1415527482"):
+            self.assertEqual(by_id[cid]["preset"], "CONSTRUCTION_YURT", msg=f"{cid} preset mismatch")
+            self.assertGreaterEqual(by_id[cid]["heightM"], 15.0)
+            self.assertLessEqual(by_id[cid]["heightM"], 23.0)
+
+        # UTILITY shed strips
+        for uid in ("w1454148399", "w1454148400", "w1454148401", "w1454148402", "w1454148403", "w1323583007"):
+            self.assertEqual(by_id[uid]["preset"], "UTILITY", msg=f"{uid} preset mismatch")
+
+        # Külliye Camii inside OSM parcel w1554439698
+        self.assertIn("kulliye_camii_harim", by_id)
+        self.assertIn("kulliye_camii_avlu", by_id)
+        harim = by_id["kulliye_camii_harim"]
+        avlu = by_id["kulliye_camii_avlu"]
+        self.assertEqual(harim["preset"], "MOSQUE")
+        self.assertEqual(avlu["preset"], "MOSQUE")
+        self.assertAlmostEqual(harim["heightM"], 15.0, places=2)
+        self.assertAlmostEqual(avlu["heightM"], 7.5, places=2)
+        self.assertLessEqual(harim["skirtY"], 3.51)
+        self.assertLessEqual(avlu["skirtY"], 3.51)
+        self.assertEqual(len(avlu["inners"]), 1)
+
+        # 4 minarets + dome + şadırvan + tower cranes in obstacles
+        obs = col.get("obstacles") or []
+        minarets = [o for o in obs if o.get("id", "").startswith("kulliye_camii_harim_minaret_")]
+        self.assertEqual(len(minarets), 4)
+        for m in minarets:
+            self.assertGreater(m["maxY"] - harim["baseMaxY"], 52.0)
+        crane_obs = [o for o in obs if o.get("kind") == "tower_crane"]
+        self.assertGreaterEqual(len(crane_obs), 5)
+        crest_obs = [o for o in obs if o.get("kind") == "mta_crest_sign"]
+        self.assertEqual(len(crest_obs), 11)
+        for co in crest_obs:
+            self.assertLessEqual(co["radiusM"], 0.35)
+
+        # towerCranes instance group
+        im = json.loads((data_dir / "campus_instances_manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("towerCranes", im["groups"])
+        self.assertGreaterEqual(im["groups"]["towerCranes"]["count"], 5)
+        self.assertEqual(im["groups"]["towerCranes"]["count"], len(crane_obs))
+
+        # Draw-call budget <= 175 & mtaSignage descriptor checks
+        gm = json.loads((data_dir / "campus_geometry_manifest.json").read_text(encoding="utf-8"))
+        self.assertLessEqual(gm["drawCallCount"], 175)
+        mta_signs = gm.get("mtaSignage") or []
+        self.assertGreaterEqual(len(mta_signs), 6)
+        sign_ids = {s["id"] for s in mta_signs}
+        for req_sid in ("roof_ne", "roof_sw", "crest_ne", "crest_sw", "facade_ne", "gable_nw", "gable_se"):
+            self.assertIn(req_sid, sign_ids, msg=f"Missing MTA signage quad: {req_sid}")
+        mta_cx = sum(p[0] for p in by_id["w1315495923"]["outer"]) / len(by_id["w1315495923"]["outer"])
+        mta_cz = sum(p[1] for p in by_id["w1315495923"]["outer"]) / len(by_id["w1315495923"]["outer"])
+        for s in mta_signs:
+            sx, _, sz = s["center"]
+            self.assertLessEqual(((sx - mta_cx) ** 2 + (sz - mta_cz) ** 2) ** 0.5, 35.0, msg=f"Sign {s['id']} too far from TH4")
+
+        code_signs = gm.get("buildingCodeSigns") or []
+        present_codes = {s["code"] for s in code_signs}
+        for req_code in (
+            "T1", "T2", "T3", "T4",
+            "M1", "M2", "M3", "M4", "M5",
+            "TH1", "TH2", "TH3", "TH5",
+            "MH1", "MH2", "MH3",
+            "A1", "A2", "A3", "A4", "A5",
+            "K1", "K2", "I1", "I2", "S1", "B1",
+            "İTAM", "NBUAM", "YEMEKHANE",
+        ):
+            self.assertIn(req_code, present_codes, msg=f"Missing building code sign: {req_code}")
+
+        # Required landmarks
+        lm = json.loads((data_dir / "campus_landmarks.json").read_text(encoding="utf-8"))["landmarks"]
+        lm_names = {x["name"] for x in lm}
+        for req_name in (
+            "Külliye Camii (İnşaat)",
+            "Millî Teknoloji Atölyesi (TH4)",
+            "Teknoloji Hangarları (TH3)",
+            "İTAM (İstanbul Tekstil Araştırmaları Merkezi)",
+            "Merkezi Yemekhane & Kütüphane",
+            "Yurt İnşaatı (KYK)",
+            "Teknoloji Fakültesi (T1–T4)",
+            "Mühendislik Fakültesi (M1–M5)",
+        ):
+            self.assertIn(req_name, lm_names, msg=f"Missing required landmark: {req_name}")
+
+        # Verify data_manifest.json exists and matches campus_colliders.json building count
+        dm = json.loads((data_dir / "data_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(dm["buildingCount"], len(col["buildings"]))
+        self.assertEqual(dm["obstacleCount"], len(obs))
+
+    def test_injected_buildings_validation_rejects_missing_source(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "overrides.json").write_text(json.dumps({
+                "schema": "supernova.rte_overrides",
+                "schemaVersion": 1,
+                "mapId": "RTE_KULLIYESI",
+                "injectedBuildings": [{"id": "bad_inj", "centerXZ": [0, 0], "lengthAlongQiblaM": 20, "widthM": 20, "heightM": 10}],
+                "buildings": {},
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                brc.load_injected_buildings(tmp)
+
 
 if __name__ == "__main__":
     unittest.main()

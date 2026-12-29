@@ -153,6 +153,7 @@ def _push_cylinder_or_cone(
     segs: int,
     col: tuple[float, float, float],
     cap_top: bool = True,
+    smooth: bool = True,
 ) -> None:
     dr = r0 - r1
     dy = y1 - y0
@@ -164,16 +165,23 @@ def _push_cylinder_or_cone(
         a1 = ((i + 1) / segs) * math.tau
         c0, s0 = math.cos(a0), math.sin(a0)
         c1, s1 = math.cos(a1), math.sin(a1)
-        cm, sm = math.cos(0.5 * (a0 + a1)), math.sin(0.5 * (a0 + a1))
-        exp_n = (cm * nr_slope, ny_slope, sm * nr_slope)
         p00 = (cx + c0 * r0, y0, cz + s0 * r0)
         p10 = (cx + c1 * r0, y0, cz + s1 * r0)
         p11 = (cx + c1 * r1, y1, cz + s1 * r1)
         p01 = (cx + c0 * r1, y1, cz + s0 * r1)
         u0, u1 = i / segs, (i + 1) / segs
-        bkt.push_tri_checked(p00, p10, p11, (u0, 0.0), (u1, 0.0), (u1, 1.0), col, exp_n)
-        if r1 > 1e-4:
-            bkt.push_tri_checked(p00, p11, p01, (u0, 0.0), (u1, 1.0), (u0, 1.0), col, exp_n)
+        if smooth:
+            n0 = (c0 * nr_slope, ny_slope, s0 * nr_slope)
+            n1 = (c1 * nr_slope, ny_slope, s1 * nr_slope)
+            bkt.push_tri_smooth(p00, p10, p11, n0, n1, n1, (u0, 0.0), (u1, 0.0), (u1, 1.0), col)
+            if r1 > 1e-4:
+                bkt.push_tri_smooth(p00, p11, p01, n0, n1, n0, (u0, 0.0), (u1, 1.0), (u0, 1.0), col)
+        else:
+            cm, sm = math.cos(0.5 * (a0 + a1)), math.sin(0.5 * (a0 + a1))
+            exp_n = (cm * nr_slope, ny_slope, sm * nr_slope)
+            bkt.push_tri_checked(p00, p10, p11, (u0, 0.0), (u1, 0.0), (u1, 1.0), col, exp_n)
+            if r1 > 1e-4:
+                bkt.push_tri_checked(p00, p11, p01, (u0, 0.0), (u1, 1.0), (u0, 1.0), col, exp_n)
         if cap_top and r1 > 1e-4:
             bkt.push_tri_checked(
                 (cx, y1, cz), p01, p11,
@@ -191,6 +199,16 @@ def _push_hemisphere_dome(
     col: tuple[float, float, float],
     height_scale: float = 0.85,
 ) -> None:
+    def _dome_normal(phi: float, ang: float) -> tuple[float, float, float]:
+        # Exact outward normal for oblate ellipsoid (r = cos(phi)*R, y = sin(phi)*R*height_scale)
+        cp = math.cos(phi)
+        sp = math.sin(phi)
+        nx = cp * math.cos(ang) * height_scale
+        nz = cp * math.sin(ang) * height_scale
+        ny = sp
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+        return (nx / nl, ny / nl, nz / nl)
+
     for st in range(stacks):
         phi0 = (st / stacks) * (math.pi * 0.5)
         phi1 = ((st + 1) / stacks) * (math.pi * 0.5)
@@ -201,16 +219,17 @@ def _push_hemisphere_dome(
             a1 = ((sl + 1) / slices) * math.tau
             c0, s0 = math.cos(a0), math.sin(a0)
             c1, s1 = math.cos(a1), math.sin(a1)
-            am = 0.5 * (a0 + a1)
-            pm = 0.5 * (phi0 + phi1)
-            exp_n = (math.cos(pm) * math.cos(am), math.sin(pm), math.cos(pm) * math.sin(am))
             p00 = (cx + c0 * r0, y0, cz + s0 * r0)
             p10 = (cx + c1 * r0, y0, cz + s1 * r0)
             p11 = (cx + c1 * r1, y1, cz + s1 * r1)
             p01 = (cx + c0 * r1, y1, cz + s0 * r1)
-            bkt.push_tri_checked(p00, p10, p11, (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), col, exp_n)
+            n00 = _dome_normal(phi0, a0)
+            n10 = _dome_normal(phi0, a1)
+            n11 = _dome_normal(phi1, a1)
+            n01 = _dome_normal(phi1, a0)
+            bkt.push_tri_smooth(p00, p10, p11, n00, n10, n11, (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), col)
             if r1 > 1e-4:
-                bkt.push_tri_checked(p00, p11, p01, (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), col, exp_n)
+                bkt.push_tri_smooth(p00, p11, p01, n00, n11, n01, (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), col)
 
 
 def build_obstacle_spatial_hash(
@@ -258,7 +277,103 @@ def build_mosque_silhouettes(
         ux, uz = math.cos(theta), math.sin(theta)
         vx, vz = -uz, ux
 
-        # Kasnak drum + main dome + alem finial
+        # Monumental Külliye Camii (injected inside real OSM parcel w1554439698)
+        role = str(b.get("role") or "STANDARD")
+        if role == "MOSQUE_AVLU":
+            # Open courtyard arcade: central octagonal şadırvan inside hole + 4 low corner portico cupolas
+            inner_rings = b.get("inners") or []
+            if inner_rings:
+                ir = ensure_upward_outer(clean_ring(inner_rings[0]))
+                scx = sum(p[0] for p in ir) / len(ir)
+                scz = sum(p[1] for p in ir) / len(ir)
+                sy0 = float(b["baseMaxY"])
+                _push_cylinder_or_cone(bkt, scx, sy0 - 0.5, sy0 + 1.1, scz, 3.4, 3.2, 8, stone_trim, smooth=False)
+                _push_cylinder_or_cone(bkt, scx, sy0 + 1.1, sy0 + 4.0, scz, 3.0, 2.9, 8, stone_light, smooth=False)
+                _push_hemisphere_dome(bkt, scx, sy0 + 4.0, scz, 3.7, 8, 20, lead_dome, height_scale=0.68)
+                _push_cylinder_or_cone(bkt, scx, sy0 + 6.5, sy0 + 7.5, scz, 0.14, 0.04, 8, gold_finial, cap_top=False)
+                obstacles.append({
+                    "id": f"{b.get('id')}_sadirvan",
+                    "kind": "mosque_sadirvan",
+                    "name": "Şadırvan",
+                    "x": round(scx, 3),
+                    "z": round(scz, 3),
+                    "radiusM": 3.4,
+                    "minY": round(sy0 - 0.5, 3),
+                    "maxY": round(sy0 + 7.5, 3),
+                })
+            for su in (-0.36 * len_u, 0.36 * len_u):
+                for sv in (-0.38 * len_v, 0.38 * len_v):
+                    px = cx + ux * su + vx * sv
+                    pz = cz + uz * su + vz * sv
+                    _push_hemisphere_dome(bkt, px, roof_y + 0.15, pz, 2.6, 8, 18, lead_dome, height_scale=0.72)
+            continue
+
+        if role == "MOSQUE_HARIM":
+            # Monumental Ottoman-Seljuk main dome (R=12.5 m) on tall windowed drum + 4 semi-domes + 4 corner cupolas + 4x 54 m minarets
+            drum_r = 12.5
+            drum_h = 4.2
+            _push_cylinder_or_cone(bkt, cx, roof_y, roof_y + drum_h, cz, drum_r, drum_r * 0.985, 40, stone_light)
+            _push_cylinder_or_cone(bkt, cx, roof_y + drum_h - 0.35, roof_y + drum_h + 0.15, cz, drum_r * 1.01, drum_r * 1.01, 40, stone_trim)
+            _push_hemisphere_dome(bkt, cx, roof_y + drum_h, cz, drum_r * 0.985, 14, 40, lead_dome, height_scale=0.84)
+            apex_y = roof_y + drum_h + drum_r * 0.985 * 0.84
+            _push_cylinder_or_cone(bkt, cx, apex_y, apex_y + 3.2, cz, 0.24, 0.06, 12, gold_finial, cap_top=False)
+            obstacles.append({
+                "id": f"{b.get('id')}_dome",
+                "kind": "mosque_dome",
+                "name": str(b.get("name") or "Külliye Camii Kubbesi"),
+                "x": round(cx, 3),
+                "z": round(cz, 3),
+                "radiusM": round(drum_r, 3),
+                "minY": round(roof_y, 3),
+                "maxY": round(apex_y + 3.2, 3),
+            })
+            # 4 stepped semi-domes (front/back/left/right)
+            semi_r = 6.2
+            for dx_s, dz_s in ((ux, uz), (-ux, -uz), (vx, vz), (-vx, -vz)):
+                sx = cx + dx_s * 10.6
+                sz = cz + dz_s * 10.6
+                _push_hemisphere_dome(bkt, sx, roof_y + 0.35, sz, semi_r, 10, 24, lead_dome, height_scale=0.72)
+            # 4 smaller corner cupolas
+            for su in (-1.0, 1.0):
+                for sv in (-1.0, 1.0):
+                    px = cx + ux * (su * 12.2) + vx * (sv * 15.8)
+                    pz = cz + uz * (su * 12.2) + vz * (sv * 15.8)
+                    _push_hemisphere_dome(bkt, px, roof_y + 0.25, pz, 3.2, 8, 18, lead_dome, height_scale=0.78)
+            # 4 slender 54 m limestone minarets with double şerefeler + conical lead caps + colliders
+            # Orient corner offsets strictly relative to OBB axes (half_u ~ 27 m width, half_v ~ 20 m depth)
+            min_total_h = 54.0
+            cap_h = 8.8
+            finial_h = 2.0
+            base_ground_y = float(b["baseMaxY"])
+            min_top_y = base_ground_y + min_total_h - cap_h - finial_h
+            u_off = max(len_u * 0.5 - 2.3, 12.0)
+            v_off = max(len_v * 0.5 - 2.3, 12.0)
+            r_base, r_shaft = 1.65, 1.15
+            for idx_m, (su, sv) in enumerate(((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))):
+                mx = cx + ux * (su * u_off) + vx * (sv * v_off)
+                mz = cz + uz * (su * u_off) + vz * (sv * v_off)
+                _push_cylinder_or_cone(bkt, mx, base_min_y, roof_y + 3.2, mz, r_base, r_base * 0.86, 16, stone_trim)
+                _push_cylinder_or_cone(bkt, mx, roof_y + 3.2, min_top_y, mz, r_shaft, r_shaft * 0.78, 20, stone_light)
+                for frac in (0.48, 0.79):
+                    sy = roof_y + 3.2 + (min_top_y - (roof_y + 3.2)) * frac
+                    _push_cylinder_or_cone(bkt, mx, sy - 0.35, sy + 0.45, mz, r_shaft * 1.38, r_shaft * 1.48, 20, stone_trim)
+                    mosque_lights.append([round(mx, 3), round(sy + 0.65, 3), round(mz, 3), 0.0, 1.0, 0.0])
+                _push_cylinder_or_cone(bkt, mx, min_top_y, min_top_y + cap_h, mz, r_shaft * 0.84, 0.07, 20, lead_dome, cap_top=False)
+                _push_cylinder_or_cone(bkt, mx, min_top_y + cap_h, min_top_y + cap_h + finial_h, mz, 0.14, 0.04, 12, gold_finial, cap_top=False)
+                beacons.append([round(mx, 3), round(min_top_y + cap_h + finial_h + 0.25, 3), round(mz, 3), 0.0, 1.0, 1.0])
+                obstacles.append({
+                    "id": f"{b.get('id')}_minaret_{idx_m + 1}",
+                    "kind": "mosque_minaret",
+                    "name": f"Külliye Camii Minaresi {idx_m + 1}",
+                    "x": round(mx, 3),
+                    "z": round(mz, 3),
+                    "radiusM": round(max(r_base, r_shaft * 1.15), 3),
+                    "minY": round(base_min_y, 3),
+                    "maxY": round(min_top_y + cap_h + finial_h, 3),
+                })
+            continue
+
+        # Kasnak drum + main dome + alem finial (standard OSM mosques & Mescit)
         h_m = float(b["heightM"])
         is_small_mescit = h_m <= 10.5 or span < 14.0
         drum_r = min(span * 0.34, 5.2 if is_small_mescit else 11.5)
@@ -357,8 +472,10 @@ def build_campus_instances(
     takeoff_pad: dict[str, Any] | None,
     seed: int = 20260911,
     ortho_arr: np.ndarray | None = None,
+    roof_sign_centers: list[tuple[float, float]] | None = None,
 ) -> dict[str, list[list[float]]]:
     rng = random.Random(seed)
+    roof_sign_centers = roof_sign_centers or []
     roads = campus_osm.get("roads", [])
     pitches = campus_osm.get("pitches", [])
     parkings = campus_osm.get("parking", [])
@@ -382,6 +499,7 @@ def build_campus_instances(
         "flagpoles": [],
         "beacons": [],
         "gateCanopies": [],
+        "towerCranes": [],
     }
 
     # Spatial hash for O(1) organic Poisson spacing checks
@@ -622,7 +740,7 @@ def build_campus_instances(
         placed_solar_here = 0
         if (
             b.get("inMainCampus") is True
-            and preset == "FACULTY_MODERN"
+            and preset in ("FACULTY_MODERN", "FACULTY_TECH")
             and is_eng_or_tech
             and area_est >= 400.0
             and len(groups["solarRacks"]) < max_solar_racks
@@ -641,13 +759,14 @@ def build_campus_instances(
                     if (
                         point_in_polygon_with_holes(px, pz, outer, inners)
                         and _min_dist_to_ring_edges(px, pz, outer, inners) >= 5.2
+                        and not any(math.hypot(px - sx, pz - sz) < 8.0 for (sx, sz) in roof_sign_centers)
                     ):
                         groups["solarRacks"].append([round(px, 3), round(deck_y + 0.04, 3), round(pz, 3), round(theta, 3), 1.0, 0.0])
                         placed_solar_here += 1
                     dv += dv_step
                 du += du_step
 
-        if placed_solar_here == 0 and preset in ("FACULTY_MODERN", "ADMIN_GLASS", "SPORTS") and len_u > 14.0 and len_v > 10.0:
+        if placed_solar_here == 0 and preset in ("FACULTY_MODERN", "FACULTY_TECH", "ADMIN_GLASS", "SPORTS") and len_u > 14.0 and len_v > 10.0:
             ux, uz = math.cos(theta), math.sin(theta)
             vx, vz = -uz, ux
             for du in (-0.28 * len_u, 0.0, 0.28 * len_u):
@@ -657,13 +776,15 @@ def build_campus_instances(
                     if (
                         point_in_polygon_with_holes(px, pz, outer, inners)
                         and _min_dist_to_ring_edges(px, pz, outer, inners) >= 3.8
+                        and not any(math.hypot(px - sx, pz - sz) < 8.0 for (sx, sz) in roof_sign_centers)
                     ):
                         target = "skylights" if abs(du) < 1e-3 and preset == "ADMIN_GLASS" else "hvac"
                         groups[target].append([round(px, 3), round(deck_y, 3), round(pz, 3), round(theta, 3), 1.0, float(rng.randrange(2))])
         if h_m >= 18.0:
-            # Corner/apex blinking red aviation warning beacons
+            # Corner/apex blinking red aviation warning beacons seated flush on parapet/roof
             bx, bz = outer[0][0], outer[0][1]
-            groups["beacons"].append([round(bx, 3), round(roof_y + 0.65, 3), round(bz, 3), 0.0, 1.0, 0.0])
+            beacon_y = (roof_y + 0.52) if preset in ("HEALTH_CHECKER", "DORMITORY") else deck_y
+            groups["beacons"].append([round(bx, 3), round(beacon_y, 3), round(bz, 3), 0.0, 1.0, 0.0])
 
     # 5) Low-poly parked cars inside real parking polygons (clear of takeoff corridor)
     for feat in parkings:
@@ -704,6 +825,56 @@ def build_campus_instances(
             gx, gz = float(lm["x"]), float(lm["z"])
             groups["gateCanopies"].append([round(gx, 3), round(terrain.get_height(gx, gz), 3), round(gz, 3), 0.0, 1.0, 0.0])
 
+    # 7) Tower cranes beside active CONSTRUCTION_YURT clusters and Külliye Camii (w1554439698)
+    crane_anchors: list[tuple[str, float, float, float]] = []  # (label, x, z, preferred_scale)
+    crane_by_id: dict[str, dict[str, Any]] = {str(b.get("id") or ""): b for b in colliders.get("buildings", [])}
+
+    def _place_crane_near(bld: dict[str, Any], prefer_dx: float, prefer_dz: float, yaw_deg: float, scale: float, variant: float) -> bool:
+        bx = 0.5 * (float(bld["minX"]) + float(bld["maxX"]))
+        bz = 0.5 * (float(bld["minZ"]) + float(bld["maxZ"]))
+        half_span = 0.5 * max(float(bld["maxX"]) - float(bld["minX"]), float(bld["maxZ"]) - float(bld["minZ"]))
+        base_ang = math.atan2(prefer_dz, prefer_dx)
+        for ang_off in (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 125.0, -125.0, 155.0, -155.0, 180.0):
+            ang = base_ang + math.radians(ang_off)
+            ux, uz = math.cos(ang), math.sin(ang)
+            for extra in (7.0, 12.0, 18.0, 25.0, 32.0):
+                cx = bx + ux * (half_span + extra)
+                cz = bz + uz * (half_span + extra)
+                cy = terrain.get_height(cx, cz)
+                if _is_near_road(cx, cz, roads, extra_margin_m=4.5):
+                    continue
+                if check_point_collision(colliders, cx, cy + 4.0, cz, pad_m=3.0) is not None:
+                    continue
+                if _is_in_takeoff_corridor(cx, cz, takeoff_pad, half_width_m=20.0, half_len_m=55.0):
+                    continue
+                if any(math.hypot(cx - ox, cz - oz) < 35.0 for (_, ox, oz, _) in crane_anchors):
+                    continue
+                groups["towerCranes"].append([
+                    round(cx, 3), round(cy, 3), round(cz, 3),
+                    round(math.radians(yaw_deg), 3), round(scale, 3), float(variant),
+                ])
+                groups["beacons"].append([round(cx, 3), round(cy + 44.5 * scale, 3), round(cz, 3), 0.0, 1.0, 0.0])
+                crane_anchors.append((str(bld.get("id") or ""), cx, cz, scale))
+                return True
+        return False
+
+    yurt_crane_specs = (
+        ("w1300093034", 1.0, -0.4, 215.0, 1.05, 0.0),
+        ("w1300093036", 0.3, -1.0, 165.0, 1.00, 1.0),
+        ("w1300093037", 0.35, 0.95, 35.0, 0.95, 0.0),
+        ("w1383856194", 0.9, 0.5, 290.0, 1.02, 1.0),
+        ("w1415527482", -0.7, -0.7, 130.0, 1.08, 0.0),
+    )
+    for bid_c, dx_c, dz_c, yaw_c, sc_c, var_c in yurt_crane_specs:
+        bld_c = crane_by_id.get(bid_c)
+        if bld_c is not None:
+            _place_crane_near(bld_c, dx_c, dz_c, yaw_c, sc_c, var_c)
+
+    # 1 hero crane beside Külliye Camii (w1554439698, matching real_9.jpg)
+    harim_bld = crane_by_id.get("kulliye_camii_harim")
+    if harim_bld is not None:
+        _place_crane_near(harim_bld, -0.85, 0.35, 118.0, 1.15, 0.0)
+
     return groups
 
 
@@ -731,15 +902,33 @@ def build_rte_details(data_dir: Path, seed: int = 20260911) -> dict[str, Any]:
             ortho_arr = np.asarray(Image.open(ortho_path).convert("RGB"), dtype=np.float32) / 255.0
 
     mosque_bkt, mosque_lights, mosque_beacons, mosque_obstacles = build_mosque_silhouettes(colliders)
+    roof_sign_centers = [
+        (float(s["center"][0]), float(s["center"][2]))
+        for s in (geom_manifest.get("buildingCodeSigns") or [])
+        if s.get("kind") == "roof" and isinstance(s.get("center"), list) and len(s["center"]) >= 3
+    ]
     inst_groups = build_campus_instances(
         meta, terrain, campus_osm, colliders, landmarks, geom_manifest.get("takeoffPad"),
-        seed=seed, ortho_arr=ortho_arr,
+        seed=seed, ortho_arr=ortho_arr, roof_sign_centers=roof_sign_centers,
     )
     inst_groups["mosqueLights"] = mosque_lights
     inst_groups["beacons"].extend(mosque_beacons)
 
-    # Visual-aligned cylindrical obstacle colliders (mosque domes/minarets, gate canopies, main-campus trees)
+    # Visual-aligned cylindrical obstacle colliders (mosque domes/minarets, MTA rooftop crest sign, tower cranes, gate canopies, main-campus trees)
     obstacles: list[dict[str, Any]] = list(mosque_obstacles)
+    obstacles.extend(geom_manifest.get("mtaCrestObstacles") or [])
+    for ci, tc in enumerate(inst_groups.get("towerCranes", [])):
+        tx, ty, tz, _, tscale = float(tc[0]), float(tc[1]), float(tc[2]), float(tc[3]), float(tc[4])
+        obstacles.append({
+            "id": f"tower_crane_{ci}",
+            "kind": "tower_crane",
+            "name": "Kule Vinç",
+            "x": round(tx, 3),
+            "z": round(tz, 3),
+            "radiusM": 1.45,
+            "minY": round(ty - 0.5, 3),
+            "maxY": round(ty + 44.5 * max(0.5, tscale), 3),
+        })
     for gi, gc in enumerate(inst_groups.get("gateCanopies", [])):
         obstacles.append({
             "id": f"gate_canopy_{gi}",
@@ -869,7 +1058,7 @@ def run_selftest() -> int:
         col = json.loads((tmp / "campus_colliders.json").read_text(encoding="utf-8"))
         im = json.loads((tmp / "campus_instances_manifest.json").read_text(encoding="utf-8"))
         ib = (tmp / "campus_instances.bin").read_bytes()
-        assert "treesConifer" in im["groups"] and "treesPurple" in im["groups"] and "solarRacks" in im["groups"]
+        assert "treesConifer" in im["groups"] and "treesPurple" in im["groups"] and "solarRacks" in im["groups"] and "towerCranes" in im["groups"]
         tg = im["groups"]["trees"]
         tcg = im["groups"]["treesConifer"]
         tpg = im["groups"]["treesPurple"]
@@ -894,7 +1083,10 @@ def run_selftest() -> int:
             p0, p1, p2 = va[t[0], :3], va[t[1], :3], va[t[2], :3]
             fn = np.cross(p1 - p0, p2 - p0)
             fn /= max(float(np.linalg.norm(fn)), 1e-8)
-            assert float(np.dot(fn, va[t[0], 3:6])) > 0.99
+            avg_vn = va[t[0], 3:6] + va[t[1], 3:6] + va[t[2], 3:6]
+            avg_vn /= max(float(np.linalg.norm(avg_vn)), 1e-8)
+            assert float(np.dot(fn, avg_vn)) > 0.85
+            assert float(np.dot(fn, va[t[0], 3:6])) > 0.5
 
         # HVAC must never be placed inside courtyard hole of r1 ([-50..-30, -50..-30])
         hg = im["groups"]["hvac"]

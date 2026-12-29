@@ -158,3 +158,45 @@ class FieldLauncherTests(unittest.TestCase):
         self.assertTrue(any('sim_server.py' in str(arg) for arg in cmds[1]))
         self.assertIn('--app=http://127.0.0.1:8937/', cmds[2])
         self.assertIn('sim_server.py', output.getvalue())
+
+    def test_rtx_browser_flags_default_vsync_on_rtss_and_optional_vsync_off_and_gpu(self):
+        info = dict(port=8765, lan_enabled=False, allow_lan_ukb=False, lan_ips=[])
+
+        # Default launch: ANGLE D3D11 + DirectComposition off for RTSS OSD, high-perf GPU, VSync ON, sandbox intact
+        commands, _ = self.launch([], [info])
+        self.assertEqual(len(commands), 1)
+        browser_cmd = commands[0]
+        self.assertIn('--force-high-performance-gpu', browser_cmd)
+        self.assertIn('--use-gl=angle', browser_cmd)
+        self.assertIn('--enable-webgl', browser_cmd)
+        self.assertIn('--ignore-gpu-blocklist', browser_cmd)
+        if sys.platform.startswith('win'):
+            self.assertIn('--use-angle=d3d11', browser_cmd)
+            self.assertIn('--disable-direct-composition', browser_cmd)
+        for forbidden in ('--disable-gpu-vsync', '--disable-frame-rate-limit', '--no-sandbox', '--disable-gpu-sandbox'):
+            self.assertNotIn(forbidden, browser_cmd)
+
+        # --vsync-off adds VSync-disable flags while keeping Chrome sandbox intact
+        commands_uncapped, _ = self.launch(['--vsync-off'], [info])
+        cmd_off = commands_uncapped[0]
+        self.assertIn('--disable-gpu-vsync', cmd_off)
+        self.assertIn('--disable-frame-rate-limit', cmd_off)
+        self.assertNotIn('--no-sandbox', cmd_off)
+        self.assertNotIn('--disable-gpu-sandbox', cmd_off)
+
+        # --gpu low-power switches GPU forcing flag cleanly
+        commands_lp, _ = self.launch(['--gpu', 'low-power'], [info])
+        cmd_lp = commands_lp[0]
+        self.assertIn('--force-low-power-gpu', cmd_lp)
+        self.assertNotIn('--force-high-performance-gpu', cmd_lp)
+        self.assertNotIn('--disable-gpu-vsync', cmd_lp)
+
+        # --gpu default omits both GPU forcing flags
+        commands_def, _ = self.launch(['--gpu', 'default'], [info])
+        cmd_def = commands_def[0]
+        self.assertNotIn('--force-high-performance-gpu', cmd_def)
+        self.assertNotIn('--force-low-power-gpu', cmd_def)
+
+        # Invalid --gpu choice fails closed
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            sim_rtx.launcher_args(['--gpu', 'invalid-gpu'])
