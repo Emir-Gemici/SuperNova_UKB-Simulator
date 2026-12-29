@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -23,6 +24,8 @@ import {
   extractPlaybackEvents,
   SessionRecorder,
   recomputeFlightSession,
+  computeRtePhysicsDataSha256,
+  createRteTerrainContextFromData,
 } from './sim_session.js';
 
 const SIM_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -841,4 +844,209 @@ test('[Session RTE] mapId is recorded in session metadata; rte_kulliyesi session
   assert.strictEqual(parsedFlat.mapId, 'modern');
   const recomputedFlat = recomputeFlightSession(envFlat);
   assert.strictEqual(JSON.stringify(recomputedFlat.blackbox), JSON.stringify(simFlat.getBlackbox()));
+});
+
+function makeSyntheticRteTerrainFixture() {
+  const gridWidth = 17;
+  const gridHeight = 17;
+  const meta = {
+    gridWidth,
+    gridHeight,
+    boundsLocalM: { xMin: -200, xMax: 200, zMin: -200, zMax: 200 },
+    originLat: 40.94561234,
+    originLon: 29.15239876,
+    originElevM: 100.0625,
+  };
+  const heights = new Float32Array(gridWidth * gridHeight);
+  for (let iy = 0; iy < gridHeight; iy++) {
+    for (let ix = 0; ix < gridWidth; ix++) {
+      // Gentle slope + edge-case values near 0.0625
+      heights[iy * gridWidth + ix] = ix * 0.25 + iy * 0.125 - 1.0;
+    }
+  }
+  const colliders = {
+    cellSizeM: 32.0,
+    buildings: [
+      {
+        id: 'b_edge',
+        minX: 10.0625,
+        maxX: 30.0625,
+        minZ: -20.0,
+        maxZ: -0.0,
+        skirtY: -5.0,
+        roofY: 22.5,
+        deckY: 22.5,
+        visualTopY: 23.2,
+        eaveOutsetM: 0.4,
+        eaveMinY: 21.0,
+        eaveMaxY: 22.5,
+        outer: [[10.0625, -20.0], [30.0625, -20.0], [30.0625, -0.0], [10.0625, -0.0]],
+        inners: [],
+      },
+    ],
+    grid: { '0,-1': [0], '1,-1': [0] },
+    obstacles: [
+      { id: 't_1', x: -12.0, z: -12.0, radiusM: 1.5, minY: -2.0, maxY: 11.0 },
+    ],
+    obstacleGrid: { '-1,-1': [0] },
+  };
+  const dataVersion = 'rte-data-1';
+  const physicsDataSha256 = computeRtePhysicsDataSha256({ dataVersion, meta, heights, colliders });
+  const takeoffPad = { x: 0, y: 0, z: 0, headingDeg: 0 };
+  return { dataVersion, meta, heights, colliders, takeoffPad, physicsDataSha256 };
+}
+
+test('[Session F5 RTE] Versioned mapData enables bit-identical in-process and two-fresh-process recomputation', () => {
+  const fx = makeSyntheticRteTerrainFixture();
+  const terrainData = {
+    dataVersion: fx.dataVersion,
+    meta: fx.meta,
+    heights: fx.heights,
+    colliders: fx.colliders,
+    takeoffPad: fx.takeoffPad,
+  };
+  const sim = new VTailFlightSim('runway', makeSuperNovaPilotParams());
+  sim.setTerrainContext(createRteTerrainContextFromData(terrainData));
+  sim.reset('airborne', { atmosphereSeed: 0x11223344, imuSeed: 0x55667788 });
+
+  const rec = new SessionRecorder();
+  rec.start({
+    preset: 'airborne',
+    lessonId: 'free',
+    profileName: 'SuperNova',
+    mapId: 'rte_kulliyesi',
+    mapData: { dataVersion: fx.dataVersion, physicsDataSha256: fx.physicsDataSha256 },
+    resolvedParams: sim.getAircraftParams(),
+    wind: sim.getWindConfig(),
+    seeds: sim.getSeeds(),
+    source: 'virtual',
+    fixedDt: FIXED_PHYSICS_DT,
+  });
+  for (let tick = 0; tick < 90; tick++) {
+    const input = { roll: tick < 45 ? 0.08 : -0.05, pitch: 0.02, yaw: 0, throttle: 0.62, armedSwitch: true, modePos: 2 };
+    rec.recordInput(tick, 'virtual', input);
+    sim.setInput(input);
+    sim.step(FIXED_PHYSICS_DT);
+  }
+  rec.setTotalTicks(90);
+  const env = rec.buildEnvelope({ debrief: sim.getDebrief(), samples: sim.getBlackbox(), lesson: null });
+  const envJson = JSON.stringify(env);
+
+  assert.strictEqual(env.recomputable, true);
+  const parsed = parseFlightRecord(envJson);
+  assert.strictEqual(parsed.recomputable, true);
+  assert.strictEqual(parsed.mapData.dataVersion, 'rte-data-1');
+  assert.strictEqual(parsed.mapData.physicsDataSha256, fx.physicsDataSha256);
+
+  const expectedJsonSha = sha256Hex(JSON.stringify(sim.getBlackbox()));
+  const expectedCsvSha = sha256Hex(blackboxCsv(sim.getBlackbox()));
+
+  const inProc = recomputeFlightSession(envJson, { terrainData });
+  assert.strictEqual(sha256Hex(JSON.stringify(inProc.blackbox)), expectedJsonSha);
+  assert.strictEqual(sha256Hex(blackboxCsv(inProc.blackbox)), expectedCsvSha);
+
+  // Two fresh Node child processes recomputing the exact RTE session
+  const childScript = `
+    import crypto from 'node:crypto';
+    import fs from 'node:fs';
+    import { recomputeFlightSession } from ${JSON.stringify(SESSION_MODULE_URL)};
+    import { blackboxCsv } from ${JSON.stringify(BLACKBOX_MODULE_URL)};
+    const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const td = {
+      dataVersion: payload.terrainData.dataVersion,
+      meta: payload.terrainData.meta,
+      heights: new Float32Array(payload.terrainData.heights),
+      colliders: payload.terrainData.colliders,
+      takeoffPad: payload.terrainData.takeoffPad,
+    };
+    const r = recomputeFlightSession(payload.envJson, { terrainData: td });
+    const h = s => crypto.createHash('sha256').update(s).digest('hex');
+    process.stdout.write(JSON.stringify({
+      pid: process.pid,
+      rowCount: r.blackbox.length,
+      jsonSha: h(JSON.stringify(r.blackbox)),
+      csvSha: h(blackboxCsv(r.blackbox)),
+    }));
+  `;
+  const payloadStr = JSON.stringify({
+    envJson,
+    terrainData: { ...terrainData, heights: Array.from(fx.heights) },
+  });
+  const proc1 = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', childScript], { input: payloadStr, encoding: 'utf8' }));
+  const proc2 = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', childScript], { input: payloadStr, encoding: 'utf8' }));
+  assert.notStrictEqual(proc1.pid, proc2.pid);
+  assert.strictEqual(proc1.jsonSha, expectedJsonSha);
+  assert.strictEqual(proc2.jsonSha, expectedJsonSha);
+  assert.strictEqual(proc1.csvSha, expectedCsvSha);
+  assert.strictEqual(proc2.csvSha, expectedCsvSha);
+});
+
+test('[Session F5 RTE] Missing, mismatched version, or mutated terrain/collider SHA-256 raises explicit error', () => {
+  const fx = makeSyntheticRteTerrainFixture();
+  const terrainData = {
+    dataVersion: fx.dataVersion,
+    meta: fx.meta,
+    heights: fx.heights,
+    colliders: fx.colliders,
+    takeoffPad: fx.takeoffPad,
+  };
+  const sim = new VTailFlightSim('runway', makeSuperNovaPilotParams());
+  sim.setTerrainContext(createRteTerrainContextFromData(terrainData));
+  const rec = new SessionRecorder();
+  rec.start({
+    preset: 'airborne',
+    lessonId: 'free',
+    profileName: 'SuperNova',
+    mapId: 'rte_kulliyesi',
+    mapData: { dataVersion: fx.dataVersion, physicsDataSha256: fx.physicsDataSha256 },
+    resolvedParams: sim.getAircraftParams(),
+    wind: sim.getWindConfig(),
+    seeds: sim.getSeeds(),
+    source: 'virtual',
+    fixedDt: FIXED_PHYSICS_DT,
+  });
+  rec.setTotalTicks(5);
+  const env = rec.buildEnvelope({ debrief: sim.getDebrief(), samples: sim.getBlackbox(), lesson: null });
+
+  assert.throws(
+    () => recomputeFlightSession(env),
+    err => err instanceof UnsupportedFlightRecordError && err.code === 'MAP_DATA_REQUIRED'
+  );
+  assert.throws(
+    () => recomputeFlightSession(env, { terrainData: { ...terrainData, dataVersion: 'rte-data-999' } }),
+    err => err instanceof UnsupportedFlightRecordError && err.code === 'MAP_DATA_VERSION_MISMATCH'
+  );
+  const mutatedHeights = new Float32Array(fx.heights);
+  mutatedHeights[0] += 0.05;
+  assert.throws(
+    () => recomputeFlightSession(env, { terrainData: { ...terrainData, heights: mutatedHeights } }),
+    err => err instanceof UnsupportedFlightRecordError && err.code === 'MAP_DATA_HASH_MISMATCH'
+  );
+  const mutatedColliders = structuredClone(fx.colliders);
+  mutatedColliders.buildings[0].roofY += 1.0;
+  assert.throws(
+    () => recomputeFlightSession(env, { terrainData: { ...terrainData, colliders: mutatedColliders } }),
+    err => err instanceof UnsupportedFlightRecordError && err.code === 'MAP_DATA_HASH_MISMATCH'
+  );
+});
+
+test('[Session F5 RTE] Live disk parity against maps/rte_kulliyesi/data_manifest.json', (t) => {
+  const dataDir = path.resolve(SIM_DIR, '..', 'maps', 'rte_kulliyesi');
+  const manifestPath = path.join(dataDir, 'data_manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    t.skip('maps/rte_kulliyesi/data_manifest.json absent on disk (gitignored local dataset)');
+    return;
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const meta = JSON.parse(fs.readFileSync(path.join(dataDir, 'meta.json'), 'utf8'));
+  const hmBuf = fs.readFileSync(path.join(dataDir, meta.heightmapRawFile || 'heightmap.raw'));
+  const colliders = JSON.parse(fs.readFileSync(path.join(dataDir, 'campus_colliders.json'), 'utf8'));
+  const actualSha = computeRtePhysicsDataSha256({
+    dataVersion: manifest.dataVersion,
+    meta,
+    heights: new Uint8Array(hmBuf.buffer, hmBuf.byteOffset, hmBuf.byteLength),
+    colliders,
+  });
+  assert.strictEqual(actualSha.length, 64);
+  assert.strictEqual(actualSha, String(manifest.physicsDataSha256).toLowerCase());
 });

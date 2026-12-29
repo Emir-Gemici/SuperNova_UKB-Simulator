@@ -21,7 +21,7 @@ import { SCENARIOS, getScenariosForScope, FlightLesson, lessonAircraftOverrides 
 import { loadSimControls, mapRcChannelsForSim, formatKeyCode } from './sim_controls.js';
 import { mountSimControlsPanel } from './sim_controls_ui.js';
 import { SimClock, RC_FRESHNESS_MS, isRcPacketFresh } from './sim_clock.js';
-import { SessionRecorder } from './sim_session.js';
+import { SessionRecorder, computeRtePhysicsDataSha256 } from './sim_session.js';
 
 const root = document.getElementById('secSim');
 const simScope = root?.dataset?.simScope === 'civil' ? 'civil' : 'all';
@@ -1227,6 +1227,9 @@ function resetFlight() {
     source: elements.simSource.value,
     fixedDt: simClock.fixedDt,
     mapId: renderer?.getMap?.() || elements.simMap?.value || 'modern',
+    mapData: (renderer?.getMap?.() || elements.simMap?.value) === 'rte_kulliyesi'
+      ? (renderer?.getRteMapDataDescriptor?.() || null)
+      : null,
   });
   lastDisplay = -Infinity;
 }
@@ -1901,9 +1904,37 @@ function syncLoop() {
   if (!renderer) {
     renderer = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas);
     renderer.setOnRteDataReady(() => {
-      if (renderer?.getMap?.() === 'rte_kulliyesi') {
-        syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true });
+      if (renderer?.getMap?.() !== 'rte_kulliyesi') return;
+      const manifest = renderer.getRteMapDataDescriptor?.();
+      const bundle = renderer.getRtePhysicsDataBundle?.();
+      if (manifest && bundle) {
+        let actualSha = '';
+        try {
+          actualSha = computeRtePhysicsDataSha256({
+            dataVersion: manifest.dataVersion,
+            meta: bundle.meta,
+            heights: bundle.heights,
+            colliders: bundle.colliders,
+          });
+        } catch (err) {
+          actualSha = `error:${err?.message || err}`;
+        }
+        const expectedSha = String(manifest.physicsDataSha256).toLowerCase();
+        if (actualSha !== expectedSha) {
+          renderer.setMap('modern');
+          elements.simMap.value = 'modern';
+          try { localStorage.setItem(mapKey, 'modern'); } catch {}
+          syncMapAttribution('modern');
+          syncTerrainContextForMap('modern', { resetToPad: false });
+          setMapNotice(
+            `RTE Külliyesi veri bütünlüğü uyuşmazlığı (SHA-256 beklenen ${expectedSha.slice(0, 12)}…, ` +
+            `bulunan ${actualSha.slice(0, 12)}…). Varsayılan haritaya dönüldü; yeniden üretin: ` +
+            `python scripts/build_rte_campus.py && python scripts/build_rte_details.py`
+          );
+          return;
+        }
       }
+      syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true });
     });
     renderer.setOnRteDataError((msg) => {
       if (elements.simMap.value !== 'rte_kulliyesi') return;

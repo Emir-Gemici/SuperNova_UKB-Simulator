@@ -48,6 +48,7 @@ from build_rte_campus import (
     ensure_upward_outer,
     point_in_polygon_with_holes,
     point_in_ring_2d,
+    write_rte_data_manifest,
 )
 
 INSTANCE_FLOATS = 6  # [x, y, z, yawRad, scale, variant]
@@ -815,7 +816,8 @@ def build_rte_details(data_dir: Path, seed: int = 20260911) -> dict[str, Any]:
         "triCount": len(mosque_bkt.indices) // 3,
     }
     (data_dir / "campus_mosque_manifest.json").write_text(json.dumps(mosque_manifest, indent=2), encoding="utf-8")
-    return {"instances": inst_meta, "mosqueTris": mosque_manifest["triCount"]}
+    data_manifest = write_rte_data_manifest(data_dir)
+    return {"instances": inst_meta, "mosqueTris": mosque_manifest["triCount"], "physicsDataSha256": data_manifest["physicsDataSha256"]}
 
 
 def run_selftest() -> int:

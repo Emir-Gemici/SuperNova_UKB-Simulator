@@ -70,6 +70,7 @@ RTE_MAP_ALLOWLIST: frozenset[str] = frozenset({
     "campus_mosque_manifest.json",
     "campus_landmarks.json",
     "campus_colliders.json",
+    "data_manifest.json",
 })
 RTE_MAP_TYPES = {
     ".json": "application/json; charset=utf-8",

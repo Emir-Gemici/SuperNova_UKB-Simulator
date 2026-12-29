@@ -14,6 +14,247 @@ export const SUPPORTED_EVENT_TYPES = Object.freeze(['input', 'source', 'wind', '
 export const ENGINE_VERSION = 'v2.0';
 const RTE_NON_RECOMPUTABLE_REASON =
   'RTE Külliyesi 3B arazi/bina haritası harici ikili arazi verisi (maps/rte_kulliyesi) gerektirdiğinden bu oturum yalnızca oynatma (playback) modunda desteklenir; deterministik yeniden hesaplama devre dışıdır.';
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+// Pure-JS FIPS 180-4 SHA-256 (zero external deps, identical in Node & browser).
+const _SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const _TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
+function _toUint8Array(input) {
+  if (input instanceof Uint8Array) return input;
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  if (typeof input === 'string') {
+    if (_TEXT_ENCODER) return _TEXT_ENCODER.encode(input);
+    const out = [];
+    for (let i = 0; i < input.length; i++) {
+      let c = input.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c < 0xd800 || c >= 0xe000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      else {
+        i++;
+        c = 0x10000 + (((c & 0x3ff) << 10) | (input.charCodeAt(i) & 0x3ff));
+        out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      }
+    }
+    return new Uint8Array(out);
+  }
+  throw new TypeError('computeSha256Hex expects string, ArrayBuffer, or TypedArray');
+}
+
+export function computeSha256Hex(input) {
+  const data = _toUint8Array(input);
+  const len = data.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(data, 0);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(paddedLen - 8, bitLenHi, false);
+  dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + _SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map(v => v.toString(16).padStart(8, '0')).join('');
+}
+
+function _isValidRteMapData(mapData) {
+  return Boolean(
+    mapData &&
+    typeof mapData === 'object' &&
+    typeof mapData.dataVersion === 'string' &&
+    mapData.dataVersion.trim().length > 0 &&
+    typeof mapData.physicsDataSha256 === 'string' &&
+    SHA256_HEX_RE.test(mapData.physicsDataSha256)
+  );
+}
+
+function _fmtQ(val, scale = 1000) {
+  const v = Number(val);
+  if (!Number.isFinite(v)) return '0';
+  const n = Math.floor(Math.abs(v) * scale + 0.5);
+  if (n === 0) return '0';
+  return v < 0 ? `-${n}` : String(n);
+}
+
+// Mirrors Python scripts/build_rte_campus.py:compute_rte_physics_data_sha256 bit-for-bit.
+export function computeRtePhysicsDataSha256({ dataVersion = 'rte-data-1', meta, heights, colliders }) {
+  const b = meta.boundsLocalM;
+  const metaCanon =
+    `gridWidth=${Math.trunc(Number(meta.gridWidth))}|gridHeight=${Math.trunc(Number(meta.gridHeight))}` +
+    `|xMin=${_fmtQ(b.xMin)}|xMax=${_fmtQ(b.xMax)}` +
+    `|zMin=${_fmtQ(b.zMin)}|zMax=${_fmtQ(b.zMax)}` +
+    `|originLat=${_fmtQ(meta.originLat || 0, 100000000)}` +
+    `|originLon=${_fmtQ(meta.originLon || 0, 100000000)}` +
+    `|originElevM=${_fmtQ(meta.originElevM || 0)}`;
+  const metaHash = computeSha256Hex(metaCanon);
+  const hmBytes = heights instanceof Uint8Array
+    ? heights
+    : heights instanceof ArrayBuffer
+      ? new Uint8Array(heights)
+      : new Uint8Array(heights.buffer, heights.byteOffset, heights.byteLength);
+  const hmHash = computeSha256Hex(hmBytes);
+
+  const parts = [`cell=${_fmtQ(colliders.cellSizeM ?? 32.0)}`];
+  const bldgs = colliders.buildings || [];
+  for (let i = 0; i < bldgs.length; i++) {
+    const bld = bldgs[i];
+    const outerS = (bld.outer || []).map(p => `${_fmtQ(p[0])},${_fmtQ(p[1])}`).join(';');
+    const innersS = (bld.inners || []).map(hr => hr.map(p => `${_fmtQ(p[0])},${_fmtQ(p[1])}`).join(';')).join('/');
+    const deckY = bld.deckY !== undefined && bld.deckY !== null ? bld.deckY : bld.roofY;
+    const vtop = bld.visualTopY !== undefined && bld.visualTopY !== null ? bld.visualTopY : Math.max(Number(bld.roofY), Number(deckY));
+    const eOut = bld.eaveOutsetM ?? 0;
+    const eMin = bld.eaveMinY !== undefined && bld.eaveMinY !== null ? bld.eaveMinY : bld.roofY;
+    const eMax = bld.eaveMaxY !== undefined && bld.eaveMaxY !== null ? bld.eaveMaxY : bld.roofY;
+    parts.push(
+      `B|${bld.id || ''}|${_fmtQ(bld.minX)},${_fmtQ(bld.maxX)},${_fmtQ(bld.minZ)},${_fmtQ(bld.maxZ)}` +
+      `|${_fmtQ(bld.skirtY)},${_fmtQ(bld.roofY)},${_fmtQ(deckY)},${_fmtQ(vtop)}` +
+      `|${_fmtQ(eOut)},${_fmtQ(eMin)},${_fmtQ(eMax)}` +
+      `|${outerS}|${innersS}`
+    );
+  }
+  const obsList = colliders.obstacles || [];
+  for (let i = 0; i < obsList.length; i++) {
+    const o = obsList[i];
+    parts.push(
+      `O|${o.id || ''}|${_fmtQ(o.x)},${_fmtQ(o.z)},${_fmtQ(o.radiusM)},${_fmtQ(o.minY)},${_fmtQ(o.maxY)}`
+    );
+  }
+  const colHash = computeSha256Hex(parts.join('\n'));
+  return computeSha256Hex(`${dataVersion}\0${hmHash}\0${colHash}\0${metaHash}`);
+}
+
+function _pointInRing2d(px, pz, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0], zi = ring[i][1];
+    const xj = ring[j][0], zj = ring[j][1];
+    if (((zi > pz) !== (zj > pz)) && (px < (xj - xi) * (pz - zi) / (zj - zi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+function _pointWithinRingEdge2d(px, pz, ring, padM) {
+  if (!ring || ring.length < 2 || padM <= 0) return false;
+  const padSq = padM * padM;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const ax = ring[j][0], az = ring[j][1], bx = ring[i][0], bz = ring[i][1];
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    const t = l2 > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+    const ex = px - (ax + t * dx), ez = pz - (az + t * dz);
+    if (ex * ex + ez * ez <= padSq) return true;
+  }
+  return false;
+}
+
+export function createRteTerrainContextFromData({ meta, heights, colliders, takeoffPad = null }) {
+  const f32 = heights instanceof Float32Array
+    ? heights
+    : new Float32Array(
+      heights instanceof ArrayBuffer ? heights : heights.buffer.slice(heights.byteOffset, heights.byteOffset + heights.byteLength)
+    );
+  const w = Number(meta.gridWidth) | 0;
+  const h = Number(meta.gridHeight) | 0;
+  const xMin = Number(meta.boundsLocalM.xMin), xMax = Number(meta.boundsLocalM.xMax);
+  const zMin = Number(meta.boundsLocalM.zMin), zMax = Number(meta.boundsLocalM.zMax);
+  const getTerrainHeight = (x, z) => {
+    if (w < 2 || h < 2 || f32.length < w * h) return 0;
+    const u = Math.max(0, Math.min(w - 1, ((Number(x) || 0) - xMin) / Math.max(xMax - xMin, 1e-9) * (w - 1)));
+    const v = Math.max(0, Math.min(h - 1, ((Number(z) || 0) - zMin) / Math.max(zMax - zMin, 1e-9) * (h - 1)));
+    const x0 = Math.floor(u), y0 = Math.floor(v);
+    const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+    const fx = u - x0, fy = v - y0;
+    return (f32[y0 * w + x0] * (1 - fx) + f32[y0 * w + x1] * fx) * (1 - fy) +
+           (f32[y1 * w + x0] * (1 - fx) + f32[y1 * w + x1] * fx) * fy;
+  };
+  const checkBuildingCollision = (x, y, z, padM = 0) => {
+    if (!colliders || !colliders.grid || !colliders.buildings) return null;
+    const cs = Number(colliders.cellSizeM) || 32.0;
+    const qPad = Math.max(0, padM) + 2.1;
+    const seen = new Set();
+    for (let cz = Math.floor((z - qPad) / cs); cz <= Math.floor((z + qPad) / cs); cz++) {
+      for (let cx = Math.floor((x - qPad) / cs); cx <= Math.floor((x + qPad) / cs); cx++) {
+        const cand = colliders.grid[`${cx},${cz}`];
+        if (!cand) continue;
+        for (let k = 0; k < cand.length; k++) {
+          const bi = cand[k];
+          if (seen.has(bi)) continue;
+          seen.add(bi);
+          const b = colliders.buildings[bi];
+          if (!b) continue;
+          const topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+          if (y > topY + padM || y < b.skirtY) continue;
+          const eOut = Number(b.eaveOutsetM) || 0;
+          const inEave = eOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) && y >= b.eaveMinY - padM && y <= b.eaveMaxY + padM;
+          const hPad = inEave ? (padM + eOut) : padM;
+          if (x < b.minX - hPad || x > b.maxX + hPad || z < b.minZ - hPad || z > b.maxZ + hPad) continue;
+          if (_pointInRing2d(x, z, b.outer)) {
+            let holeDeep = false;
+            for (const hr of (b.inners || [])) {
+              if (_pointInRing2d(x, z, hr)) { if (!_pointWithinRingEdge2d(x, z, hr, hPad)) holeDeep = true; break; }
+            }
+            if (!holeDeep) return b;
+          } else if (_pointWithinRingEdge2d(x, z, b.outer, hPad)) {
+            return b;
+          }
+        }
+      }
+    }
+    if (colliders.obstacleGrid && Array.isArray(colliders.obstacles)) {
+      const seenObs = new Set();
+      for (let cz = Math.floor((z - padM) / cs); cz <= Math.floor((z + padM) / cs); cz++) {
+        for (let cx = Math.floor((x - padM) / cs); cx <= Math.floor((x + padM) / cs); cx++) {
+          const oc = colliders.obstacleGrid[`${cx},${cz}`];
+          if (!oc) continue;
+          for (let k = 0; k < oc.length; k++) {
+            const oi = oc[k];
+            if (seenObs.has(oi)) continue;
+            seenObs.add(oi);
+            const o = colliders.obstacles[oi];
+            if (!o || y < o.minY - padM || y > o.maxY + padM) continue;
+            if (Math.hypot(x - o.x, z - o.z) <= (Number(o.radiusM) || 0) + padM) return o;
+          }
+        }
+      }
+    }
+    return null;
+  };
+  return { mapId: 'rte_kulliyesi', ignoreDefaultBuildings: true, takeoffPad, getTerrainHeight, checkBuildingCollision };
+}
 
 export const DETERMINISM_BOUNDARY = Object.freeze({
   level: 'same-engine-fixed-tick',
@@ -132,7 +373,8 @@ export function parseFlightRecord(rawInput) {
       : [];
     const mapId = typeof initial?.mapId === 'string' && initial.mapId.trim() ? initial.mapId.trim() : null;
     const isTerrainMap = mapId === 'rte_kulliyesi';
-    const explicitlyNonRecomputable = rawInput.recomputable === false || isTerrainMap;
+    const hasValidRteMapData = isTerrainMap && _isValidRteMapData(initial?.mapData);
+    const explicitlyNonRecomputable = rawInput.recomputable === false || (isTerrainMap && !hasValidRteMapData);
     const hasRecipeFields = Boolean(
       initial &&
       initial.resolvedParams &&
@@ -171,6 +413,7 @@ export function parseFlightRecord(rawInput) {
       engineVersion: typeof rawInput.engineVersion === 'string' ? rawInput.engineVersion : null,
       determinism: rawInput.determinism && typeof rawInput.determinism === 'object' ? rawInput.determinism : null,
       mapId,
+      mapData: _isValidRteMapData(initial?.mapData) ? initial.mapData : null,
       playable: rawInput.samples.length > 0,
       recomputable,
       debrief,
@@ -413,6 +656,7 @@ export class SessionRecorder {
     source = 'virtual',
     fixedDt = FIXED_PHYSICS_DT,
     mapId = null,
+    mapData = null,
   } = {}) {
     this.fixedDt = Number.isFinite(fixedDt) && fixedDt > 0 ? fixedDt : FIXED_PHYSICS_DT;
     const normalizedMapId = typeof mapId === 'string' && mapId.trim() ? mapId.trim() : null;
@@ -421,6 +665,7 @@ export class SessionRecorder {
       lessonId: typeof lessonId === 'string' ? lessonId : 'free',
       profileName: typeof profileName === 'string' ? profileName : 'SuperNova',
       mapId: normalizedMapId,
+      ...( _isValidRteMapData(mapData) ? { mapData: cloneJson(mapData) } : {} ),
       resolvedParams: cloneJson(resolvedParams),
       resetOptions: cloneJson(resetOptions || {}),
       wind: cloneJson(wind),
@@ -512,14 +757,16 @@ export class SessionRecorder {
       initialClone.mapId = effectiveMapId;
     }
     const isTerrainMap = effectiveMapId === 'rte_kulliyesi';
+    const hasValidRteMapData = isTerrainMap && _isValidRteMapData(initialClone?.mapData);
+    const nonRecomp = isTerrainMap && !hasValidRteMapData;
 
     const envelope = {
       schema: FLIGHT_SESSION_SCHEMA,
       schemaVersion: FLIGHT_SESSION_VERSION,
       engineVersion: ENGINE_VERSION,
       determinism: DETERMINISM_BOUNDARY,
-      recomputable: Boolean(initialClone) && !isTerrainMap,
-      ...(isTerrainMap ? { nonRecomputableReason: RTE_NON_RECOMPUTABLE_REASON } : {}),
+      recomputable: Boolean(initialClone) && !nonRecomp,
+      ...(nonRecomp ? { nonRecomputableReason: RTE_NON_RECOMPUTABLE_REASON } : {}),
       initial: initialClone,
       clock: {
         fixedDt: this.fixedDt,
@@ -540,7 +787,7 @@ export class SessionRecorder {
   }
 }
 
-export function recomputeFlightSession(rawOrParsed) {
+export function recomputeFlightSession(rawOrParsed, options = {}) {
   const parsed = rawOrParsed && typeof rawOrParsed === 'object' && typeof rawOrParsed.format === 'string' && Object.hasOwn(rawOrParsed, 'recomputable')
     ? rawOrParsed
     : parseFlightRecord(rawOrParsed);
@@ -560,6 +807,42 @@ export function recomputeFlightSession(rawOrParsed) {
   const totalTicks = clock.totalTicks;
 
   const sim = new VTailFlightSim('runway', initial.resolvedParams);
+  if (initial.mapId === 'rte_kulliyesi' && _isValidRteMapData(initial.mapData)) {
+    const td = options?.terrainData;
+    if (!td || !td.meta || !td.heights || !td.colliders) {
+      throw new UnsupportedFlightRecordError(
+        'MAP_DATA_REQUIRED',
+        `RTE Külliyesi session requires terrainData matching ${initial.mapData.dataVersion} (${initial.mapData.physicsDataSha256}).`,
+        { foundSchema: parsed.schema, foundVersion: parsed.schemaVersion }
+      );
+    }
+    if (typeof td.dataVersion === 'string' && td.dataVersion !== initial.mapData.dataVersion) {
+      throw new UnsupportedFlightRecordError(
+        'MAP_DATA_VERSION_MISMATCH',
+        `RTE Külliyesi dataVersion mismatch: session expects "${initial.mapData.dataVersion}", got "${td.dataVersion}".`,
+        { foundSchema: parsed.schema, foundVersion: parsed.schemaVersion }
+      );
+    }
+    const actualSha = computeRtePhysicsDataSha256({
+      dataVersion: initial.mapData.dataVersion,
+      meta: td.meta,
+      heights: td.heights,
+      colliders: td.colliders,
+    });
+    if (actualSha !== initial.mapData.physicsDataSha256.toLowerCase()) {
+      throw new UnsupportedFlightRecordError(
+        'MAP_DATA_HASH_MISMATCH',
+        `RTE Külliyesi physicsDataSha256 mismatch: session expects ${initial.mapData.physicsDataSha256}, got ${actualSha}.`,
+        { foundSchema: parsed.schema, foundVersion: parsed.schemaVersion }
+      );
+    }
+    sim.setTerrainContext(createRteTerrainContextFromData({
+      meta: td.meta,
+      heights: td.heights,
+      colliders: td.colliders,
+      takeoffPad: td.takeoffPad ?? initial.mapData.takeoffPad ?? null,
+    }));
+  }
   if (initial.wind) {
     sim.setWind(initial.wind);
   }

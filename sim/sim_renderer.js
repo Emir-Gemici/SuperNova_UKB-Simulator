@@ -8202,6 +8202,7 @@ export class VTailRenderer {
     this._rteLandmarks = [];
     this._rteTakeoffPad = null;
     this._rteGeomManifest = null;
+    this._rteDataManifest = null;
     this._rteTerrainChunks = [];
     this._rteBatches = [];
     this._rteMosqueBatch = null;
@@ -10449,6 +10450,30 @@ export class VTailRenderer {
 
   getRteMeta() { return this._rteMeta; }
   getRteTakeoffPad() { return this._rteTakeoffPad; }
+  getRteDataManifest() { return this._rteDataManifest; }
+  getRteMapDataDescriptor() {
+    const m = this._rteDataManifest;
+    if (!m || typeof m.dataVersion !== 'string' || !m.dataVersion.trim() ||
+        typeof m.physicsDataSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(m.physicsDataSha256)) {
+      return null;
+    }
+    return {
+      dataVersion: m.dataVersion,
+      physicsDataSha256: m.physicsDataSha256.toLowerCase(),
+      buildingCount: Number.isFinite(Number(m.buildingCount)) ? Number(m.buildingCount) : null,
+      obstacleCount: Number.isFinite(Number(m.obstacleCount)) ? Number(m.obstacleCount) : null,
+    };
+  }
+  getRtePhysicsDataBundle() {
+    if (!this._rteMeta || !this._rteHeights || !this._rteColliders) return null;
+    return {
+      dataVersion: this._rteDataManifest?.dataVersion || 'rte-data-1',
+      meta: this._rteMeta,
+      heights: this._rteHeights,
+      colliders: this._rteColliders,
+      takeoffPad: this._rteTakeoffPad,
+    };
+  }
   getRteLandmarks() { return this._rteLandmarks; }
 
   checkRteBuildingCollision(x, y, z, padM = 0) {
@@ -10951,6 +10976,15 @@ export class VTailRenderer {
         return res;
       };
       const fetchJson = async p => (await fetchChecked(p)).json();
+      const fetchOptionalJson = async p => {
+        try {
+          const res = await fetch(`${baseUrl}/${p}`);
+          if (!res || !res.ok) return null;
+          return await res.json();
+        } catch {
+          return null;
+        }
+      };
       const fetchBin = async p => (await fetchChecked(p)).arrayBuffer();
       const [meta, hmBuf, geomManifest, geomBin, instManifest, instBin, mosqueManifest, mosqueBin, landmarksObj, colliders] = await Promise.all([
         fetchJson('meta.json'),
@@ -10965,9 +10999,12 @@ export class VTailRenderer {
         fetchJson('campus_colliders.json'),
       ]);
       if (this.disposed || this._glEpoch !== glEpoch) return false;
+      const dataManifest = await fetchOptionalJson('data_manifest.json');
+      if (this.disposed || this._glEpoch !== glEpoch) return false;
       this._rteMeta = meta;
       this._rteHeights = new Float32Array(hmBuf);
       this._rteGeomManifest = geomManifest;
+      this._rteDataManifest = dataManifest || null;
       this._rteTakeoffPad = geomManifest.takeoffPad || null;
       this._rteLandmarks = landmarksObj.landmarks || [];
       this._rteColliders = colliders;

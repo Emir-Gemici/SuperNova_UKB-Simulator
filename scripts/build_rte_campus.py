@@ -21,6 +21,7 @@ invariant offline in a temporary directory.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import struct
@@ -2241,6 +2242,110 @@ def build_campus_geometry(
     )
     (data_dir / "campus_colliders.json").write_text(
         json.dumps(colliders, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+    )
+    write_rte_data_manifest(data_dir)
+    return manifest
+
+
+RTE_DATA_VERSION = "rte-data-1"
+
+
+def _sha256_bytes_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _fmt_q(val: float, scale: int = 1000) -> str:
+    """Canonical integer-scaled half-away-from-zero formatter matching JS _fmtQ bit-for-bit."""
+    v = float(val)
+    if not math.isfinite(v):
+        return "0"
+    n = int(math.floor(abs(v) * scale + 0.5))
+    if n == 0:
+        return "0"
+    return f"-{n}" if v < 0.0 else str(n)
+
+
+def compute_rte_physics_data_sha256(
+    data_version: str,
+    meta: dict[str, Any],
+    raw_hm_bytes: bytes,
+    colliders: dict[str, Any],
+) -> str:
+    """Compute canonical SHA-256 of physics-affecting RTE terrain & collider data (matches JS 1:1)."""
+    b = meta["boundsLocalM"]
+    meta_canon = (
+        f"gridWidth={int(meta['gridWidth'])}|gridHeight={int(meta['gridHeight'])}"
+        f"|xMin={_fmt_q(b['xMin'])}|xMax={_fmt_q(b['xMax'])}"
+        f"|zMin={_fmt_q(b['zMin'])}|zMax={_fmt_q(b['zMax'])}"
+        f"|originLat={_fmt_q(meta.get('originLat', 0.0), 100000000)}"
+        f"|originLon={_fmt_q(meta.get('originLon', 0.0), 100000000)}"
+        f"|originElevM={_fmt_q(meta.get('originElevM', 0.0))}"
+    )
+    meta_hash = _sha256_bytes_hex(meta_canon.encode("utf-8"))
+    hm_hash = _sha256_bytes_hex(raw_hm_bytes)
+
+    parts = [f"cell={_fmt_q(colliders.get('cellSizeM', 32.0))}"]
+    for bld in colliders.get("buildings", []):
+        outer_s = ";".join(f"{_fmt_q(p[0])},{_fmt_q(p[1])}" for p in (bld.get("outer") or []))
+        inners_s = "/".join(
+            ";".join(f"{_fmt_q(p[0])},{_fmt_q(p[1])}" for p in hr)
+            for hr in (bld.get("inners") or [])
+        )
+        deck_y = bld.get("deckY", bld["roofY"])
+        vtop = bld["visualTopY"] if bld.get("visualTopY") is not None else max(float(bld["roofY"]), float(deck_y))
+        parts.append(
+            f"B|{bld.get('id', '')}|{_fmt_q(bld['minX'])},{_fmt_q(bld['maxX'])},{_fmt_q(bld['minZ'])},{_fmt_q(bld['maxZ'])}"
+            f"|{_fmt_q(bld['skirtY'])},{_fmt_q(bld['roofY'])},{_fmt_q(deck_y)},{_fmt_q(vtop)}"
+            f"|{_fmt_q(bld.get('eaveOutsetM', 0.0))},{_fmt_q(bld.get('eaveMinY', bld['roofY']))},{_fmt_q(bld.get('eaveMaxY', bld['roofY']))}"
+            f"|{outer_s}|{inners_s}"
+        )
+    for obs in colliders.get("obstacles", []):
+        parts.append(
+            f"O|{obs.get('id', '')}|{_fmt_q(obs['x'])},{_fmt_q(obs['z'])},{_fmt_q(obs['radiusM'])}"
+            f",{_fmt_q(obs['minY'])},{_fmt_q(obs['maxY'])}"
+        )
+    col_hash = _sha256_bytes_hex("\n".join(parts).encode("utf-8"))
+    combined = f"{data_version}\0{hm_hash}\0{col_hash}\0{meta_hash}".encode("utf-8")
+    return _sha256_bytes_hex(combined)
+
+
+def write_rte_data_manifest(data_dir: Path, data_version: str = RTE_DATA_VERSION) -> dict[str, Any]:
+    """Write maps/rte_kulliyesi/data_manifest.json with per-file and canonical physics SHA-256."""
+    data_dir = Path(data_dir)
+    meta = json.loads((data_dir / "meta.json").read_text(encoding="utf-8"))
+    raw_hm = (data_dir / str(meta.get("heightmapRawFile", "heightmap.raw"))).read_bytes()
+    colliders = json.loads((data_dir / "campus_colliders.json").read_text(encoding="utf-8"))
+    phys_sha = compute_rte_physics_data_sha256(data_version, meta, raw_hm, colliders)
+
+    tracked_files = (
+        "meta.json",
+        "heightmap.raw",
+        "campus_colliders.json",
+        "campus_geometry.bin",
+        "campus_geometry_manifest.json",
+        "campus_instances.bin",
+        "campus_mosque_geom.bin",
+        "overrides.json",
+    )
+    files_sha: dict[str, str] = {}
+    for fn in tracked_files:
+        p = data_dir / fn
+        if p.is_file():
+            files_sha[fn] = _sha256_bytes_hex(p.read_bytes())
+
+    manifest = {
+        "schema": "supernova.rte_data_manifest",
+        "schemaVersion": 1,
+        "mapId": "RTE_KULLIYESI",
+        "engineVersion": "v2.0",
+        "dataVersion": data_version,
+        "physicsDataSha256": phys_sha,
+        "buildingCount": len(colliders.get("buildings", [])),
+        "obstacleCount": len(colliders.get("obstacles", [])),
+        "filesSha256": files_sha,
+    }
+    (data_dir / "data_manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     return manifest
 
