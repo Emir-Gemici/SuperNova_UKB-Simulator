@@ -261,3 +261,44 @@ Performans özeti (RTX 5080 Laptop GPU, D3D11) =
 Açık bırakılan saha/donanım kalemleri =
   - Fiziksel uçak uçuş/rüzgar tüneli doğrulaması, düşük güçlü iGPU dizüstü ölçümü, mobil/tablet tarayıcı ölçümü, fiziksel ikinci LAN bilgisayarı, fiziksel USB/SBUS uçtan uca gecikme, insan eğitmen/öğrenci pilot çalışması, 30 dk termal dayanım testi.
 ```
+
+```
+CHECKPOINT — 2026-12-29 (RTE Külliyesi F0 Denetim Tamamlandı — F1 Onayı Bekleniyor)
+Çalışılan konum = O:\SuperNova\SuperNova_UKB-Simulator (dal: main, HEAD: 293e657; commit/push yapılmadı).
+Kapsam = Yalnızca F0 – Denetim (DIGITAL_TWIN_AUDIT.md oluşturuldu). F1–F6 başlatılmadı; hiçbir .js/.py/.json veya plainFlightController/ dosyası değiştirilmedi.
+Önceden mevcut çalışma ağacı = 11 izlenen M dosya (.gitignore, imu_web.py, scripts/{build_rte_campus,build_rte_details,fetch_rte_kulliyesi}.py, scripts/rte_kulliyesi_config.json, sim/sim_renderer.js, sim/sim_renderer.test.mjs, sim_server.py, tests/test_civil_entrypoint_and_dist.py, tests/test_server_api.py) + 3 izlenmeyen .md dosya.
+Adlandırma = Öncelik 1 (izinli foto/GCP) ve Öncelik 2 (vaziyet planı) yok -> mevcut sahne "coğrafi referanslı kampüs modeli"dir ("dijital ikiz" değil).
+Ölçülen temel bulgular =
+  - maps/rte_kulliyesi/: 40.02 MB işlenmiş + 13.50 MB raw/ (485 dosya, 474 Esri ortho karosu) = 53.53 MB.
+  - 4,678 bina: ham OSM'de height=* = 12 (%0.26, tamamı kampüs dışı), levels=* only = 37 (%0.79), neither = 4,629 (%98.95). Üretilen sahnede 4,638/4,678 (%99.14) tahmin/ezilmiş (ana kampüste 95/96 = %98.96; 9 OSM levels değeri 7.2/15.2 m olarak ezilmiş).
+  - Öncelikli eksikler: T1/T3 kodları, TH blokları, Rektörlük, Merkez Kütüphane ve Külliye Ana Camii (w1554439698 landuse=construction) sahnede eksik/adsız; w361216012 ("Cem Evi") yanlışlıkla MOSQUE; kapalı spor salonu (SPORTS) = 0; service yolu takeoffPad'i (w1342387203) kesiyor.
+  - Çarpışma açıkları: checkRtePointCollision yalnızca CG noktasını test eder (kanat ucu ~0.70 m girebilir), deckY yok sayılır (83 binada +1.33 m), saçak/cami/instanced proplar çarpışmada yok.
+  - Lisans/atıf: Esri World Imagery çevrimdışı önbellek lisansı doğrulanmamış (bloker); arayüzde OSM atfı 0; maps/rte_kulliyesi/SOURCES.md yok; sim_session.js rte_kulliyesi için recomputable: false.
+  - Performans (1920x1080 RTX 5080 D3D11, VSync tavanı): advanced & simple Cam A/B = 60.00 avg FPS (p95 <= 16.8 ms, 0 hata, 0 dış ağ); simple kip hâlâ 247 draw call / 1,663,923 üçgen çiziyor. Zayıf iGPU = ölçülmedi.
+  - Ekran görüntüleri: C:\Users\yunus\.gemini\antigravity-cli\brain\1e8df61c-b828-44fa-a5ca-e7af38693e3b\rte_f0_audit\camA..E.png.
+Doğrulanan komutlar =
+  - fetch_rte_kulliyesi.py --from-local (22.67s), build_rte_campus.py (8.15s), build_rte_details.py (34.28s), iki --selftest (0.33s / 0.32s) -> hepsi exit 0.
+  - Node: sim/*.test.mjs 252/252, test_physics_e2e.mjs 62/62, test_scenarios_e2e.mjs 11/11 -> PASS.
+  - Python unittest (6 paket): 54/54 OK; civil_dist: 25 dosya, has_maps=False.
+  - plainFlightController/ diff = boş; \bv2\.[1-9]\b = 0 eşleşme.
+Sıradaki adım = Kullanıcıdan (1) Öncelik 1/2 veri ve izinler, (2) 11 uncommitted dosya ile F0 commit ayrımı kararı, (3) Esri World Imagery kararı ve (4) F1'e geçiş onayı bekleniyor.
+```
+
+```
+CHECKPOINT — 2026-12-29 (RTE Külliyesi F1 Ground Truth Tamamlandı — F2 Onayı Bekleniyor)
+Çalışılan konum = O:\SuperNova\SuperNova_UKB-Simulator (dal: main, HEAD: 293e657; commit/push yapılmadı).
+Kapsam = Yalnızca F1 – Ground truth (+ Bölüm 2 SOURCES.md ve arayüz OSM atfı). F2–F6 başlatılmadı.
+Eklenen / güncellenen dosyalar =
+  - Yeni: maps/rte_kulliyesi/SOURCES.md (ODbL, AWS Terrain Tiles, Esri World Imagery lisans blokeri, Google/Yandex 0 kullanım)
+  - Yeni: maps/rte_kulliyesi/ground_truth.json (16 kontrol noktası [10 bina köşesi + 6 yol kesişimi], 12 öncelikli bina yüksekliği; tümü pending_measurement, dataTier=none_yet)
+  - Yeni: scripts/eval_rte_ground_truth.py (saf Python stdlib, WGS84->ENU + float32 LE heightmap örnekleyici, köken/anti-cheating FAIL_PROVENANCE kilidi, 1.0 m eşik kontrolü, LF)
+  - Yeni: tests/test_rte_ground_truth.py (6 birim testi: şema/canlı rapor, sentetik PASS/FAIL, FAIL_PROVENANCE, WGS84 eşleşmesi, SOURCES.md + UI atıf sözleşmesi)
+  - Güncellendi: sim/sim_ui.js & sim/sim_styles.css (#simMapAttribution yalnızca rte_kulliyesi haritasında "© OpenStreetMap contributors (ODbL) · AWS Terrain Tiles" gösterir; harici URL=0, T1-F3-04 korunur)
+Doğrulanmış sonuçlar =
+  - python scripts/eval_rte_ground_truth.py -> EXIT=0, INCOMPLETE_NO_GROUND_TRUTH, 0/16 CP, 0/12 BH (modelde 11/12 tahmin/ezilmiş), 0 eşleşmeyen hedef, RMSE=ölçülmedi.
+  - test_rte_ground_truth.py -> 6/6 OK; diğer 6 Python paketi -> 54/54 OK (toplam 60/60 OK).
+  - Node: sim/*.test.mjs (252/252), test_physics_e2e.mjs (62/62), test_scenarios_e2e.mjs (11/11) -> PASS.
+  - Playwright UI kontrolü: modern/classic/classic_after gizli, rte_kulliyesi görünür (283.8x19.6 px), T1-F3-04 PASS, 0 hata, 0 dış ağ isteği.
+  - eval_rte_ground_truth.py CRLF=0; plainFlightController/ diff=boş; \bv2\.[1-9]\b=0.
+Açık kalanlar / sıradaki adım = Öncelik 1/2 verisi ve bağımsız 15 CP + 10 BH saha/resmî ölçümü bekleniyor. F2 (overrides.json + geometri + Esri lisans kararı) ve commit ayrımı için kullanıcı onayı bekleniyor.
+```

@@ -185,7 +185,7 @@ root.innerHTML = `
       <div><dt>Hava hızı</dt><dd><output id="speed">—</output> m/s <span class="sim-kmh"><output id="simSpeedKmh">—</output> km/sa</span></dd></div>
       ${metricCells(primaryGauges)}
     </dl>
-    <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas></div>
+    <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas><div id="simMapAttribution" class="sim-map-attribution" hidden>© OpenStreetMap contributors (ODbL) · AWS Terrain Tiles</div></div>
     <div id="simHangarHint" class="sim-hangar-bar" hidden><span class="sim-note">Çubuklarla yüzeyleri, F/G ile flapları kontrol edin.</span>
       <label class="sim-inline-field">Açı (°)<input id="simHangarAngle" type="range" min="-180" max="180" value="20"></label></div>
     <section id="simDebrief" hidden><h3>Uçuş sonrası değerlendirme</h3>
@@ -1245,6 +1245,10 @@ function setMapNotice(msg = '') {
   elements.simMapNotice.textContent = msg;
   elements.simMapNotice.hidden = !msg;
 }
+function syncMapAttribution(mapId) {
+  if (!elements.simMapAttribution) return;
+  elements.simMapAttribution.hidden = mapId !== 'rte_kulliyesi';
+}
 function syncTerrainContextForMap(mapId, { resetToPad = false } = {}) {
   if (mapId === 'rte_kulliyesi') {
     if (renderer?.getRteMeta?.()) {
@@ -1267,6 +1271,7 @@ function syncTerrainContextForMap(mapId, { resetToPad = false } = {}) {
   return true;
 }
 elements.simMap.value = initialMapId;
+syncMapAttribution(initialMapId);
 elements.simMap.onchange = () => {
   const nextMap = Object.hasOwn(AIRFIELD_MAPS, elements.simMap.value) ? elements.simMap.value : 'modern';
   if (nextMap !== 'rte_kulliyesi') setMapNotice('');
@@ -1276,6 +1281,7 @@ elements.simMap.onchange = () => {
     elements.simMap.value = 'modern';
     try { localStorage.setItem(mapKey, 'modern'); } catch {}
   }
+  syncMapAttribution(ok ? nextMap : 'modern');
   syncTerrainContextForMap(ok ? nextMap : 'modern', { resetToPad: true });
   stage.focus({ preventScroll: true });
 };
@@ -1903,11 +1909,13 @@ function syncLoop() {
       if (elements.simMap.value !== 'rte_kulliyesi') return;
       elements.simMap.value = 'modern';
       try { localStorage.setItem(mapKey, 'modern'); } catch {}
+      syncMapAttribution('modern');
       syncTerrainContextForMap('modern', { resetToPad: false });
       setMapNotice(msg);
     });
     show('simGpu', renderer.glAvailable ? renderer.gpuName : 'WebGL2 kullanılamıyor');
     renderer.setMap(elements.simMap.value);
+    syncMapAttribution(elements.simMap.value);
     syncTerrainContextForMap(elements.simMap.value, { resetToPad: false });
     renderer.setGraphicsQuality(elements.simGraphics.value);
     renderer.setTextureEnabled(elements.simTextureEnabled ? elements.simTextureEnabled.checked : true);
@@ -2036,6 +2044,7 @@ window.__supernovaSim = {
       if (elements.simMap) elements.simMap.value = 'modern';
       try { localStorage.setItem(mapKey, 'modern'); } catch {}
     }
+    syncMapAttribution(ok ? resolved : 'modern');
     syncTerrainContextForMap(ok ? resolved : 'modern', { resetToPad: true });
     return ok;
   },
