@@ -3447,17 +3447,23 @@ void main() {
           orthoCol = mix(orthoCol, coreCol, cBlend);
         }
       }
-      float nearFade = 1.0 - smoothstep(18.0, 95.0, dist);
-      vec3 paveDet = texture(uTexGravel, xz * 0.22).rgb;
-      vec3 turfDet = mix(texture(uTexSoil, xz * 0.20).rgb, texture(uTexDryGrass, xz * 0.24).rgb, clamp(sp.r, 0.0, 1.0));
+      float nearFade = 1.0 - smoothstep(45.0, 210.0, dist);
+      float s2DetailMix = (uRteHasOrthoCore > 0.5) ? 0.0 : (1.0 - smoothstep(30.0, 220.0, dist));
+      vec3 paveDet = sampleAntiTile(uTexGravel, xz, 0.24, dist);
+      vec3 soilDet = sampleAntiTile(uTexSoil, xz, 0.16, dist);
+      vec3 grassDet = sampleAntiTile(uTexDryGrass, xz, 0.20, dist);
+      vec3 turfDet = mix(soilDet, grassDet, clamp(0.35 + sp.r * 0.65, 0.0, 1.0));
       vec3 detailTex = mix(turfDet, paveDet, clamp(sp.g, 0.0, 1.0));
+      vec3 splatTint = mix(detailTex, vec3(0.18, 0.34, 0.15) * (0.85 + 0.30 * dot(grassDet, vec3(0.333))), sp.r * 0.65);
+      splatTint = mix(splatTint, vec3(0.36, 0.36, 0.37) * (0.88 + 0.24 * dot(paveDet, vec3(0.333))), sp.g * 0.70);
       float detailMod = clamp(0.78 + 0.44 * dot(detailTex, vec3(0.333)), 0.72, 1.28);
-      // Close-range crisp micro-grain (tarmac/stone aggregate at 1..52 m)
-      float nearMicro = 1.0 - smoothstep(8.0, 52.0, dist);
+      // Close-range crisp micro-grain (tarmac/stone/grass aggregate at 1..75 m)
+      float nearMicro = 1.0 - smoothstep(10.0, 75.0, dist);
       float gMed = dot(texture(uTexGravel, xz * 0.52).rgb, vec3(0.333));
       float gFine = dot(texture(uTexGravel, xz * 1.95).rgb, vec3(0.333));
       float microGrain = clamp(0.84 + 0.22 * gMed + 0.14 * gFine, 0.78, 1.22);
-      col = clamp(orthoCol * mix(1.0, detailMod, nearFade * mix(0.55, 0.34, cBlend)) * mix(1.0, microGrain, nearMicro * 0.72), 0.0, 1.0);
+      vec3 baseGround = mix(orthoCol, mix(orthoCol * 0.72 + splatTint * 0.28, splatTint, 0.42), s2DetailMix * 0.78);
+      col = clamp(baseGround * mix(1.0, detailMod, nearFade * mix(0.50, 0.32, cBlend)) * mix(1.0, microGrain, nearMicro * 0.72), 0.0, 1.0);
       if (pbrOn && nearFade > 0.01) {
         vec2 nPave = texture(uNormGravel, xz * 0.22).xy * 2.0 - 1.0;
         vec2 nSoil = texture(uNormSoil, xz * 0.20).xy * 2.0 - 1.0;
@@ -4179,34 +4185,47 @@ void main() {
       }
     }
   } else if (uRtePreset > 9.5 && uRtePreset < 10.5) {
-    // Crisp dark campus asphalt with light-grey concrete curbs & subtle white dashed centerline
+    // Clean dark campus asphalt with light-grey concrete curbs & restrained dashed centerline
     float fineG = 0.92 + 0.16 * rteHash21(floor(vWorldPos.xz * 16.0));
     float macroG = 0.94 + 0.12 * sin(vWorldPos.x * 0.17) * cos(vWorldPos.z * 0.13);
     albedoLin *= fineG * macroG;
-    float roadFade = 1.0 - smoothstep(100.0, 320.0, length(uCamPos - vWorldPos));
-    float curb = smoothstep(0.41, 0.44, abs(vUv.x - 0.5));
-    float dash = (1.0 - smoothstep(0.014, 0.024, abs(vUv.x - 0.5))) * step(0.55, fract(vUv.y / 6.0));
-    albedoLin = mix(albedoLin, vec3(0.52, 0.54, 0.56), curb * 0.92);
-    albedoLin = mix(albedoLin, vec3(0.76, 0.77, 0.74), dash * roadFade * 0.72);
+    float roadFade = 1.0 - smoothstep(70.0, 220.0, length(uCamPos - vWorldPos));
+    float curb = smoothstep(0.42, 0.45, abs(vUv.x - 0.5));
+    float dash = (1.0 - smoothstep(0.011, 0.019, abs(vUv.x - 0.5))) * step(0.72, fract(vUv.y / 12.0));
+    albedoLin = mix(albedoLin, vec3(0.52, 0.54, 0.56), curb * 0.90);
+    albedoLin = mix(albedoLin, vec3(0.74, 0.75, 0.72), dash * roadFade * 0.48);
     rough = mix(0.88, 0.80, curb);
   } else if (uRtePreset > 10.5 && uRtePreset < 11.5) {
-    // Crisp light-grey granite cobblestone running-bond pavers (parke taşı, real_4.jpg & vali_2.jpg)
-    float pavFade = 1.0 - smoothstep(70.0, 220.0, length(uCamPos - vWorldPos));
-    vec2 pCoord = vWorldPos.xz / vec2(0.28, 0.16);
-    float rowIdx = floor(pCoord.y);
-    float shift = mod(rowIdx, 2.0) * 0.5;
-    vec2 cell = vec2(pCoord.x + shift, pCoord.y);
-    vec2 id = floor(cell);
-    vec2 f = fract(cell);
-    float mortar = max(
-      1.0 - smoothstep(0.06, 0.14, min(f.x, 1.0 - f.x)),
-      1.0 - smoothstep(0.08, 0.18, min(f.y, 1.0 - f.y))
-    );
-    float blockTone = 0.86 + 0.24 * rteHash21(id);
-    vec3 pavCol = albedoLin * mix(1.0, blockTone, pavFade) * (1.0 - 0.28 * mortar * pavFade);
-    float curbEdge = smoothstep(0.42, 0.48, abs(vUv.x - 0.5));
-    albedoLin = mix(pavCol, pavCol * 1.12, curbEdge * 0.55);
-    rough = mix(0.76, 0.90, mortar * pavFade);
+    float camD11 = length(uCamPos - vWorldPos);
+    if (vColor.r < 0.58) {
+      // Crisp PARKING_PLAZA concrete/asphalt surface with subtle parking stall stripes
+      float pkFade = 1.0 - smoothstep(60.0, 200.0, camD11);
+      float pkGrain = 0.92 + 0.14 * rteHash21(floor(vWorldPos.xz * 5.0));
+      float stallX = 1.0 - smoothstep(0.025, 0.05, abs(fract(vWorldPos.x / 2.6) - 0.5) * 2.6);
+      float laneBand = smoothstep(0.18, 0.24, abs(fract(vWorldPos.z / 12.0) - 0.5));
+      float stallLine = stallX * laneBand * pkFade;
+      albedoLin = albedoLin * mix(1.0, pkGrain, pkFade * 0.75);
+      albedoLin = mix(albedoLin, vec3(0.68, 0.69, 0.66), stallLine * 0.34);
+      rough = 0.86;
+    } else {
+      // Crisp light-grey granite cobblestone running-bond pavers (WALKWAY)
+      float pavFade = 1.0 - smoothstep(70.0, 220.0, camD11);
+      vec2 pCoord = vWorldPos.xz / vec2(0.28, 0.16);
+      float rowIdx = floor(pCoord.y);
+      float shift = mod(rowIdx, 2.0) * 0.5;
+      vec2 cell = vec2(pCoord.x + shift, pCoord.y);
+      vec2 id = floor(cell);
+      vec2 f = fract(cell);
+      float mortar = max(
+        1.0 - smoothstep(0.06, 0.14, min(f.x, 1.0 - f.x)),
+        1.0 - smoothstep(0.08, 0.18, min(f.y, 1.0 - f.y))
+      );
+      float blockTone = 0.86 + 0.24 * rteHash21(id);
+      vec3 pavCol = albedoLin * mix(1.0, blockTone, pavFade) * (1.0 - 0.28 * mortar * pavFade);
+      float curbEdge = smoothstep(0.42, 0.48, abs(vUv.x - 0.5));
+      albedoLin = mix(pavCol, pavCol * 1.12, curbEdge * 0.55);
+      rough = mix(0.76, 0.90, mortar * pavFade);
+    }
   } else if (uRtePreset > 11.5 && uRtePreset < 12.5) {
     // Marmara green sports court with terracotta-red accents & crisp white boundary lines (real_11.jpg)
     float lineFade = 1.0 - smoothstep(100.0, 320.0, length(uCamPos - vWorldPos));

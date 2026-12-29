@@ -55,7 +55,10 @@ result.json
 
 # Raw downloaded map cache & generated RTE campus assets (reproducible via scripts/)
 maps/*/raw/
+maps/*/raw_photos/
+maps/*/photogrammetry_raw/
 maps/*/*.bin
+maps/rte_kulliyesi/data_manifest.json
 maps/rte_kulliyesi/heightmap.raw
 maps/rte_kulliyesi/heightmap_16bit.png
 maps/rte_kulliyesi/campus_osm.json
