@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -46,6 +47,7 @@ from build_rte_campus import (
     clean_ring,
     ensure_upward_outer,
     point_in_polygon_with_holes,
+    point_in_ring_2d,
 )
 
 INSTANCE_FLOATS = 6  # [x, y, z, yawRad, scale, variant]
@@ -62,6 +64,24 @@ def _dist_point_to_seg_2d(px: float, pz: float, ax: float, az: float, bx: float,
         return math.hypot(px - ax, pz - az)
     t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / l2))
     return math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+
+
+def _min_dist_to_ring_edges(
+    px: float,
+    pz: float,
+    outer: list[tuple[float, float]],
+    inners: list[list[tuple[float, float]]],
+) -> float:
+    best = float("inf")
+    for ring in (outer, *inners):
+        n = len(ring)
+        for i in range(n):
+            ax, az = ring[i]
+            bx, bz = ring[(i + 1) % n]
+            d = _dist_point_to_seg_2d(px, pz, ax, az, bx, bz)
+            if d < best:
+                best = d
+    return best
 
 
 def _is_near_road(px: float, pz: float, roads: list[dict[str, Any]], extra_margin_m: float = 2.0) -> bool:
@@ -219,37 +239,47 @@ def build_mosque_silhouettes(
         vx, vz = -uz, ux
 
         # Kasnak drum + main dome + alem finial
-        drum_r = min(span * 0.36, 13.0)
-        drum_h = max(drum_r * 0.30, 2.2)
+        h_m = float(b["heightM"])
+        is_small_mescit = h_m <= 10.5 or span < 14.0
+        drum_r = min(span * 0.34, 5.2 if is_small_mescit else 11.5)
+        drum_h = max(drum_r * 0.28, 1.4 if is_small_mescit else 2.2)
         _push_cylinder_or_cone(bkt, cx, roof_y, roof_y + drum_h, cz, drum_r, drum_r * 0.98, 20, stone_trim)
-        _push_hemisphere_dome(bkt, cx, roof_y + drum_h, cz, drum_r * 0.98, 8, 20, lead_dome, height_scale=0.82)
-        apex_y = roof_y + drum_h + drum_r * 0.98 * 0.82
-        _push_cylinder_or_cone(bkt, cx, apex_y, apex_y + 2.4, cz, 0.22, 0.05, 8, gold_finial)
+        _push_hemisphere_dome(bkt, cx, roof_y + drum_h, cz, drum_r * 0.98, 8, 20, lead_dome, height_scale=0.80)
+        apex_y = roof_y + drum_h + drum_r * 0.98 * 0.80
+        _push_cylinder_or_cone(bkt, cx, apex_y, apex_y + (1.5 if is_small_mescit else 2.2), cz, 0.18, 0.05, 8, gold_finial)
 
-        # Two stepped semi-domes along principal axis
-        semi_r = drum_r * 0.54
-        for side in (-1.0, 1.0):
-            sx = cx + ux * side * (drum_r * 0.88)
-            sz = cz + uz * side * (drum_r * 0.88)
-            _push_hemisphere_dome(bkt, sx, roof_y + 0.3, sz, semi_r, 6, 14, lead_dome, height_scale=0.72)
+        if not is_small_mescit:
+            # Two stepped semi-domes along principal axis for full mosques
+            semi_r = drum_r * 0.52
+            for side in (-1.0, 1.0):
+                sx = cx + ux * side * (drum_r * 0.86)
+                sz = cz + uz * side * (drum_r * 0.86)
+                _push_hemisphere_dome(bkt, sx, roof_y + 0.3, sz, semi_r, 6, 14, lead_dome, height_scale=0.72)
 
-        # Twin slender minarets placed near corners along transverse axis
-        min_h = max(float(b["heightM"]) * 1.95, 28.0)
-        min_top_y = roof_y + min_h * 0.78
-        for side in (-1.0, 1.0):
+        # Proportional minarets: 1 slender minaret for small Mescit, twin proportional for full mosques
+        if is_small_mescit:
+            min_h = max(h_m * 1.6, 15.0)
+            sides = (1.0,)
+            r_base, r_shaft, cap_h = 0.95, 0.72, 4.2
+        else:
+            min_h = min(max(h_m * 1.65, 22.0), 32.0)
+            sides = (-1.0, 1.0)
+            r_base, r_shaft, cap_h = 1.40, 1.02, 6.4
+        min_top_y = roof_y + max(min_h * 0.76, 6.0)
+        for side in sides:
             mx = cx + vx * side * (span * 0.44) + ux * (len_u * 0.32)
             mz = cz + vz * side * (span * 0.44) + uz * (len_u * 0.32)
-            _push_cylinder_or_cone(bkt, mx, base_min_y, roof_y + 3.0, mz, 1.55, 1.35, 10, stone_trim)
-            _push_cylinder_or_cone(bkt, mx, roof_y + 3.0, min_top_y, mz, 1.15, 0.92, 12, stone_light)
-            # Şerefe balconies (two rings + emissive halo anchor)
-            for frac in (0.58, 0.86):
-                sy = roof_y + 3.0 + (min_top_y - (roof_y + 3.0)) * frac
-                _push_cylinder_or_cone(bkt, mx, sy - 0.35, sy + 0.45, mz, 1.52, 1.62, 12, stone_trim)
-                mosque_lights.append([round(mx, 3), round(sy + 0.6, 3), round(mz, 3), 0.0, 1.0, 0.0])
+            _push_cylinder_or_cone(bkt, mx, base_min_y, roof_y + 2.5, mz, r_base, r_base * 0.88, 10, stone_trim)
+            _push_cylinder_or_cone(bkt, mx, roof_y + 2.5, min_top_y, mz, r_shaft, r_shaft * 0.80, 12, stone_light)
+            balcony_fracs = (0.72,) if is_small_mescit else (0.55, 0.84)
+            for frac in balcony_fracs:
+                sy = roof_y + 2.5 + (min_top_y - (roof_y + 2.5)) * frac
+                _push_cylinder_or_cone(bkt, mx, sy - 0.30, sy + 0.40, mz, r_shaft * 1.32, r_shaft * 1.40, 12, stone_trim)
+                mosque_lights.append([round(mx, 3), round(sy + 0.55, 3), round(mz, 3), 0.0, 1.0, 0.0])
             # Conical lead cap (külah) + finial + aviation beacon
-            _push_cylinder_or_cone(bkt, mx, min_top_y, min_top_y + 7.2, mz, 0.98, 0.06, 12, lead_dome, cap_top=False)
-            _push_cylinder_or_cone(bkt, mx, min_top_y + 7.2, min_top_y + 8.6, mz, 0.14, 0.04, 8, gold_finial, cap_top=False)
-            beacons.append([round(mx, 3), round(min_top_y + 8.75, 3), round(mz, 3), 0.0, 1.0, 1.0])
+            _push_cylinder_or_cone(bkt, mx, min_top_y, min_top_y + cap_h, mz, r_shaft * 0.85, 0.06, 12, lead_dome, cap_top=False)
+            _push_cylinder_or_cone(bkt, mx, min_top_y + cap_h, min_top_y + cap_h + 1.2, mz, 0.12, 0.04, 8, gold_finial, cap_top=False)
+            beacons.append([round(mx, 3), round(min_top_y + cap_h + 1.35, 3), round(mz, 3), 0.0, 1.0, 1.0])
 
     return bkt, mosque_lights, beacons
 
@@ -257,6 +287,26 @@ def build_mosque_silhouettes(
 # ---------------------------------------------------------------------------
 # Instanced Props Placement (Trees, Lamps, HVAC, Skylights, Cars, Flags)
 # ---------------------------------------------------------------------------
+
+def _sample_ortho_rgb(
+    ortho_arr: np.ndarray | None,
+    meta: dict[str, Any],
+    x: float,
+    z: float,
+) -> tuple[float, float, float] | None:
+    if ortho_arr is None:
+        return None
+    oh, ow = ortho_arr.shape[:2]
+    b = meta["boundsLocalM"]
+    x_min, x_max = float(b["xMin"]), float(b["xMax"])
+    z_min, z_max = float(b["zMin"]), float(b["zMax"])
+    u = int(round((x - x_min) / max(x_max - x_min, 1e-6) * (ow - 1)))
+    v = int(round((z - z_min) / max(z_max - z_min, 1e-6) * (oh - 1)))
+    if not (0 <= u < ow and 0 <= v < oh):
+        return None
+    px = ortho_arr[v, u]
+    return float(px[0]), float(px[1]), float(px[2])
+
 
 def build_campus_instances(
     meta: dict[str, Any],
@@ -266,22 +316,87 @@ def build_campus_instances(
     landmarks: list[dict[str, Any]],
     takeoff_pad: dict[str, Any] | None,
     seed: int = 20260911,
+    ortho_arr: np.ndarray | None = None,
 ) -> dict[str, list[list[float]]]:
     rng = random.Random(seed)
     roads = campus_osm.get("roads", [])
     pitches = campus_osm.get("pitches", [])
+    parkings = campus_osm.get("parking", [])
+    squares = campus_osm.get("squares", [])
+    gardens = campus_osm.get("gardens", [])
+    main_bnd = ensure_upward_outer(clean_ring(campus_osm.get("campusBoundary", [])))
+    health_bnd = ensure_upward_outer(clean_ring(campus_osm.get("healthCampusBoundary", [])))
+    has_main_bnd = len(main_bnd) >= 3
+    has_health_bnd = len(health_bnd) >= 3
+    max_total_trees = 9500
+
     groups: dict[str, list[list[float]]] = {
         "trees": [],
+        "treesConifer": [],
+        "treesPurple": [],
         "lamps": [],
         "hvac": [],
         "skylights": [],
+        "solarRacks": [],
         "cars": [],
         "flagpoles": [],
         "beacons": [],
         "gateCanopies": [],
     }
 
-    def can_place_tree(x: float, z: float) -> bool:
+    # Spatial hash for O(1) organic Poisson spacing checks
+    tree_cell = 10.0
+    tree_grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
+
+    def _total_trees() -> int:
+        return len(groups["trees"]) + len(groups["treesConifer"]) + len(groups["treesPurple"])
+
+    def _register_tree(x: float, z: float, scale: float, variant: float, conifer: bool = False, purple: bool = False) -> None:
+        ty = terrain.get_height(x, z)
+        if purple:
+            target_key = "treesPurple"
+            eff_scale = rng.uniform(0.68, 1.05)
+        elif conifer:
+            target_key = "treesConifer"
+            eff_scale = rng.uniform(0.90, 1.45)
+        else:
+            target_key = "trees"
+            eff_scale = scale
+        groups[target_key].append([
+            round(x, 3), round(ty, 3), round(z, 3),
+            round(rng.uniform(0.0, math.tau), 3),
+            round(eff_scale, 3),
+            float(variant),
+        ])
+        key = (int(math.floor(x / tree_cell)), int(math.floor(z / tree_cell)))
+        tree_grid.setdefault(key, []).append((x, z))
+
+    def _too_close_tree(x: float, z: float, min_dist: float) -> bool:
+        md2 = min_dist * min_dist
+        cx = int(math.floor(x / tree_cell))
+        cz = int(math.floor(z / tree_cell))
+        rad = int(math.ceil(min_dist / tree_cell))
+        for dz in range(-rad, rad + 1):
+            for dx in range(-rad, rad + 1):
+                for ox, oz in tree_grid.get((cx + dx, cz + dz), ()):
+                    if (x - ox) * (x - ox) + (z - oz) * (z - oz) < md2:
+                        return True
+        return False
+
+    def _in_poly_list(px: float, pz: float, feats: list[dict[str, Any]]) -> bool:
+        for feat in feats:
+            outer = clean_ring(feat.get("outer", []))
+            if len(outer) < 3:
+                continue
+            inners = [clean_ring(hr) for hr in feat.get("inners", []) if len(clean_ring(hr)) >= 3]
+            if point_in_polygon_with_holes(px, pz, outer, inners):
+                return True
+        return False
+
+    def _in_campus(x: float, z: float) -> bool:
+        return (has_main_bnd and point_in_ring_2d(x, z, main_bnd)) or (has_health_bnd and point_in_ring_2d(x, z, health_bnd))
+
+    def can_place_tree(x: float, z: float, pad_m: float = 2.5) -> bool:
         y = terrain.get_height(x, z)
         if _is_in_takeoff_corridor(x, z, takeoff_pad, half_width_m=14.0, half_len_m=48.0):
             return False
@@ -289,66 +404,133 @@ def build_campus_instances(
             return False
         if _is_in_pitches(x, z, pitches):
             return False
-        if check_point_collision(colliders, x, y + 1.5, z, pad_m=2.5) is not None:
+        if check_point_collision(colliders, x, y + 1.5, z, pad_m=pad_m) is not None:
             return False
         return True
 
-    # 1) Trees from OSM natural=tree nodes
-    placed_trees_xy: list[tuple[float, float]] = []
-    for t in campus_osm.get("trees", []):
-        tx, tz = float(t["x"]), float(t["z"])
-        if not can_place_tree(tx, tz):
-            continue
-        ty = terrain.get_height(tx, tz)
-        groups["trees"].append([
-            round(tx, 3), round(ty, 3), round(tz, 3),
-            round(rng.uniform(0.0, math.tau), 3),
-            round(rng.uniform(0.82, 1.32), 3),
-            float(rng.randrange(3)),
-        ])
-        placed_trees_xy.append((tx, tz))
+    def is_ortho_green_woodland(x: float, z: float, strict_dark: bool = False) -> bool:
+        rgb = _sample_ortho_rgb(ortho_arr, meta, x, z)
+        if rgb is None:
+            return not strict_dark
+        r, g, b = rgb
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        if strict_dark:
+            return g > r * 1.04 and g > b * 1.12 and luma < 0.36
+        return g >= r * 0.95 and g >= b * 1.03 and luma < 0.56
 
-    # 2) Jittered Poisson-like trees inside natural=wood & leisure=park
-    min_spacing = 8.5
-    for grp_name in ("woods", "parks"):
-        step = 9.0 if grp_name == "woods" else 13.5
+    # 1) Trees from OSM natural=tree nodes & natural=tree_row
+    for t in campus_osm.get("trees", []):
+        if _total_trees() >= max_total_trees:
+            break
+        tx, tz = float(t["x"]), float(t["z"])
+        if not can_place_tree(tx, tz, pad_m=2.5):
+            continue
+        is_purp = _in_campus(tx, tz) and rng.random() < 0.35
+        _register_tree(tx, tz, rng.uniform(0.84, 1.38), float(rng.choice((1, 2))), conifer=(not is_purp and rng.random() < 0.22), purple=is_purp)
+
+    for tr in campus_osm.get("treeRows", []):
+        pts = tr.get("points") or []
+        for i in range(len(pts) - 1):
+            ax, az = float(pts[i][0]), float(pts[i][1])
+            bx, bz = float(pts[i + 1][0]), float(pts[i + 1][1])
+            seg = math.hypot(bx - ax, bz - az)
+            steps = max(1, int(seg / 9.0))
+            for s in range(steps + 1):
+                if _total_trees() >= max_total_trees:
+                    break
+                frac = s / steps
+                tx = ax + (bx - ax) * frac + rng.uniform(-0.8, 0.8)
+                tz = az + (bz - az) * frac + rng.uniform(-0.8, 0.8)
+                if not _too_close_tree(tx, tz, 6.0) and can_place_tree(tx, tz, pad_m=2.5):
+                    is_purp = _in_campus(tx, tz) and rng.random() < 0.35
+                    _register_tree(tx, tz, rng.uniform(0.85, 1.35), float(rng.choice((0, 1, 2))), conifer=(not is_purp and rng.random() < 0.22), purple=is_purp)
+
+    # 2) Organic jittered Poisson/clumped trees inside natural=wood & leisure=park
+    for grp_name, min_sp, max_sp, density_scale in (
+        ("woods", 6.5, 9.5, 1.15),
+        ("parks", 9.0, 13.5, 0.72),
+    ):
         for feat in campus_osm.get(grp_name, []):
+            if _total_trees() >= max_total_trees:
+                break
             outer = clean_ring(feat.get("outer", []))
             if len(outer) < 3:
                 continue
             inners = [clean_ring(hr) for hr in feat.get("inners", []) if len(clean_ring(hr)) >= 3]
             xs = [p[0] for p in outer]
             zs = [p[1] for p in outer]
-            z = min(zs) + step * 0.5
-            while z < max(zs):
-                x = min(xs) + step * 0.5
-                while x < max(xs):
-                    jx = x + rng.uniform(-0.35 * step, 0.35 * step)
-                    jz = z + rng.uniform(-0.35 * step, 0.35 * step)
-                    if point_in_polygon_with_holes(jx, jz, outer, inners) and can_place_tree(jx, jz):
-                        too_close = any((jx - ox) ** 2 + (jz - oz) ** 2 < min_spacing ** 2 for (ox, oz) in placed_trees_xy[-120:])
-                        if not too_close:
-                            jy = terrain.get_height(jx, jz)
-                            groups["trees"].append([
-                                round(jx, 3), round(jy, 3), round(jz, 3),
-                                round(rng.uniform(0.0, math.tau), 3),
-                                round(rng.uniform(0.75, 1.35), 3),
-                                float(rng.randrange(3)),
-                            ])
-                            placed_trees_xy.append((jx, jz))
-                    x += step
-                z += step
+            min_x, max_x = min(xs), max(xs)
+            min_z, max_z = min(zs), max(zs)
+            area_est = max((max_x - min_x) * (max_z - min_z), 100.0)
+            target_tries = min(int(area_est / (min_sp * min_sp) * density_scale), 4500)
+            for _ in range(target_tries):
+                if _total_trees() >= max_total_trees:
+                    break
+                jx = rng.uniform(min_x, max_x)
+                jz = rng.uniform(min_z, max_z)
+                if not point_in_polygon_with_holes(jx, jz, outer, inners):
+                    continue
+                if not is_ortho_green_woodland(jx, jz, strict_dark=False):
+                    continue
+                local_min = rng.uniform(min_sp, max_sp)
+                if _too_close_tree(jx, jz, local_min):
+                    continue
+                if not can_place_tree(jx, jz, pad_m=2.5):
+                    continue
+                is_purp = _in_campus(jx, jz) and rng.random() < 0.35
+                is_con = (not is_purp) and (rng.random() < (0.28 if grp_name == "woods" else 0.22))
+                var = 0.0 if (grp_name == "woods" and rng.random() < 0.62) else (1.0 if rng.random() < 0.55 else 2.0)
+                _register_tree(jx, jz, rng.uniform(0.78, 1.55), var, conifer=is_con, purple=is_purp)
 
-    # 3) Street / campus lamps every 27 m along roads
-    lamp_spacing_m = 27.0
+    # 2b) Satellite-guided scenic hillside forest (Istanbul dark-green pine canopy on Başıbüyük ridges)
+    if ortho_arr is not None and _total_trees() < max_total_trees:
+        b = meta["boundsLocalM"]
+        x_min, x_max = float(b["xMin"]), float(b["xMax"])
+        z_min, z_max = float(b["zMin"]), float(b["zMax"])
+        area_total = max((x_max - x_min) * (z_max - z_min), 1.0)
+        hillside_tries = min(int(area_total / 95.0), 42000)
+        for _ in range(hillside_tries):
+            if _total_trees() >= max_total_trees:
+                break
+            jx = rng.uniform(x_min + 12.0, x_max - 12.0)
+            jz = rng.uniform(z_min + 12.0, z_max - 12.0)
+            if not is_ortho_green_woodland(jx, jz, strict_dark=True):
+                continue
+            local_min = rng.uniform(11.0, 15.0)
+            if _too_close_tree(jx, jz, local_min):
+                continue
+            if _in_poly_list(jx, jz, parkings) or _in_poly_list(jx, jz, squares) or _in_poly_list(jx, jz, gardens):
+                continue
+            if not can_place_tree(jx, jz, pad_m=3.5):
+                continue
+            var = 0.0 if rng.random() < 0.68 else 1.0
+            _register_tree(jx, jz, rng.uniform(0.82, 1.50), var, conifer=(rng.random() < 0.28))
+
+    # 3) Marmara boulevard & main granite promenade saucer lamps (vali_2.jpg)
+    major_outside_hw = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified"}
+    skip_lamp_hw = {"steps", "path", "cycleway", "track", "bridleway"}
     for rd in roads:
         hw = str(rd.get("highway", ""))
-        if hw in ("steps", "path"):
+        if hw in skip_lamp_hw:
             continue
         pts = rd.get("points") or []
         if len(pts) < 2:
             continue
-        half_w = 0.5 * ROAD_WIDTHS_M.get(hw, 5.5) + 1.2
+        mid_p = pts[len(pts) // 2]
+        in_camp = _in_campus(float(mid_p[0]), float(mid_p[1])) if (has_main_bnd or has_health_bnd) else True
+        total_len = sum(
+            math.hypot(float(pts[i + 1][0]) - float(pts[i][0]), float(pts[i + 1][1]) - float(pts[i][1]))
+            for i in range(len(pts) - 1)
+        )
+        if hw in ("pedestrian", "footway"):
+            if not in_camp or total_len < 40.0:
+                continue
+        elif hw == "service" and total_len < 55.0:
+            continue
+        if not in_camp and hw not in major_outside_hw:
+            continue
+        lamp_spacing_m = 26.0 if in_camp else 65.0
+        half_w = 0.5 * ROAD_WIDTHS_M.get(hw, 5.5) + (0.85 if hw in ("pedestrian", "footway") else 1.2)
         acc = lamp_spacing_m * 0.5
         for i in range(len(pts) - 1):
             ax, az = float(pts[i][0]), float(pts[i][1])
@@ -366,39 +548,85 @@ def build_campus_instances(
                 ly = terrain.get_height(lx, lz)
                 if (
                     not _is_in_takeoff_corridor(lx, lz, takeoff_pad, half_width_m=9.0, half_len_m=36.0)
-                    and check_point_collision(colliders, lx, ly + 2.0, lz, pad_m=1.0) is None
+                    and not _in_poly_list(lx, lz, parkings)
+                    and not _in_poly_list(lx, lz, squares)
+                    and check_point_collision(colliders, lx, ly + 2.0, lz, pad_m=1.2) is None
                 ):
                     groups["lamps"].append([round(lx, 3), round(ly, 3), round(lz, 3), round(yaw, 3), 1.0, 0.0])
                 dist += lamp_spacing_m
             acc = dist - seg
 
-    # 4) Rooftop HVAC units, skylights & red aviation obstruction beacons
+    # 4) Clean contiguous 3D PV solar banks on Engineering & Technology roofs only, plus HVAC/skylights/beacons
+    max_solar_racks = 320
+    per_bldg_solar_cap = 24
     for b in colliders.get("buildings", []):
+        if b.get("role") == "COURTYARD_PLINTH":
+            continue
         preset = b.get("preset", "SURROUNDING")
         roof_y = float(b["roofY"])
+        deck_y = float(b.get("deckY", roof_y))
         h_m = float(b["heightM"])
         outer = clean_ring(b.get("outer", []))
         inners = [clean_ring(hr) for hr in b.get("inners", []) if len(clean_ring(hr)) >= 3]
         if len(outer) < 3:
             continue
         cx, cz, theta, len_u, len_v = _footprint_frame(outer)
-        if preset in ("FACULTY_MODERN", "ADMIN_GLASS", "SPORTS") and len_u > 14.0 and len_v > 10.0:
+        area_est = 0.5 * abs(sum(
+            outer[i][0] * outer[(i + 1) % len(outer)][1] - outer[(i + 1) % len(outer)][0] * outer[i][1]
+            for i in range(len(outer))
+        ))
+        nm_lc = str(b.get("name") or "").lower().strip()
+        is_eng_or_tech = nm_lc in ("m1", "m2", "m3", "m4", "m5", "t1", "t2", "t3", "t4") or any(
+            k in nm_lc for k in ("mühendislik", "muhendislik", "teknoloji")
+        )
+        placed_solar_here = 0
+        if (
+            b.get("inMainCampus") is True
+            and preset == "FACULTY_MODERN"
+            and is_eng_or_tech
+            and area_est >= 400.0
+            and len(groups["solarRacks"]) < max_solar_racks
+        ):
+            ux, uz = math.cos(theta), math.sin(theta)
+            vx, vz = -uz, ux
+            du_step, dv_step = 7.6, 5.4
+            u_lim = 0.5 * len_u
+            v_lim = 0.5 * len_v
+            du = -u_lim + 3.0
+            while du <= u_lim - 3.0 and placed_solar_here < per_bldg_solar_cap and len(groups["solarRacks"]) < max_solar_racks:
+                dv = -v_lim + 3.0
+                while dv <= v_lim - 3.0 and placed_solar_here < per_bldg_solar_cap and len(groups["solarRacks"]) < max_solar_racks:
+                    px = cx + ux * du + vx * dv
+                    pz = cz + uz * du + vz * dv
+                    if (
+                        point_in_polygon_with_holes(px, pz, outer, inners)
+                        and _min_dist_to_ring_edges(px, pz, outer, inners) >= 5.2
+                    ):
+                        groups["solarRacks"].append([round(px, 3), round(deck_y + 0.04, 3), round(pz, 3), round(theta, 3), 1.0, 0.0])
+                        placed_solar_here += 1
+                    dv += dv_step
+                du += du_step
+
+        if placed_solar_here == 0 and preset in ("FACULTY_MODERN", "ADMIN_GLASS", "SPORTS") and len_u > 14.0 and len_v > 10.0:
             ux, uz = math.cos(theta), math.sin(theta)
             vx, vz = -uz, ux
             for du in (-0.28 * len_u, 0.0, 0.28 * len_u):
                 for dv in (-0.20 * len_v, 0.20 * len_v):
                     px = cx + ux * du + vx * dv
                     pz = cz + uz * du + vz * dv
-                    if point_in_polygon_with_holes(px, pz, outer, inners):
+                    if (
+                        point_in_polygon_with_holes(px, pz, outer, inners)
+                        and _min_dist_to_ring_edges(px, pz, outer, inners) >= 3.8
+                    ):
                         target = "skylights" if abs(du) < 1e-3 and preset == "ADMIN_GLASS" else "hvac"
-                        groups[target].append([round(px, 3), round(roof_y, 3), round(pz, 3), round(theta, 3), 1.0, float(rng.randrange(2))])
+                        groups[target].append([round(px, 3), round(deck_y, 3), round(pz, 3), round(theta, 3), 1.0, float(rng.randrange(2))])
         if h_m >= 18.0:
             # Corner/apex blinking red aviation warning beacons
             bx, bz = outer[0][0], outer[0][1]
             groups["beacons"].append([round(bx, 3), round(roof_y + 0.65, 3), round(bz, 3), 0.0, 1.0, 0.0])
 
     # 5) Low-poly parked cars inside real parking polygons (clear of takeoff corridor)
-    for feat in campus_osm.get("parking", []):
+    for feat in parkings:
         outer = clean_ring(feat.get("outer", []))
         if len(outer) < 3:
             continue
@@ -414,15 +642,15 @@ def build_campus_instances(
             pz = rng.uniform(min(zs) + 3.0, max(zs) - 3.0)
             if not point_in_polygon_with_holes(px, pz, outer, inners):
                 continue
-            if _is_in_takeoff_corridor(px, pz, takeoff_pad, half_width_m=14.0, half_len_m=42.0):
+            if _is_in_takeoff_corridor(px, pz, takeoff_pad, half_width_m=30.0, half_len_m=60.0):
                 continue
             py = terrain.get_height(px, pz)
             groups["cars"].append([round(px, 3), round(py, 3), round(pz, 3), round(theta, 3), 1.0, float(rng.randrange(4))])
             placed += 1
 
     # 6) Flagpoles on main square & gate canopy anchors on real OSM GATE landmarks
-    if campus_osm.get("squares"):
-        sq = clean_ring(campus_osm["squares"][0].get("outer", []))
+    if squares:
+        sq = clean_ring(squares[0].get("outer", []))
         if len(sq) >= 3:
             scx = sum(p[0] for p in sq) / len(sq)
             scz = sum(p[1] for p in sq) / len(sq)
@@ -455,9 +683,17 @@ def build_rte_details(data_dir: Path, seed: int = 20260911) -> dict[str, Any]:
     heights = np.frombuffer((data_dir / "heightmap.raw").read_bytes(), dtype="<f4").reshape((h, w))
     terrain = TerrainSampler(meta, heights)
 
+    ortho_arr: np.ndarray | None = None
+    ortho_name = meta.get("groundOrthoFile")
+    if ortho_name:
+        ortho_path = data_dir / str(ortho_name)
+        if ortho_path.exists():
+            ortho_arr = np.asarray(Image.open(ortho_path).convert("RGB"), dtype=np.float32) / 255.0
+
     mosque_bkt, mosque_lights, mosque_beacons = build_mosque_silhouettes(colliders)
     inst_groups = build_campus_instances(
-        meta, terrain, campus_osm, colliders, landmarks, geom_manifest.get("takeoffPad"), seed=seed
+        meta, terrain, campus_osm, colliders, landmarks, geom_manifest.get("takeoffPad"),
+        seed=seed, ortho_arr=ortho_arr,
     )
     inst_groups["mosqueLights"] = mosque_lights
     inst_groups["beacons"].extend(mosque_beacons)
@@ -554,10 +790,15 @@ def run_selftest() -> int:
         col = json.loads((tmp / "campus_colliders.json").read_text(encoding="utf-8"))
         im = json.loads((tmp / "campus_instances_manifest.json").read_text(encoding="utf-8"))
         ib = (tmp / "campus_instances.bin").read_bytes()
+        assert "treesConifer" in im["groups"] and "treesPurple" in im["groups"] and "solarRacks" in im["groups"]
         tg = im["groups"]["trees"]
-        trees = np.frombuffer(ib, dtype="<f4", count=tg["count"] * 6, offset=tg["offsetBytes"]).reshape((-1, 6))
-        assert tg["count"] > 0
-        for row in trees:
+        tcg = im["groups"]["treesConifer"]
+        tpg = im["groups"]["treesPurple"]
+        trees = np.frombuffer(ib, dtype="<f4", count=tg["count"] * 6, offset=tg["offsetBytes"]).reshape((-1, 6)) if tg["count"] > 0 else np.zeros((0, 6), dtype="<f4")
+        trees_c = np.frombuffer(ib, dtype="<f4", count=tcg["count"] * 6, offset=tcg["offsetBytes"]).reshape((-1, 6)) if tcg["count"] > 0 else np.zeros((0, 6), dtype="<f4")
+        trees_p = np.frombuffer(ib, dtype="<f4", count=tpg["count"] * 6, offset=tpg["offsetBytes"]).reshape((-1, 6)) if tpg["count"] > 0 else np.zeros((0, 6), dtype="<f4")
+        assert tg["count"] + tcg["count"] + tpg["count"] > 0
+        for row in np.vstack([trees, trees_c, trees_p]):
             tx, ty, tz = float(row[0]), float(row[1]), float(row[2])
             assert not _is_near_road(tx, tz, osm_fixture["roads"], 1.5), f"Tree inside road: {(tx, tz)}"
             assert not _is_in_pitches(tx, tz, osm_fixture["pitches"]), f"Tree inside pitch: {(tx, tz)}"

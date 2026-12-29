@@ -3231,3 +3231,92 @@ test('T33: Deep audit renderer/GLSL/UI invariants (#1, #2, #5, #6, #7, #8, #10, 
     assert.ok(plDefault.active && Math.abs(plDefault.pos[1] - 0.28) < 1e-6, `Flat default flare light must clamp to 0.28, got ${plDefault.pos[1]}`);
   }
 });
+
+test('T34: RTE aerial orthophoto wiring, context-loss cleanup, pitched-roof guard & Marmara facade/solar roofs', () => {
+  // Ground shader declares uRteOrthoTex / uRteHasOrtho and samples on unit 11
+  assert.ok(GROUND_SHADER_SRC.includes('uniform sampler2D uRteOrthoTex;'));
+  assert.ok(GROUND_SHADER_SRC.includes('uniform float uRteHasOrtho;'));
+  assert.ok(GROUND_SHADER_SRC.includes('texture(uRteOrthoTex, spUv).rgb'));
+  const src = fs.readFileSync(path.join(__dirname, 'sim_renderer.js'), 'utf8');
+  assert.ok(src.includes("gl.uniform1i(this._uGround.rteOrthoTex, 11);"));
+  assert.ok(src.includes('this._rteOrthoTex = null;'));
+  assert.ok(src.includes("meta?.groundOrthoFile"));
+  assert.ok(src.includes('this._rteOrthoTex = otex;'));
+
+  // RTE shader keeps sloped pitched roofs free of facade windows (N.y > 0.35), uses wall-local UVs & anti-aliased solar panels
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('if (N.y > 0.35)'), 'Roof threshold must be N.y > 0.35 so pitched roofs never draw windows');
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('float wallRelY = vUv.y * 5.0;'), 'RTE facade shader must read wall-local height from vUv.y * 5.0');
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('solarFade'), 'FACULTY_MODERN shader must distance-fade anti-aliased photovoltaic solar-panel rows');
+
+  // Crisp RTE scale profile keeps fogMaxDist inside [600, 1200] with lower haze density
+  assert.ok(RTE_SCALE_PROFILE.fogMaxDist >= 600 && RTE_SCALE_PROFILE.fogMaxDist <= 1200);
+  assert.ok(RTE_SCALE_PROFILE.fogBaseDensity <= 0.002);
+
+  // _resetGlTracking clears _rteOrthoTex on context loss
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  renderer.mapId = 'rte_kulliyesi';
+  renderer._rteOrthoTex = { fake: true };
+  renderer._resetGlTracking();
+  assert.equal(renderer._rteOrthoTex, null, '_resetGlTracking must clear _rteOrthoTex');
+  renderer.dispose();
+});
+
+test('T35: dual-layer z=18 core orthophoto (unit 12), sphericalized 2-species trees, solarRacks, interior parallax & trim guard', () => {
+  // Ground shader declares uRteOrthoCoreTex / uRteCoreBounds / uRteHasOrthoCore / uRteTakeoffPad
+  assert.ok(GROUND_SHADER_SRC.includes('uniform sampler2D uRteOrthoCoreTex;'));
+  assert.ok(GROUND_SHADER_SRC.includes('uniform vec4 uRteCoreBounds;'));
+  assert.ok(GROUND_SHADER_SRC.includes('uniform float uRteHasOrthoCore;'));
+  assert.ok(GROUND_SHADER_SRC.includes('uniform vec4 uRteTakeoffPad;'));
+  assert.ok(GROUND_SHADER_SRC.includes('texture(uRteOrthoCoreTex, clamp(cUv, 0.0, 1.0)).rgb'));
+
+  const src = fs.readFileSync(path.join(__dirname, 'sim_renderer.js'), 'utf8');
+  assert.ok(src.includes('gl.uniform1i(this._uGround.rteOrthoCoreTex, 12);'));
+  assert.ok(src.includes("rteTakeoffPad: gl.getUniformLocation(this._progGround, 'uRteTakeoffPad')"));
+  assert.ok(src.includes('this._rteOrthoCoreTex = null;'));
+  assert.ok(src.includes('meta?.groundOrthoCoreFile'));
+  assert.ok(src.includes('this._rteOrthoCoreTex = ctex;'));
+  assert.ok(src.includes("['treesConifer', 'treeConifer', 20]"));
+  assert.ok(src.includes("['treesPurple', 'treePurple', 26]"));
+  assert.ok(src.includes("['solarRacks', 'solarRack', 25]"));
+
+  // RTE shader has pure 3D trim guard, perforated lattice screen, checkerboard health campus, glass towers, interior parallax, solarRack branch & GLSL ES 3.00 hygiene
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('wallRelY < -1200.0'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('wallRelY < -100.0'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('isGlassTower'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('isHealthChecker'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('roomDepth'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('isTealEave'));
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('uRtePreset > 24.5 && uRtePreset < 25.5'));
+  assert.ok(!/layout\s*\(\s*binding\s*=/.test(RTE_FRAGMENT_SHADER_SRC));
+  assert.ok(!/layout\s*\(\s*binding\s*=/.test(GROUND_SHADER_SRC));
+  assert.ok(!/\b(?:saturate|lerp|tex2D)\s*\(/.test(RTE_FRAGMENT_SHADER_SRC));
+
+  // _buildRtePropMesh produces valid finite vertices & unit normals for tree, treeConifer, lamp, solarRack
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  renderer.mapId = 'rte_kulliyesi';
+  renderer._rteOrthoCoreTex = { fake: true };
+  renderer._resetGlTracking();
+  assert.equal(renderer._rteOrthoCoreTex, null, '_resetGlTracking must clear _rteOrthoCoreTex');
+
+  for (const kind of ['tree', 'treeConifer', 'treePurple', 'lamp', 'solarRack', 'gateCanopy']) {
+    const m = renderer._buildRtePropMesh(renderer.gl, kind);
+    assert.ok(m.pos.length > 0 && m.idx.length > 0, `${kind} mesh must be non-empty`);
+    assert.equal(m.pos.length, m.norm.length, `${kind} pos/norm length mismatch`);
+    for (let i = 0; i < m.pos.length; i++) {
+      assert.ok(Number.isFinite(m.pos[i]), `${kind} non-finite pos[${i}]`);
+    }
+    for (let i = 0; i < m.norm.length; i += 3) {
+      const len = Math.hypot(m.norm[i], m.norm[i + 1], m.norm[i + 2]);
+      assert.ok(len >= 0.95 && len <= 1.05, `${kind} non-unit normal len=${len}`);
+    }
+    const vCount = m.pos.length / 3;
+    for (let i = 0; i < m.idx.length; i++) {
+      assert.ok(m.idx[i] < vCount, `${kind} index out of bounds`);
+    }
+  }
+  renderer.dispose();
+});

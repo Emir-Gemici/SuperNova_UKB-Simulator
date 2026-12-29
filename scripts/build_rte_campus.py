@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -40,9 +41,9 @@ DEFAULT_CONFIG_PATH = SCRIPT_DIR / "rte_kulliyesi_config.json"
 # Architectural presets & albedo palettes (matching 01-03 shader conventions)
 PRESET_PALETTES: dict[str, dict[str, tuple[float, float, float]]] = {
     "FACULTY_MODERN": {
-        "wall": (0.80, 0.77, 0.71),
-        "roof": (0.35, 0.37, 0.41),
-        "skirt": (0.48, 0.46, 0.43),
+        "wall": (0.67, 0.66, 0.63),
+        "roof": (0.68, 0.71, 0.74),
+        "skirt": (0.39, 0.40, 0.42),
     },
     "MOSQUE": {
         "wall": (0.86, 0.83, 0.76),
@@ -50,32 +51,49 @@ PRESET_PALETTES: dict[str, dict[str, tuple[float, float, float]]] = {
         "skirt": (0.56, 0.53, 0.49),
     },
     "ADMIN_GLASS": {
-        "wall": (0.52, 0.62, 0.70),
-        "roof": (0.28, 0.33, 0.40),
-        "skirt": (0.44, 0.46, 0.49),
+        "wall": (0.90, 0.91, 0.92),
+        "roof": (0.34, 0.37, 0.42),
+        "skirt": (0.52, 0.53, 0.55),
     },
     "SPORTS": {
-        "wall": (0.72, 0.74, 0.76),
-        "roof": (0.32, 0.39, 0.48),
-        "skirt": (0.46, 0.47, 0.48),
+        "wall": (0.76, 0.77, 0.78),
+        "roof": (0.36, 0.42, 0.49),
+        "skirt": (0.50, 0.51, 0.52),
     },
     "UTILITY": {
-        "wall": (0.68, 0.66, 0.62),
-        "roof": (0.40, 0.40, 0.42),
-        "skirt": (0.44, 0.43, 0.41),
+        "wall": (0.74, 0.71, 0.66),
+        "roof": (0.48, 0.47, 0.46),
+        "skirt": (0.48, 0.46, 0.43),
     },
     "SURROUNDING": {
-        "wall": (0.70, 0.66, 0.60),
-        "roof": (0.44, 0.38, 0.34),
-        "skirt": (0.45, 0.43, 0.40),
+        "wall": (0.80, 0.76, 0.69),
+        "roof": (0.62, 0.37, 0.28),
+        "skirt": (0.50, 0.47, 0.43),
     },
 }
 
+SURROUNDING_WALL_PALETTES: tuple[tuple[float, float, float], ...] = (
+    (0.84, 0.80, 0.72),  # warm cream
+    (0.79, 0.73, 0.64),  # sand plaster
+    (0.85, 0.84, 0.81),  # off-white
+    (0.82, 0.75, 0.62),  # soft ochre
+    (0.75, 0.74, 0.71),  # warm grey
+    (0.80, 0.70, 0.61),  # muted peach-terracotta
+)
+
+SURROUNDING_ROOF_PALETTES: tuple[tuple[float, float, float], ...] = (
+    (0.62, 0.35, 0.27),
+    (0.68, 0.40, 0.30),
+    (0.56, 0.33, 0.25),
+    (0.64, 0.42, 0.32),
+    (0.52, 0.36, 0.30),
+)
+
 SURFACE_COLORS: dict[str, tuple[float, float, float]] = {
-    "ROAD_ASPHALT": (0.32, 0.32, 0.34),
-    "WALKWAY": (0.66, 0.63, 0.58),
+    "ROAD_ASPHALT": (0.24, 0.25, 0.27),
+    "WALKWAY": (0.74, 0.76, 0.78),
     "PARKING_PLAZA": (0.48, 0.47, 0.46),
-    "SPORTS_PITCH": (0.24, 0.49, 0.25),
+    "SPORTS_PITCH": (0.21, 0.47, 0.36),
 }
 
 ROAD_WIDTHS_M: dict[str, float] = {
@@ -608,6 +626,328 @@ def triangulate_polygon_xz(
 # Architectural Preset & Height Classification (NO fabricated names!)
 # ---------------------------------------------------------------------------
 
+def _building_hash_01(bid: str, salt: int = 0) -> float:
+    h = (2166136261 + salt * 16777619) & 0xFFFFFFFF
+    for ch in bid:
+        h ^= ord(ch)
+        h = (h * 16777619) & 0xFFFFFFFF
+    return (h & 0xFFFFFF) / float(0xFFFFFF)
+
+
+def sample_footprint_ortho_rgb(
+    ortho_arr: np.ndarray | None,
+    meta: dict[str, Any],
+    outer: list[tuple[float, float]],
+    inners: list[list[tuple[float, float]]],
+) -> tuple[float, float, float] | None:
+    """Sample median roof RGB from reprojected ground_ortho.jpg inside footprint."""
+    if ortho_arr is None or not outer:
+        return None
+    oh, ow = ortho_arr.shape[:2]
+    b = meta["boundsLocalM"]
+    x_min, x_max = float(b["xMin"]), float(b["xMax"])
+    z_min, z_max = float(b["zMin"]), float(b["zMax"])
+    span_x = max(x_max - x_min, 1e-6)
+    span_z = max(z_max - z_min, 1e-6)
+    xs = [p[0] for p in outer]
+    zs = [p[1] for p in outer]
+    min_x, max_x = min(xs), max(xs)
+    min_z, max_z = min(zs), max(zs)
+    # Sample up to ~64 interior points (8x8 grid inside AABB filtered by polygon-with-holes)
+    n_side = 8
+    samples: list[np.ndarray] = []
+    for rz in range(n_side):
+        pz = min_z + (rz + 0.5) / n_side * (max_z - min_z)
+        for rx in range(n_side):
+            px = min_x + (rx + 0.5) / n_side * (max_x - min_x)
+            if point_in_polygon_with_holes(px, pz, outer, inners):
+                u = int(round((px - x_min) / span_x * (ow - 1)))
+                v = int(round((pz - z_min) / span_z * (oh - 1)))
+                if 0 <= u < ow and 0 <= v < oh:
+                    samples.append(ortho_arr[v, u])
+    if not samples:
+        cx = sum(xs) / len(xs)
+        cz = sum(zs) / len(zs)
+        u = int(round((cx - x_min) / span_x * (ow - 1)))
+        v = int(round((cz - z_min) / span_z * (oh - 1)))
+        if 0 <= u < ow and 0 <= v < oh:
+            samples.append(ortho_arr[v, u])
+    if not samples:
+        return None
+    arr = np.stack(samples, axis=0)
+    luma = 0.299 * arr[:, 0] + 0.587 * arr[:, 1] + 0.114 * arr[:, 2]
+    lit = arr[luma >= 0.12]
+    use = lit if len(lit) >= max(2, len(arr) // 4) else arr
+    med = np.median(use, axis=0)
+    return (float(np.clip(med[0], 0.08, 0.96)), float(np.clip(med[1], 0.08, 0.96)), float(np.clip(med[2], 0.08, 0.96)))
+
+
+def _ring_centroid_2d(ring: list[tuple[float, float]]) -> tuple[float, float]:
+    n = max(len(ring), 1)
+    return sum(p[0] for p in ring) / n, sum(p[1] for p in ring) / n
+
+
+def _is_star_shaped_for_pitched_roof(outer: list[tuple[float, float]]) -> tuple[bool, tuple[float, float]]:
+    """Verify ring (upward-CCW in x,z) is safe for a centroid-apex hipped roof."""
+    if not (3 <= len(outer) <= 8):
+        return False, (0.0, 0.0)
+    cx, cz = _ring_centroid_2d(outer)
+    for i in range(len(outer)):
+        a = outer[i]
+        b = outer[(i + 1) % len(outer)]
+        # For upward-CCW outer in (x,z), signed_area_xz((a, b, c)) < 0
+        tri_area_2 = (b[0] - a[0]) * (cz - a[1]) - (b[1] - a[1]) * (cx - a[0])
+        if tri_area_2 >= -1e-2:
+            return False, (cx, cz)
+    return True, (cx, cz)
+
+
+def pair_faculty_courtyard_wings(
+    buildings: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Pair OSM U-shaped `building=roof, layer=1` wings with enclosing host faculty squares.
+
+    Returns (host_info_by_id, wing_info_by_id).
+    """
+    candidates: list[tuple[int, dict[str, Any], list[tuple[float, float]], float]] = []
+    for idx, b in enumerate(buildings):
+        btype = str(b.get("buildingType") or "").strip().lower()
+        if btype in ("no", "none", "ruins", "roof"):
+            continue
+        outer = ensure_upward_outer(clean_ring(b.get("outer", [])))
+        if len(outer) < 3:
+            continue
+        area = abs(signed_area_xz(outer))
+        candidates.append((idx, b, outer, area))
+
+    host_info: dict[str, dict[str, Any]] = {}
+    wing_info: dict[str, dict[str, Any]] = {}
+    for w_b in buildings:
+        btype = str(w_b.get("buildingType") or "").strip().lower()
+        if btype != "roof" or str(w_b.get("layer", "")).strip() != "1":
+            continue
+        w_outer = ensure_upward_outer(clean_ring(w_b.get("outer", [])))
+        if len(w_outer) < 3:
+            continue
+        w_area = abs(signed_area_xz(w_outer))
+        if w_area < 250.0:
+            continue
+        wcx, wcz = _ring_centroid_2d(w_outer)
+        best_host = None
+        best_host_area = float("inf")
+        for _, h_b, h_outer, h_area in candidates:
+            if h_area <= w_area * 1.05:
+                continue
+            h_inners = [ensure_hole_cw(clean_ring(hr)) for hr in h_b.get("inners", []) if len(clean_ring(hr)) >= 3]
+            hits = sum(1 for (vx, vz) in w_outer if point_in_polygon_with_holes(vx, vz, h_outer, h_inners))
+            if point_in_polygon_with_holes(wcx, wcz, h_outer, h_inners) or hits >= max(3, len(w_outer) // 2):
+                if h_area < best_host_area:
+                    best_host_area = h_area
+                    best_host = h_b
+        if best_host is not None:
+            hid = str(best_host.get("id") or "")
+            wid = str(w_b.get("id") or "")
+            host_levels = best_host.get("levels")
+            wing_levels = w_b.get("levels")
+            try:
+                hl = float(host_levels) if host_levels is not None else 0.0
+            except (TypeError, ValueError):
+                hl = 0.0
+            try:
+                wl = float(wing_levels) if wing_levels is not None else 0.0
+            except (TypeError, ValueError):
+                wl = 0.0
+            # Authentic Marmara two-tier pavilions: 2-story courtyard plinth (7.2 m) + 4-story U-wings (15.2 m)
+            eff_levels = max(hl, wl, 4.0)
+            wing_h = min(eff_levels * 3.8, 15.2)
+            host_info[hid] = {
+                "role": "COURTYARD_PLINTH",
+                "heightM": 7.2,
+                "wingId": wid,
+            }
+            wing_info[wid] = {
+                "role": "FACULTY_WING",
+                "hostId": hid,
+                "inheritedName": best_host.get("name"),
+                "heightM": round(wing_h, 3),
+                "preset": "FACULTY_MODERN",
+            }
+    return host_info, wing_info
+
+
+SLATE_TEAL_ROOF: tuple[float, float, float] = (0.66, 0.69, 0.72)
+CREAM_ROOF_DECK: tuple[float, float, float] = (0.87, 0.86, 0.82)
+
+
+def _segs_intersect_2d(
+    a: tuple[float, float], b: tuple[float, float],
+    c: tuple[float, float], d: tuple[float, float],
+) -> bool:
+    def _orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    o1 = _orient(a, b, c)
+    o2 = _orient(a, b, d)
+    o3 = _orient(c, d, a)
+    o4 = _orient(c, d, b)
+    eps = 1e-8
+    return ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and ((o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps))
+
+
+def _inset_ring_xz(ring: list[tuple[float, float]], inset_m: float) -> list[tuple[float, float]] | None:
+    """Compute a safe inward mitered offset for an upward-CCW ring in (x, z); None if degenerate."""
+    n = len(ring)
+    if n < 3:
+        return None
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        p_prev = ring[(i - 1) % n]
+        p_cur = ring[i]
+        p_next = ring[(i + 1) % n]
+        e1x, e1z = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+        e2x, e2z = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+        l1 = math.hypot(e1x, e1z)
+        l2 = math.hypot(e2x, e2z)
+        if l1 < 0.2 or l2 < 0.2:
+            return None
+        n1x, n1z = e1z / l1, -e1x / l1
+        n2x, n2z = e2z / l2, -e2x / l2
+        bx, bz = n1x + n2x, n1z + n2z
+        bl = math.hypot(bx, bz)
+        if bl < 1e-4:
+            out.append((p_cur[0] + n1x * inset_m, p_cur[1] + n1z * inset_m))
+            continue
+        bx /= bl
+        bz /= bl
+        cos_half = bx * n1x + bz * n1z
+        if cos_half < 0.35:
+            return None
+        dist = min(inset_m / cos_half, inset_m * 2.2)
+        out.append((p_cur[0] + bx * dist, p_cur[1] + bz * dist))
+    # Edge-direction inversion guard (prevents collapsed/reversed edges on thin concave U-wings)
+    for i in range(n):
+        ox0, oz0 = ring[i]
+        ox1, oz1 = ring[(i + 1) % n]
+        nx0, nz0 = out[i]
+        nx1, nz1 = out[(i + 1) % n]
+        if (ox1 - ox0) * (nx1 - nx0) + (oz1 - oz0) * (nz1 - nz0) <= 0.0:
+            return None
+    # Non-adjacent edge self-intersection guard
+    for i in range(n):
+        a, b = out[i], out[(i + 1) % n]
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            if _segs_intersect_2d(a, b, out[j], out[(j + 1) % n]):
+                return None
+    orig_area = abs(signed_area_xz(ring))
+    new_area = signed_area_xz(out)
+    if new_area >= 0.0 or abs(new_area) >= orig_area * 0.999 or abs(new_area) < orig_area * 0.06:
+        return None
+    return out
+
+
+def _try_inset_ring_xz(
+    ring: list[tuple[float, float]],
+    distances: tuple[float, ...] = (3.2, 2.4, 1.7),
+) -> list[tuple[float, float]] | None:
+    """Return the first valid inward-offset ring from candidate inset distances."""
+    for d in distances:
+        res = _inset_ring_xz(ring, d)
+        if res is not None:
+            return res
+    return None
+
+
+def _push_wall_box_extrusion(
+    bkt: BatchBucket,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    nx: float,
+    nz: float,
+    y0: float,
+    y1: float,
+    depth_m: float,
+    col: tuple[float, float, float],
+    uv_v: float = -200.0,
+) -> int:
+    """Emit a 3D outward architectural projection (10 tris, v=-200.0 trim marker, zero windows)."""
+    ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+    elen = math.hypot(ex, ez)
+    if elen < 1e-4 or y1 <= y0 + 1e-4 or depth_m < 1e-4:
+        return 0
+    tx, tz = ex / elen, ez / elen
+    q0 = (p0[0] + nx * depth_m, p0[1] + nz * depth_m)
+    q1 = (p1[0] + nx * depth_m, p1[1] + nz * depth_m)
+    u1 = elen * 0.2
+    du = depth_m * 0.2
+    # Front vertical face
+    bkt.push_tri_checked((q0[0], y0, q0[1]), (q1[0], y0, q1[1]), (q1[0], y1, q1[1]), (0.0, uv_v), (u1, uv_v), (u1, uv_v), col, (nx, 0.0, nz))
+    bkt.push_tri_checked((q0[0], y0, q0[1]), (q1[0], y1, q1[1]), (q0[0], y1, q0[1]), (0.0, uv_v), (u1, uv_v), (0.0, uv_v), col, (nx, 0.0, nz))
+    # Left cheek (-t)
+    bkt.push_tri_checked((p0[0], y0, p0[1]), (q0[0], y0, q0[1]), (q0[0], y1, q0[1]), (0.0, uv_v), (du, uv_v), (du, uv_v), col, (-tx, 0.0, -tz))
+    bkt.push_tri_checked((p0[0], y0, p0[1]), (q0[0], y1, q0[1]), (p0[0], y1, p0[1]), (0.0, uv_v), (du, uv_v), (0.0, uv_v), col, (-tx, 0.0, -tz))
+    # Right cheek (+t)
+    bkt.push_tri_checked((q1[0], y0, q1[1]), (p1[0], y0, p1[1]), (p1[0], y1, p1[1]), (0.0, uv_v), (du, uv_v), (du, uv_v), col, (tx, 0.0, tz))
+    bkt.push_tri_checked((q1[0], y0, q1[1]), (p1[0], y1, p1[1]), (q1[0], y1, q1[1]), (0.0, uv_v), (du, uv_v), (0.0, uv_v), col, (tx, 0.0, tz))
+    # Top cap (+Y)
+    bkt.push_tri_checked((p0[0], y1, p0[1]), (p1[0], y1, p1[1]), (q1[0], y1, q1[1]), (0.0, uv_v), (u1, uv_v), (u1, uv_v), col, (0.0, 1.0, 0.0))
+    bkt.push_tri_checked((p0[0], y1, p0[1]), (q1[0], y1, q1[1]), (q0[0], y1, q0[1]), (0.0, uv_v), (u1, uv_v), (0.0, uv_v), col, (0.0, 1.0, 0.0))
+    # Bottom soffit (-Y)
+    bkt.push_tri_checked((p0[0], y0, p0[1]), (q0[0], y0, q0[1]), (q1[0], y0, q1[1]), (0.0, uv_v), (0.0, uv_v), (u1, uv_v), col, (0.0, -1.0, 0.0))
+    bkt.push_tri_checked((p0[0], y0, p0[1]), (q1[0], y0, q1[1]), (p1[0], y0, p1[1]), (0.0, uv_v), (u1, uv_v), (u1, uv_v), col, (0.0, -1.0, 0.0))
+    return 10
+
+
+def _outset_ring_xz(ring: list[tuple[float, float]], outset_m: float) -> list[tuple[float, float]] | None:
+    """Compute a safe outward mitered offset for an upward-CCW ring in (x, z); None if degenerate."""
+    n = len(ring)
+    if n < 3:
+        return None
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        p_prev = ring[(i - 1) % n]
+        p_cur = ring[i]
+        p_next = ring[(i + 1) % n]
+        e1x, e1z = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+        e2x, e2z = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+        l1 = math.hypot(e1x, e1z)
+        l2 = math.hypot(e2x, e2z)
+        if l1 < 0.2 or l2 < 0.2:
+            return None
+        # Outward normal for upward-CCW ring in (x, z)
+        n1x, n1z = -e1z / l1, e1x / l1
+        n2x, n2z = -e2z / l2, e2x / l2
+        bx, bz = n1x + n2x, n1z + n2z
+        bl = math.hypot(bx, bz)
+        if bl < 1e-4:
+            out.append((p_cur[0] + n1x * outset_m, p_cur[1] + n1z * outset_m))
+            continue
+        bx /= bl
+        bz /= bl
+        cos_half = bx * n1x + bz * n1z
+        if cos_half < 0.35:
+            return None
+        dist = min(outset_m / cos_half, outset_m * 2.0)
+        out.append((p_cur[0] + bx * dist, p_cur[1] + bz * dist))
+    orig_area = abs(signed_area_xz(ring))
+    new_area = signed_area_xz(out)
+    if new_area >= 0.0 or abs(new_area) <= orig_area * 1.001 or abs(new_area) > orig_area * 2.2:
+        return None
+    return out
+
+
+def _try_outset_ring_xz(
+    ring: list[tuple[float, float]],
+    distances: tuple[float, ...] = (1.95, 1.45, 0.95),
+) -> list[tuple[float, float]] | None:
+    """Return the first valid outward-offset ring from candidate cantilever distances."""
+    for d in distances:
+        res = _outset_ring_xz(ring, d)
+        if res is not None:
+            return res
+    return None
+
+
 # Verified real OSM ID overrides for known main campus buildings missing
 # semantic building=* tags (zero fabricated buildings or names).
 CAMPUS_BUILDING_OVERRIDES: dict[str, dict[str, Any]] = {
@@ -621,13 +961,19 @@ CAMPUS_BUILDING_OVERRIDES: dict[str, dict[str, Any]] = {
 }
 
 
-def classify_building_preset(b: dict[str, Any]) -> str:
+def classify_building_preset(
+    b: dict[str, Any],
+    in_main_campus: bool = False,
+    in_health_campus: bool = False,
+    area_m2: float = 0.0,
+) -> str:
     bid = str(b.get("id") or "")
     if bid in CAMPUS_BUILDING_OVERRIDES:
         return str(CAMPUS_BUILDING_OVERRIDES[bid]["preset"])
     name = (b.get("name") or "").lower()
     btype = (b.get("buildingType") or "").lower()
-    if "cami" in name or "mosque" in name or btype == "mosque":
+    amenity = (b.get("amenity") or "").lower()
+    if amenity == "place_of_worship" or "mescit" in name or "cami" in name or "mosque" in name or btype == "mosque":
         return "MOSQUE"
     if any(k in name for k in ("rektörlük", "rektorluk", "kütüphane", "kutuphane", "kültür", "kultur", "idari", "kongre")):
         return "ADMIN_GLASS"
@@ -635,16 +981,34 @@ def classify_building_preset(b: dict[str, Any]) -> str:
         return "SPORTS"
     is_sgk_or_center = any(k in name for k in ("sosyal güvenlik", "sosyal guvenlik", "güvenlik merkezi", "guvenlik merkezi"))
     if (
-        (not is_sgk_or_center and any(k in name for k in ("güvenlik", "guvenlik", "nizamiye", "trafo", "depo", "bekçi", "bekci", "wc", "teknik")))
-        or btype in ("guardhouse", "shed", "garage", "service", "transformer_tower", "kiosk")
+        (not is_sgk_or_center and any(k in name for k in ("güvenlik", "guvenlik", "nizamiye", "trafo", "depo", "bekçi", "bekci", "wc", "teknik", "giriş", "giris", "kapı", "kapi")))
+        or btype in ("guardhouse", "shed", "garage", "service", "transformer_tower", "kiosk", "roof")
     ):
         return "UTILITY"
+    if in_main_campus:
+        if btype == "dormitory":
+            return "FACULTY_MODERN"
+        if area_m2 > 0.0 and area_m2 < 140.0:
+            return "UTILITY"
+        return "FACULTY_MODERN"
+    if in_health_campus:
+        if any(k in name for k in ("tıp", "tip", "diş", "dis", "hemşire", "hemsire", "gastro", "fakülte", "fakulte", "enstitü", "enstitu")):
+            return "FACULTY_MODERN"
+        if "hastane" in name or btype == "hospital":
+            return "ADMIN_GLASS"
     if any(k in name for k in ("fakülte", "fakulte", "enstitü", "enstitu", "yüksekokul", "yuksekokul", "laboratuvar", "derslik", "amfi", "bölüm", "bolum")) or btype in ("university", "college", "school", "faculty"):
         return "FACULTY_MODERN"
     return "SURROUNDING"
 
 
-def resolve_building_height(b: dict[str, Any], preset: str) -> tuple[float, str]:
+def resolve_building_height(
+    b: dict[str, Any],
+    preset: str,
+    in_main_campus: bool = False,
+    area_m2: float = 0.0,
+) -> tuple[float, str]:
+    name = (b.get("name") or "").lower()
+    btype = (b.get("buildingType") or "").lower()
     # 1) Explicit height tag (raw OSM height already parsed if available)
     if b.get("heightSource") == "tag" and b.get("heightM") is not None and float(b["heightM"]) > 0.5:
         return float(b["heightM"]), "tag"
@@ -656,14 +1020,19 @@ def resolve_building_height(b: dict[str, Any], preset: str) -> tuple[float, str]
     ov_lvl = CAMPUS_BUILDING_OVERRIDES.get(bid, {}).get("levels")
     if ov_lvl is not None and float(ov_lvl) > 0:
         return float(ov_lvl) * 3.8, "override_levels_x3.8"
+    # 2c) Modest scale for campus Mescit / small mosques & Mimar Sinan dorms
+    if preset == "MOSQUE" and ("mescit" in name or (area_m2 > 0.0 and area_m2 < 400.0)):
+        return 8.5, "preset_default:MESCIT"
+    if in_main_campus and btype == "dormitory":
+        return 19.0, "preset_default:DORMITORY"
     # 3) Preset default height
     defaults = {
-        "FACULTY_MODERN": 19.0,  # ~5 floors
+        "FACULTY_MODERN": 14.5 if in_main_campus else 19.0,
         "ADMIN_GLASS": 22.8,     # ~6 floors prominent
-        "MOSQUE": 18.0,          # main hall body height
+        "MOSQUE": 15.0,          # main hall body height
         "SPORTS": 12.0,
-        "UTILITY": 3.8,          # 1 floor
-        "SURROUNDING": 14.0,
+        "UTILITY": 4.2,          # 1 floor
+        "SURROUNDING": 13.5,
     }
     return defaults.get(preset, 12.0), f"preset_default:{preset}"
 
@@ -885,7 +1254,28 @@ def find_clear_takeoff_pad(
     colliders: dict[str, Any],
     override_pad: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Select flattest unobstructed takeoff/landing site from real parking/square polygons."""
+    """Select flattest unobstructed takeoff/landing site from real parking/square polygons.
+
+    Strictly prioritizes pads inside ``campusBoundary`` (way 179376032) closest to the
+    named academic heart of Marmara RTE Külliyesi, falling back to outside only if none clear.
+    """
+    campus_boundary = ensure_upward_outer(clean_ring(campus_osm.get("campusBoundary", [])))
+    has_boundary = len(campus_boundary) >= 3
+    # Academic heart centroid (default (0,0) since fetch centers origin on academic spine)
+    acad_xs: list[float] = []
+    acad_zs: list[float] = []
+    for b in colliders.get("buildings", []):
+        nm = str(b.get("name") or "").lower().strip()
+        if not nm:
+            continue
+        if nm in ("m1", "m2", "m3", "m4", "m5", "t1", "t2", "t3", "t4") or any(
+            k in nm for k in ("aef", "iktisat", "işletme", "isletme", "siyasal", "yemekhane", "finansal", "teknoloji", "mühendislik", "muhendislik")
+        ):
+            acad_xs.append(0.5 * (float(b["minX"]) + float(b["maxX"])))
+            acad_zs.append(0.5 * (float(b["minZ"]) + float(b["maxZ"])))
+    heart_x = sum(acad_xs) / len(acad_xs) if acad_xs else 0.0
+    heart_z = sum(acad_zs) / len(acad_zs) if acad_zs else 0.0
+
     def evaluate_candidate(cx: float, cz: float, heading_deg: float, source_label: str) -> dict[str, Any]:
         h_rad = math.radians(heading_deg)
         fx, fz = math.sin(h_rad), -math.cos(h_rad)
@@ -906,6 +1296,7 @@ def find_clear_takeoff_pad(
             y0 = terrain.get_height(cx + fx * (d_along - 3.0), cz + fz * (d_along - 3.0))
             y1 = terrain.get_height(cx + fx * (d_along + 3.0), cz + fz * (d_along + 3.0))
             max_slope_deg = max(max_slope_deg, math.degrees(math.atan2(abs(y1 - y0), 6.0)))
+        dist_heart = math.hypot(cx - heart_x, cz - heart_z)
         return {
             "x": round(cx, 3),
             "y": round(terrain.get_height(cx, cz), 3),
@@ -915,6 +1306,7 @@ def find_clear_takeoff_pad(
             "corridorClear": not blocked,
             "maxSlopeDeg": round(max_slope_deg, 2),
             "elevSpanM": round(max(samples_y) - min(samples_y), 3),
+            "distToAcademicHeartM": round(dist_heart, 1),
         }
 
     if override_pad is not None:
@@ -925,7 +1317,8 @@ def find_clear_takeoff_pad(
             "config_override",
         )
 
-    best: dict[str, Any] | None = None
+    inside_candidates: list[dict[str, Any]] = []
+    outside_candidates: list[dict[str, Any]] = []
     for grp in ("parking", "squares"):
         for feat in campus_osm.get(grp, []):
             outer = clean_ring(feat.get("outer", []))
@@ -933,13 +1326,37 @@ def find_clear_takeoff_pad(
                 continue
             cx = sum(p[0] for p in outer) / len(outer)
             cz = sum(p[1] for p in outer) / len(outer)
-            for hdg in (0.0, 45.0, 90.0, 135.0):
+            is_in = has_boundary and point_in_ring_2d(cx, cz, campus_boundary)
+            for hdg in (0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0):
                 cand = evaluate_candidate(cx, cz, hdg, f"{grp}:{feat.get('id')}")
                 if not cand["corridorClear"]:
                     continue
-                if best is None or (cand["maxSlopeDeg"], cand["elevSpanM"]) < (best["maxSlopeDeg"], best["elevSpanM"]):
-                    best = cand
-    return best
+                if is_in:
+                    inside_candidates.append(cand)
+                else:
+                    outside_candidates.append(cand)
+
+    def _score(cand: dict[str, Any]) -> tuple[int, float, float, float]:
+        # Prefer flat (<= 4.5 deg) pads closest to the academic heart, oriented toward the heart!
+        hdg_rad = math.radians(cand["headingDeg"])
+        fx, fz = math.sin(hdg_rad), -math.cos(hdg_rad)
+        vx, vz = heart_x - cand["x"], heart_z - cand["z"]
+        vl = math.hypot(vx, vz) or 1.0
+        align = (fx * vx + fz * vz) / vl  # +1 means facing academic spine
+        flat_tier = 0 if cand["maxSlopeDeg"] <= 4.5 else 1
+        return (flat_tier, round(cand["distToAcademicHeartM"] / 60.0), -align, cand["maxSlopeDeg"])
+
+    if inside_candidates:
+        inside_candidates.sort(key=_score)
+        best = inside_candidates[0]
+        best["insideMainCampus"] = True
+        return best
+    if outside_candidates:
+        outside_candidates.sort(key=lambda c: (c["maxSlopeDeg"], c["elevSpanM"], c["distToAcademicHeartM"]))
+        best = outside_candidates[0]
+        best["insideMainCampus"] = False
+        return best
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -970,12 +1387,29 @@ def build_campus_geometry(
     heights = np.frombuffer(hm_path.read_bytes(), dtype="<f4").reshape((h, w))
     terrain = TerrainSampler(meta, heights)
 
-    def assemble(curr_chunk_m: float) -> tuple[dict[tuple[int, int, str], BatchBucket], list[dict[str, Any]], list[dict[str, Any]], int, int]:
+    ortho_arr: np.ndarray | None = None
+    ortho_name = meta.get("groundOrthoFile")
+    if ortho_name:
+        ortho_path = data_dir / str(ortho_name)
+        if ortho_path.exists():
+            ortho_arr = np.asarray(Image.open(ortho_path).convert("RGB"), dtype=np.float32) / 255.0
+
+    main_boundary = ensure_upward_outer(clean_ring(campus_osm.get("campusBoundary", [])))
+    health_boundary = ensure_upward_outer(clean_ring(campus_osm.get("healthCampusBoundary", [])))
+    has_main_bnd = len(main_boundary) >= 3
+    has_health_bnd = len(health_boundary) >= 3
+
+    raw_buildings = campus_osm.get("buildings", [])
+    host_info_map, wing_info_map = pair_faculty_courtyard_wings(raw_buildings)
+
+    def assemble(curr_chunk_m: float) -> tuple[dict[tuple[int, int, str], BatchBucket], list[dict[str, Any]], list[dict[str, Any]], int, int, int, int]:
         buckets: dict[tuple[int, int, str], BatchBucket] = {}
         landmarks: list[dict[str, Any]] = []
         collider_buildings: list[dict[str, Any]] = []
         building_tris = 0
         surface_tris = 0
+        paired_wings = 0
+        pitched_roofs = 0
 
         def get_bucket(cx: int, cz: int, mat: str) -> BatchBucket:
             key = (cx, cz, mat)
@@ -985,41 +1419,346 @@ def build_campus_geometry(
                 buckets[key] = bkt
             return bkt
 
-        # 1) Buildings (outer + inner courtyard holes + slope-anchored foundation skirt)
-        for b in campus_osm.get("buildings", []):
+        # 1) Buildings (outer + inner courtyard holes + U-shaped wings + pitched roofs + skirts)
+        for b in raw_buildings:
+            btype_lc = str(b.get("buildingType") or "").strip().lower()
+            if btype_lc in ("no", "none", "ruins"):
+                continue
             outer = ensure_upward_outer(clean_ring(b.get("outer", [])))
             if len(outer) < 3:
                 continue
             inners = [ensure_hole_cw(clean_ring(hr)) for hr in b.get("inners", []) if len(clean_ring(hr)) >= 3]
-            preset = classify_building_preset(b)
-            height_m, h_source = resolve_building_height(b, preset)
+            area_m2 = abs(signed_area_xz(outer)) - sum(abs(signed_area_xz(hr)) for hr in inners)
+            cx_m, cz_m = _ring_centroid_2d(outer)
+            in_main = has_main_bnd and point_in_ring_2d(cx_m, cz_m, main_boundary)
+            in_health = has_health_bnd and point_in_ring_2d(cx_m, cz_m, health_boundary)
+
+            bid = str(b.get("id") or "")
+            h_info = host_info_map.get(bid)
+            w_info = wing_info_map.get(bid)
+            role = "STANDARD"
+            b_name = b.get("name")
+            if w_info is not None:
+                role = "FACULTY_WING"
+                preset = w_info["preset"]
+                height_m = float(w_info["heightM"])
+                h_source = "paired_faculty_wing"
+                if not b_name:
+                    b_name = w_info.get("inheritedName")
+                paired_wings += 1
+            elif h_info is not None:
+                role = "COURTYARD_PLINTH"
+                preset = classify_building_preset(b, in_main, in_health, area_m2)
+                height_m = float(h_info["heightM"])
+                h_source = "courtyard_plinth"
+            else:
+                preset = classify_building_preset(b, in_main, in_health, area_m2)
+                height_m, h_source = resolve_building_height(b, preset, in_main, area_m2)
+
             pal = PRESET_PALETTES[preset]
+            rnd_col = _building_hash_01(bid, 11)
+            if preset == "SURROUNDING":
+                wall_col = SURROUNDING_WALL_PALETTES[int(rnd_col * len(SURROUNDING_WALL_PALETTES)) % len(SURROUNDING_WALL_PALETTES)]
+            elif bid == "r18072762":
+                # Yemekhane & Kütüphane: warm honey travertine stone (yem_0.jpg & yem_1.jpg)
+                wall_col = (0.84, 0.73, 0.57)
+            elif preset == "FACULTY_MODERN":
+                shift = 0.96 + 0.07 * rnd_col
+                wall_col = (min(pal["wall"][0] * shift, 0.80), min(pal["wall"][1] * shift, 0.79), min(pal["wall"][2] * shift, 0.76))
+            else:
+                wall_col = pal["wall"]
+
+            skirt_col = pal["skirt"]
+            if role == "COURTYARD_PLINTH":
+                # Warm travertine courtyard terrace floor
+                roof_col = (0.76, 0.72, 0.65)
+            else:
+                ortho_rgb = sample_footprint_ortho_rgb(ortho_arr, meta, outer, inners)
+                if ortho_rgb is not None:
+                    roof_col = ortho_rgb
+                elif preset == "SURROUNDING":
+                    r_idx = int(_building_hash_01(bid, 29) * len(SURROUNDING_ROOF_PALETTES)) % len(SURROUNDING_ROOF_PALETTES)
+                    roof_col = SURROUNDING_ROOF_PALETTES[r_idx]
+                else:
+                    roof_col = pal["roof"]
 
             min_y, max_y = _sample_footprint_terrain_minmax(terrain, outer, inners)
             roof_y = max_y + height_m
+            actual_deck_y = roof_y
             skirt_y = min_y - skirt_depth_m
 
-            cx_m = sum(p[0] for p in outer) / len(outer)
-            cz_m = sum(p[1] for p in outer) / len(outer)
             ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, curr_chunk_m)
             bkt = get_bucket(ch_x, ch_z, preset)
 
-            # Roof triangles (ear-clipping preserving courtyard holes, +Y normal)
-            roof_tris = triangulate_polygon_xz(outer, inners)
-            for a, bpt, cpt in roof_tris:
-                bkt.push_tri_checked(
-                    (a[0], roof_y, a[1]),
-                    (bpt[0], roof_y, bpt[1]),
-                    (cpt[0], roof_y, cpt[1]),
-                    (a[0] * 0.1, a[1] * 0.1),
-                    (bpt[0] * 0.1, bpt[1] * 0.1),
-                    (cpt[0] * 0.1, cpt[1] * 0.1),
-                    pal["roof"],
-                    (0.0, 1.0, 0.0),
-                )
-                building_tris += 1
+            # Determine pitched hipped roof for simple surrounding OR terracotta campus buildings
+            use_pitched = False
+            apex_xz = (cx_m, cz_m)
+            is_fac_terracotta = (
+                preset == "FACULTY_MODERN"
+                and role != "COURTYARD_PLINTH"
+                and roof_col[0] > roof_col[2] + 0.08
+                and not inners
+            )
+            if (preset == "SURROUNDING" and not inners and 35.0 <= area_m2 <= 1000.0) or is_fac_terracotta:
+                use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
 
-            # Exterior walls (outer ring) + courtyard walls (inner rings) with skirt down to skirt_y
+            if use_pitched:
+                eave_ring = _outset_ring_xz(outer, 0.55) if is_fac_terracotta else None
+                base_ring = eave_ring if eave_ring is not None else outer
+                if eave_ring is not None:
+                    soffit_col = (0.34, 0.31, 0.28)
+                    rn = len(outer)
+                    for i in range(rn):
+                        o0, o1 = outer[i], outer[(i + 1) % rn]
+                        e0, e1 = eave_ring[i], eave_ring[(i + 1) % rn]
+                        bkt.push_tri_checked(
+                            (o0[0], roof_y, o0[1]), (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]),
+                            (0.0, 0.0), (0.0, 0.1), (0.2, 0.1), soffit_col, (0.0, -1.0, 0.0),
+                        )
+                        bkt.push_tri_checked(
+                            (o0[0], roof_y, o0[1]), (e1[0], roof_y, e1[1]), (o1[0], roof_y, o1[1]),
+                            (0.0, 0.0), (0.2, 0.1), (0.2, 0.0), soffit_col, (0.0, -1.0, 0.0),
+                        )
+                        building_tris += 2
+                ridge_h = (2.2 if is_fac_terracotta else 1.8) + 0.8 * _building_hash_01(bid, 47)
+                apex = (apex_xz[0], roof_y + ridge_h, apex_xz[1])
+                rn = len(base_ring)
+                for i in range(rn):
+                    p0 = base_ring[i]
+                    p1 = base_ring[(i + 1) % rn]
+                    a3 = (p0[0], roof_y, p0[1])
+                    b3 = (p1[0], roof_y, p1[1])
+                    e1 = (b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2])
+                    e2 = (apex[0] - a3[0], apex[1] - a3[1], apex[2] - a3[2])
+                    nx = e1[1] * e2[2] - e1[2] * e2[1]
+                    ny = e1[2] * e2[0] - e1[0] * e2[2]
+                    nz = e1[0] * e2[1] - e1[1] * e2[0]
+                    if ny < 0.0:
+                        nx, ny, nz = -nx, -ny, -nz
+                    nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                    exp_n = (nx / nl, ny / nl, nz / nl)
+                    bkt.push_tri_checked(
+                        a3, b3, apex,
+                        (p0[0] * 0.15, p0[1] * 0.15),
+                        (p1[0] * 0.15, p1[1] * 0.15),
+                        (apex_xz[0] * 0.15, apex_xz[1] * 0.15),
+                        roof_col,
+                        exp_n,
+                    )
+                    building_tris += 1
+                pitched_roofs += 1
+            elif role == "COURTYARD_PLINTH":
+                # Authentic Marmara 2-story courtyard plinth with floating silver-grey cantilever canopy (vali_3.jpg)
+                c_eave = _try_outset_ring_xz(outer, (1.95, 1.45, 0.95))
+                c_deck_ring = c_eave if c_eave is not None else outer
+                c_eave_top = roof_y + 0.38
+                c_inset = _try_inset_ring_xz(outer, (2.6, 1.8)) if (not inners and area_m2 >= 180.0) else None
+                if c_eave is not None:
+                    soffit_col = (0.84, 0.85, 0.86)
+                    fascia_col = (0.32, 0.34, 0.37)
+                    rn = len(outer)
+                    for i in range(rn):
+                        o0, o1 = outer[i], outer[(i + 1) % rn]
+                        e0, e1 = c_eave[i], c_eave[(i + 1) % rn]
+                        ex, ez = e1[0] - e0[0], e1[1] - e0[1]
+                        elen = math.hypot(ex, ez)
+                        if elen < 1e-4:
+                            continue
+                        enx, enz = -ez / elen, ex / elen
+                        bkt.push_tri_checked(
+                            (o0[0], roof_y, o0[1]), (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]),
+                            (0.0, -200.0), (0.0, -200.0), (elen * 0.2, -200.0), soffit_col, (0.0, -1.0, 0.0),
+                        )
+                        bkt.push_tri_checked(
+                            (o0[0], roof_y, o0[1]), (e1[0], roof_y, e1[1]), (o1[0], roof_y, o1[1]),
+                            (0.0, -200.0), (elen * 0.2, -200.0), (elen * 0.2, -200.0), soffit_col, (0.0, -1.0, 0.0),
+                        )
+                        bkt.push_tri_checked(
+                            (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]), (e1[0], c_eave_top, e1[1]),
+                            (0.0, -200.0), (elen * 0.2, -200.0), (elen * 0.2, -200.0), fascia_col, (enx, 0.0, enz),
+                        )
+                        bkt.push_tri_checked(
+                            (e0[0], roof_y, e0[1]), (e1[0], c_eave_top, e1[1]), (e0[0], c_eave_top, e0[1]),
+                            (0.0, -200.0), (elen * 0.2, -200.0), (0.0, -200.0), fascia_col, (enx, 0.0, enz),
+                        )
+                        building_tris += 4
+                if c_inset is not None:
+                    c_deck_y = c_eave_top + 0.55
+                    rn = len(outer)
+                    for i in range(rn):
+                        d0, d1 = c_deck_ring[i], c_deck_ring[(i + 1) % rn]
+                        i0, i1 = c_inset[i], c_inset[(i + 1) % rn]
+                        a3, b3 = (d0[0], c_eave_top, d0[1]), (d1[0], c_eave_top, d1[1])
+                        c3, e3 = (i1[0], c_deck_y, i1[1]), (i0[0], c_deck_y, i0[1])
+                        e1v = (b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2])
+                        e2v = (c3[0] - a3[0], c3[1] - a3[1], c3[2] - a3[2])
+                        nx = e1v[1] * e2v[2] - e1v[2] * e2v[1]
+                        ny = e1v[2] * e2v[0] - e1v[0] * e2v[2]
+                        nz = e1v[0] * e2v[1] - e1v[1] * e2v[0]
+                        if ny < 0.0:
+                            nx, ny, nz = -nx, -ny, -nz
+                        nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                        en = (nx / nl, ny / nl, nz / nl)
+                        bkt.push_tri_checked(a3, b3, c3, (d0[0] * 0.1, d0[1] * 0.1), (d1[0] * 0.1, d1[1] * 0.1), (i1[0] * 0.1, i1[1] * 0.1), SLATE_TEAL_ROOF, en)
+                        bkt.push_tri_checked(a3, c3, e3, (d0[0] * 0.1, d0[1] * 0.1), (i1[0] * 0.1, i1[1] * 0.1), (i0[0] * 0.1, i0[1] * 0.1), SLATE_TEAL_ROOF, en)
+                        building_tris += 2
+                    court_col = (0.76, 0.77, 0.78)
+                    for a, bpt, cpt in triangulate_polygon_xz(c_inset, []):
+                        bkt.push_tri_checked(
+                            (a[0], c_deck_y, a[1]), (bpt[0], c_deck_y, bpt[1]), (cpt[0], c_deck_y, cpt[1]),
+                            (a[0] * 0.1, a[1] * 0.1), (bpt[0] * 0.1, bpt[1] * 0.1), (cpt[0] * 0.1, cpt[1] * 0.1),
+                            court_col, (0.0, 1.0, 0.0),
+                        )
+                        building_tris += 1
+                    actual_deck_y = c_deck_y
+                else:
+                    actual_deck_y = c_eave_top
+                    for a, bpt, cpt in triangulate_polygon_xz(c_deck_ring, inners):
+                        bkt.push_tri_checked(
+                            (a[0], c_eave_top, a[1]), (bpt[0], c_eave_top, bpt[1]), (cpt[0], c_eave_top, cpt[1]),
+                            (a[0] * 0.1, a[1] * 0.1), (bpt[0] * 0.1, bpt[1] * 0.1), (cpt[0] * 0.1, cpt[1] * 0.1),
+                            (0.76, 0.77, 0.78), (0.0, 1.0, 0.0),
+                        )
+                        building_tris += 1
+            elif preset in ("FACULTY_MODERN", "ADMIN_GLASS") and area_m2 >= 180.0:
+                # Authentic Marmara floating horizontal silver-grey cantilever canopy (+1.95 m) + bright ivory inner U-deck (vali_3.jpg)
+                is_yemekhane = (bid == "r18072762")
+                eave_ring = _try_outset_ring_xz(outer, (1.95, 1.45, 0.95)) if (in_main and preset == "FACULTY_MODERN") else _outset_ring_xz(outer, 0.95)
+                eave_top = roof_y + (0.62 if is_yemekhane else 0.38)
+                soffit_col = (0.90, 0.89, 0.86) if is_yemekhane else (0.84, 0.85, 0.86)
+                fascia_col = (0.92, 0.91, 0.88) if is_yemekhane else ((0.32, 0.34, 0.37) if preset == "FACULTY_MODERN" else (0.44, 0.47, 0.51))
+                if eave_ring is not None:
+                    rn = len(outer)
+                    for i in range(rn):
+                        o0, o1 = outer[i], outer[(i + 1) % rn]
+                        e0, e1 = eave_ring[i], eave_ring[(i + 1) % rn]
+                        ex, ez = e1[0] - e0[0], e1[1] - e0[1]
+                        elen = math.hypot(ex, ez)
+                        if elen < 1e-4:
+                            continue
+                        enx, enz = -ez / elen, ex / elen
+                        # Bright light-grey cantilever underside soffit (-Y, vali_2.jpg)
+                        bkt.push_tri_checked(
+                            (o0[0], roof_y, o0[1]), (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]),
+                            (0.0, -200.0), (0.0, -200.0), (elen * 0.2, -200.0), soffit_col, (0.0, -1.0, 0.0),
+                        )
+                        bkt.push_tri_checked(
+                            (o0[0], roof_y, o0[1]), (e1[0], roof_y, e1[1]), (o1[0], roof_y, o1[1]),
+                            (0.0, -200.0), (elen * 0.2, -200.0), (elen * 0.2, -200.0), soffit_col, (0.0, -1.0, 0.0),
+                        )
+                        # Crisp thin dark charcoal fascia trim (v=-200.0 pure trim)
+                        bkt.push_tri_checked(
+                            (e0[0], roof_y, e0[1]), (e1[0], roof_y, e1[1]), (e1[0], eave_top, e1[1]),
+                            (0.0, -200.0), (elen * 0.2, -200.0), (elen * 0.2, -200.0), fascia_col, (enx, 0.0, enz),
+                        )
+                        bkt.push_tri_checked(
+                            (e0[0], roof_y, e0[1]), (e1[0], eave_top, e1[1]), (e0[0], eave_top, e0[1]),
+                            (0.0, -200.0), (elen * 0.2, -200.0), (0.0, -200.0), fascia_col, (enx, 0.0, enz),
+                        )
+                        building_tris += 4
+                deck_ring = eave_ring if eave_ring is not None else outer
+                inset_bevel = _try_inset_ring_xz(outer, (3.2, 2.4, 1.7)) if (not inners and area_m2 >= 260.0) else None
+                if inset_bevel is not None:
+                    is_main_fac = (in_main and preset == "FACULTY_MODERN")
+                    deck_y = eave_top + (0.85 if is_main_fac else 0.95)
+                    eave_slope_col = SLATE_TEAL_ROOF if is_main_fac else roof_col
+                    deck_col = (
+                        (0.75 * CREAM_ROOF_DECK[0] + 0.25 * roof_col[0],
+                         0.75 * CREAM_ROOF_DECK[1] + 0.25 * roof_col[1],
+                         0.75 * CREAM_ROOF_DECK[2] + 0.25 * roof_col[2])
+                        if is_main_fac else roof_col
+                    )
+                    rn = len(outer)
+                    for i in range(rn):
+                        d0, d1 = deck_ring[i], deck_ring[(i + 1) % rn]
+                        i0, i1 = inset_bevel[i], inset_bevel[(i + 1) % rn]
+                        a3, b3 = (d0[0], eave_top, d0[1]), (d1[0], eave_top, d1[1])
+                        c3, e3 = (i1[0], deck_y, i1[1]), (i0[0], deck_y, i0[1])
+                        e1v = (b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2])
+                        e2v = (c3[0] - a3[0], c3[1] - a3[1], c3[2] - a3[2])
+                        nx = e1v[1] * e2v[2] - e1v[2] * e2v[1]
+                        ny = e1v[2] * e2v[0] - e1v[0] * e2v[2]
+                        nz = e1v[0] * e2v[1] - e1v[1] * e2v[0]
+                        if ny < 0.0:
+                            nx, ny, nz = -nx, -ny, -nz
+                        nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                        en = (nx / nl, ny / nl, nz / nl)
+                        bkt.push_tri_checked(a3, b3, c3, (d0[0] * 0.1, d0[1] * 0.1), (d1[0] * 0.1, d1[1] * 0.1), (i1[0] * 0.1, i1[1] * 0.1), eave_slope_col, en)
+                        bkt.push_tri_checked(a3, c3, e3, (d0[0] * 0.1, d0[1] * 0.1), (i1[0] * 0.1, i1[1] * 0.1), (i0[0] * 0.1, i0[1] * 0.1), eave_slope_col, en)
+                        building_tris += 2
+                        if is_main_fac:
+                            ex, ez = i1[0] - i0[0], i1[1] - i0[1]
+                            elen = math.hypot(ex, ez)
+                            if elen > 0.25:
+                                enx, enz = -ez / elen, ex / elen
+                                coping_col = (0.76, 0.77, 0.78)
+                                building_tris += _push_wall_box_extrusion(bkt, i0, i1, enx, enz, deck_y, deck_y + 0.22, 0.24, coping_col, -200.0)
+                    for a, bpt, cpt in triangulate_polygon_xz(inset_bevel, []):
+                        bkt.push_tri_checked(
+                            (a[0], deck_y, a[1]), (bpt[0], deck_y, bpt[1]), (cpt[0], deck_y, cpt[1]),
+                            (a[0] * 0.1, a[1] * 0.1), (bpt[0] * 0.1, bpt[1] * 0.1), (cpt[0] * 0.1, cpt[1] * 0.1),
+                            deck_col, (0.0, 1.0, 0.0),
+                        )
+                        building_tris += 1
+                    actual_deck_y = deck_y
+                else:
+                    # Clean flat roof at eave_top inside overhanging fascia (preserves inner holes!)
+                    actual_deck_y = eave_top
+                    for a, bpt, cpt in triangulate_polygon_xz(deck_ring, inners):
+                        bkt.push_tri_checked(
+                            (a[0], eave_top, a[1]), (bpt[0], eave_top, bpt[1]), (cpt[0], eave_top, cpt[1]),
+                            (a[0] * 0.1, a[1] * 0.1), (bpt[0] * 0.1, bpt[1] * 0.1), (cpt[0] * 0.1, cpt[1] * 0.1),
+                            roof_col, (0.0, 1.0, 0.0),
+                        )
+                        building_tris += 1
+                    # 3D glass skylight lanterns on Yemekhane / multi-skylight ADMIN_GLASS buildings
+                    if preset == "ADMIN_GLASS" and (bid == "r18072762" or len(inners) >= 4):
+                        sky_col = (0.42, 0.54, 0.64)
+                        for hole in inners:
+                            h_ccw = ensure_upward_outer(hole)
+                            h_area = abs(signed_area_xz(h_ccw))
+                            if h_area >= 250.0:
+                                continue
+                            h_ok, h_apex_xz = _is_star_shaped_for_pitched_roof(h_ccw)
+                            if not h_ok:
+                                continue
+                            h_apex = (h_apex_xz[0], eave_top + 1.6, h_apex_xz[1])
+                            hn = len(h_ccw)
+                            for i in range(hn):
+                                p0, p1 = h_ccw[i], h_ccw[(i + 1) % hn]
+                                a3, b3 = (p0[0], eave_top, p0[1]), (p1[0], eave_top, p1[1])
+                                e1v = (b3[0] - a3[0], b3[1] - a3[1], b3[2] - a3[2])
+                                e2v = (h_apex[0] - a3[0], h_apex[1] - a3[1], h_apex[2] - a3[2])
+                                nx = e1v[1] * e2v[2] - e1v[2] * e2v[1]
+                                ny = e1v[2] * e2v[0] - e1v[0] * e2v[2]
+                                nz = e1v[0] * e2v[1] - e1v[1] * e2v[0]
+                                if ny < 0.0:
+                                    nx, ny, nz = -nx, -ny, -nz
+                                nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                                bkt.push_tri_checked(
+                                    a3, b3, h_apex,
+                                    (p0[0] * 0.2, p0[1] * 0.2), (p1[0] * 0.2, p1[1] * 0.2), (h_apex_xz[0] * 0.2, h_apex_xz[1] * 0.2),
+                                    sky_col, (nx / nl, ny / nl, nz / nl),
+                                )
+                                building_tris += 1
+            else:
+                # Flat roof triangles (ear-clipping preserving courtyard holes, +Y normal)
+                roof_tris = triangulate_polygon_xz(outer, inners)
+                for a, bpt, cpt in roof_tris:
+                    bkt.push_tri_checked(
+                        (a[0], roof_y, a[1]),
+                        (bpt[0], roof_y, bpt[1]),
+                        (cpt[0], roof_y, cpt[1]),
+                        (a[0] * 0.1, a[1] * 0.1),
+                        (bpt[0] * 0.1, bpt[1] * 0.1),
+                        (cpt[0] * 0.1, cpt[1] * 0.1),
+                        roof_col,
+                        (0.0, 1.0, 0.0),
+                    )
+                    building_tris += 1
+
+            # Exterior walls (outer ring) + courtyard walls (inner rings) with exact wall-local UV
+            # Upper facade: v in [0, +height*0.2]; foundation skirt: v in [-skirt*0.2, 0] (no windows on skirt!)
             def extrude_ring_walls(ring: list[tuple[float, float]]) -> None:
                 nonlocal building_tris
                 rn = len(ring)
@@ -1031,36 +1770,97 @@ def build_campus_geometry(
                     elen = math.hypot(ex, ez)
                     if elen < 1e-4:
                         continue
-                    # Right-handed Y-up outward normal for upward-CCW outer / CW inner = edge x (+Y)
                     nx = -ez / elen
                     nz = ex / elen
                     u1 = elen * 0.2
                     v_wall = (roof_y - max_y) * 0.2
-                    v_skirt = (max_y - skirt_y) * 0.2
-                    # Upper facade wall [max_y -> roof_y]
+                    v_skirt_neg = -(max_y - skirt_y) * 0.2
                     b0 = (p0[0], max_y, p0[1])
                     b1 = (p1[0], max_y, p1[1])
                     t1 = (p1[0], roof_y, p1[1])
                     t0 = (p0[0], roof_y, p0[1])
-                    bkt.push_tri_checked(b0, b1, t1, (0.0, 0.0), (u1, 0.0), (u1, v_wall), pal["wall"], (nx, 0.0, nz))
-                    bkt.push_tri_checked(b0, t1, t0, (0.0, 0.0), (u1, v_wall), (0.0, v_wall), pal["wall"], (nx, 0.0, nz))
-                    # Foundation skirt [skirt_y -> max_y]
+                    bkt.push_tri_checked(b0, b1, t1, (0.0, 0.0), (u1, 0.0), (u1, v_wall), wall_col, (nx, 0.0, nz))
+                    bkt.push_tri_checked(b0, t1, t0, (0.0, 0.0), (u1, v_wall), (0.0, v_wall), wall_col, (nx, 0.0, nz))
                     s0 = (p0[0], skirt_y, p0[1])
                     s1 = (p1[0], skirt_y, p1[1])
-                    bkt.push_tri_checked(s0, s1, b1, (0.0, 0.0), (u1, 0.0), (u1, v_skirt), pal["skirt"], (nx, 0.0, nz))
-                    bkt.push_tri_checked(s0, b1, b0, (0.0, 0.0), (u1, v_skirt), (0.0, v_skirt), pal["skirt"], (nx, 0.0, nz))
+                    bkt.push_tri_checked(s0, s1, b1, (0.0, v_skirt_neg), (u1, v_skirt_neg), (u1, 0.0), skirt_col, (nx, 0.0, nz))
+                    bkt.push_tri_checked(s0, b1, b0, (0.0, v_skirt_neg), (u1, 0.0), (0.0, 0.0), skirt_col, (nx, 0.0, nz))
                     building_tris += 4
 
             extrude_ring_walls(outer)
             for hole in inners:
                 extrude_ring_walls(hole)
 
+            # True 3D Marmara architectural relief on main-campus FACULTY_MODERN & ADMIN_GLASS (incl. COURTYARD_PLINTH)
+            if in_main and preset in ("FACULTY_MODERN", "ADMIN_GLASS") and height_m >= 6.5:
+                is_yem = (bid == "r18072762")
+                ledge_col = (0.92, 0.91, 0.88) if is_yem else ((0.76, 0.76, 0.74) if preset == "FACULTY_MODERN" else (0.76, 0.78, 0.81))
+                pil_col = (0.86, 0.83, 0.78) if is_yem else ((0.38, 0.40, 0.43) if preset == "FACULTY_MODERN" else (0.70, 0.73, 0.77))
+                rn = len(outer)
+                best_edge_idx = -1
+                best_edge_len = 0.0
+                for i in range(rn):
+                    p0, p1 = outer[i], outer[(i + 1) % rn]
+                    ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+                    elen = math.hypot(ex, ez)
+                    if elen < 4.0:
+                        continue
+                    tx, tz = ex / elen, ez / elen
+                    nx, nz = -ez / elen, ex / elen
+                    if elen > best_edge_len:
+                        best_edge_len = elen
+                        best_edge_idx = i
+                    # 1) Crisp light stone horizontal floor slab ledges
+                    for fl_off in (3.8, 7.6, 11.4):
+                        ly = max_y + fl_off
+                        if ly < roof_y - 0.8:
+                            building_tris += _push_wall_box_extrusion(bkt, p0, p1, nx, nz, ly - 0.17, ly + 0.17, 0.28, ledge_col, -200.0)
+                    # 2) Dark charcoal-basalt structural corner & flanking piers (vali_3.jpg & vali_2.jpg)
+                    if elen >= 10.0:
+                        pil_w = 1.15
+                        n_bays = max(1, int(round((elen - 1.2) / 7.5)))
+                        for k in range(n_bays + 1):
+                            t_pos = 0.6 + (elen - 1.2) * (k / n_bays)
+                            s0_d = max(0.0, t_pos - 0.5 * pil_w)
+                            s1_d = min(elen, t_pos + 0.5 * pil_w)
+                            if s1_d - s0_d < 0.2:
+                                continue
+                            pp0 = (p0[0] + tx * s0_d, p0[1] + tz * s0_d)
+                            pp1 = (p0[0] + tx * s1_d, p0[1] + tz * s1_d)
+                            building_tris += _push_wall_box_extrusion(bkt, pp0, pp1, nx, nz, max_y, roof_y, 0.30, pil_col, -200.0)
+                # 3) Iconic Marmara perforated stone lattice screen + 5-tier stepped-pyramid dark glass entrance (vali_2.jpg & vali_3.jpg)
+                if preset == "FACULTY_MODERN" and area_m2 >= 320.0 and best_edge_idx >= 0 and best_edge_len >= 16.0:
+                    p0, p1 = outer[best_edge_idx], outer[(best_edge_idx + 1) % rn]
+                    ex, ez = p1[0] - p0[0], p1[1] - p0[1]
+                    tx, tz = ex / best_edge_len, ez / best_edge_len
+                    nx, nz = -ez / best_edge_len, ex / best_edge_len
+                    mid_s = 0.5 * best_edge_len
+                    p_top = min(max_y + 7.0, roof_y)
+                    lattice_stone = (0.78, 0.78, 0.76)
+                    pyr_glass = (0.14, 0.17, 0.22)
+                    def _seg_at(s_a: float, s_b: float) -> tuple[tuple[float, float], tuple[float, float]]:
+                        return (p0[0] + tx * s_a, p0[1] + tz * s_a), (p0[0] + tx * s_b, p0[1] + tz * s_b)
+                    # Perforated travertine brise-soleil screen (v = -300.0 triggers dotted square lattice shader)
+                    sp0, sp1 = _seg_at(mid_s - 5.25, mid_s + 5.25)
+                    building_tris += _push_wall_box_extrusion(bkt, sp0, sp1, nx, nz, max_y, p_top, 0.42, lattice_stone, -300.0)
+                    # 5 stacked narrowing dark-glass stepped-pyramid entrance tiers (v = -200.0 dark glass)
+                    pyr_max_h = max(3.6, min(6.4, roof_y - max_y - 0.3))
+                    tier_widths = (5.4, 4.3, 3.2, 2.1, 1.1)
+                    tier_h = pyr_max_h / float(len(tier_widths))
+                    for ti, tw in enumerate(tier_widths):
+                        ty0 = max_y + ti * tier_h
+                        ty1 = max_y + (ti + 1) * tier_h
+                        tp0, tp1 = _seg_at(mid_s - 0.5 * tw, mid_s + 0.5 * tw)
+                        building_tris += _push_wall_box_extrusion(bkt, tp0, tp1, nx, nz, ty0, ty1, 0.54, pyr_glass, -200.0)
+
             xs = [p[0] for p in outer]
             zs = [p[1] for p in outer]
             collider_buildings.append({
                 "id": b.get("id"),
-                "name": b.get("name"),
+                "name": b_name,
                 "preset": preset,
+                "role": role,
+                "inMainCampus": bool(in_main),
                 "minX": round(min(xs), 3),
                 "maxX": round(max(xs), 3),
                 "minZ": round(min(zs), 3),
@@ -1069,16 +1869,19 @@ def build_campus_geometry(
                 "baseMaxY": round(max_y, 3),
                 "skirtY": round(skirt_y, 3),
                 "roofY": round(roof_y, 3),
+                "deckY": round(actual_deck_y, 3),
                 "heightM": round(height_m, 3),
                 "heightSource": h_source,
                 "outer": [[round(p[0], 3), round(p[1], 3)] for p in outer],
                 "inners": [[[round(p[0], 3), round(p[1], 3)] for p in hr] for hr in inners],
             })
-            if b.get("name"):
+            # Avoid duplicating landmark label on the lowered plinth when its U-wing carries the full name
+            if b_name and role != "COURTYARD_PLINTH":
                 landmarks.append({
                     "id": b.get("id"),
-                    "name": b["name"],
+                    "name": b_name,
                     "preset": preset,
+                    "role": role,
                     "buildingType": b.get("buildingType"),
                     "x": round(cx_m, 3),
                     "y": round(roof_y, 3),
@@ -1115,70 +1918,134 @@ def build_campus_geometry(
                     "heightM": 3.0,
                 })
 
-        # 3) Roads (terrain-subdivided ribbons with positive z-fighting offset)
-        max_seg_m = max(terrain.grid_step_m, 3.0)
-        for rd in campus_osm.get("roads", []):
-            hw = str(rd.get("highway", "service"))
-            raw_pts = [(float(p[0]), float(p[1])) for p in rd.get("points", [])]
-            if len(raw_pts) < 2:
-                continue
-            pts = _subdivide_polyline(raw_pts, max_seg_m)
-            width_m = ROAD_WIDTHS_M.get(hw, 5.5)
-            half_w = 0.5 * width_m
-            mat = "WALKWAY" if hw in ("footway", "path", "pedestrian", "cycleway", "steps") else "ROAD_ASPHALT"
-            off = ROAD_OFFSETS_M[mat]
-            col = SURFACE_COLORS[mat]
-            for i in range(len(pts) - 1):
-                p0, p1 = pts[i], pts[i + 1]
-                dx, dz = p1[0] - p0[0], p1[1] - p0[1]
-                seg_l = math.hypot(dx, dz)
-                if seg_l < 1e-4:
+        # 3-4) Roads/walkways/pitches ribbons:
+        #   - When ortho is unavailable: emit ALL roads/parking/squares/pitches.
+        #   - When ortho is active: hybrid crisp 3D granite walkways, asphalt roads & sports courts
+        #     strictly INSIDE main_boundary (512 m coarse chunks -> low draw calls), keeping parking &
+        #     Seljuk 8-pointed star squares rendered by razor-sharp z=18 ground_ortho_core.jpg!
+        if ortho_arr is None:
+            max_seg_m = max(terrain.grid_step_m, 3.0)
+            for rd in campus_osm.get("roads", []):
+                hw = str(rd.get("highway", "service"))
+                raw_pts = [(float(p[0]), float(p[1])) for p in rd.get("points", [])]
+                if len(raw_pts) < 2:
                     continue
-                # Right perpendicular in (x, z)
-                rx = -dz / seg_l * half_w
-                rz = dx / seg_l * half_w
-                mid_x, mid_z = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
-                ch_x, ch_z = _chunk_coords(mid_x, mid_z, terrain.x_min, terrain.z_min, curr_chunk_m)
-                bkt = get_bucket(ch_x, ch_z, mat)
-                l0 = (p0[0] - rx, terrain.get_height(p0[0] - rx, p0[1] - rz) + off, p0[1] - rz)
-                r0 = (p0[0] + rx, terrain.get_height(p0[0] + rx, p0[1] + rz) + off, p0[1] + rz)
-                l1 = (p1[0] - rx, terrain.get_height(p1[0] - rx, p1[1] - rz) + off, p1[1] - rz)
-                r1 = (p1[0] + rx, terrain.get_height(p1[0] + rx, p1[1] + rz) + off, p1[1] + rz)
-                bkt.push_tri_checked(l0, r0, r1, (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), col, (0.0, 1.0, 0.0))
-                bkt.push_tri_checked(l0, r1, l1, (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), col, (0.0, 1.0, 0.0))
-                surface_tris += 2
+                pts = _subdivide_polyline(raw_pts, max_seg_m)
+                width_m = ROAD_WIDTHS_M.get(hw, 5.5)
+                half_w = 0.5 * width_m
+                mat = "WALKWAY" if hw in ("footway", "path", "pedestrian", "cycleway", "steps") else "ROAD_ASPHALT"
+                off = ROAD_OFFSETS_M[mat]
+                col = SURFACE_COLORS[mat]
+                for i in range(len(pts) - 1):
+                    p0, p1 = pts[i], pts[i + 1]
+                    dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+                    seg_l = math.hypot(dx, dz)
+                    if seg_l < 1e-4:
+                        continue
+                    rx = -dz / seg_l * half_w
+                    rz = dx / seg_l * half_w
+                    mid_x, mid_z = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+                    ch_x, ch_z = _chunk_coords(mid_x, mid_z, terrain.x_min, terrain.z_min, curr_chunk_m)
+                    bkt = get_bucket(ch_x, ch_z, mat)
+                    l0 = (p0[0] - rx, terrain.get_height(p0[0] - rx, p0[1] - rz) + off, p0[1] - rz)
+                    r0 = (p0[0] + rx, terrain.get_height(p0[0] + rx, p0[1] + rz) + off, p0[1] + rz)
+                    l1 = (p1[0] - rx, terrain.get_height(p1[0] - rx, p1[1] - rz) + off, p1[1] - rz)
+                    r1 = (p1[0] + rx, terrain.get_height(p1[0] + rx, p1[1] + rz) + off, p1[1] + rz)
+                    bkt.push_tri_checked(l0, r0, r1, (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), col, (0.0, 1.0, 0.0))
+                    bkt.push_tri_checked(l0, r1, l1, (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), col, (0.0, 1.0, 0.0))
+                    surface_tris += 2
 
-        # 4) Parking, squares & sports pitches (terrain-subdivided ear-clipped polygons)
-        max_poly_edge = max(terrain.grid_step_m * 2.5, 8.0)
-        for grp, mat in (("parking", "PARKING_PLAZA"), ("squares", "PARKING_PLAZA"), ("pitches", "SPORTS_PITCH")):
-            off = ROAD_OFFSETS_M[mat]
-            col = SURFACE_COLORS[mat]
-            for feat in campus_osm.get(grp, []):
+            max_poly_edge = max(terrain.grid_step_m * 2.5, 8.0)
+            for grp, mat in (("parking", "PARKING_PLAZA"), ("squares", "PARKING_PLAZA"), ("pitches", "SPORTS_PITCH")):
+                off = ROAD_OFFSETS_M[mat]
+                col = SURFACE_COLORS[mat]
+                for feat in campus_osm.get(grp, []):
+                    outer = ensure_upward_outer(clean_ring(feat.get("outer", [])))
+                    if len(outer) < 3:
+                        continue
+                    inners = [ensure_hole_cw(clean_ring(hr)) for hr in feat.get("inners", []) if len(clean_ring(hr)) >= 3]
+                    cx_m = sum(p[0] for p in outer) / len(outer)
+                    cz_m = sum(p[1] for p in outer) / len(outer)
+                    ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, curr_chunk_m)
+                    bkt = get_bucket(ch_x, ch_z, mat)
+                    tris = triangulate_polygon_xz(outer, inners)
+                    before = len(bkt.indices)
+                    for a, bpt, cpt in tris:
+                        _subdivide_and_push_surface_tri(bkt, terrain, a, bpt, cpt, off, col, max_poly_edge)
+                    surface_tris += (len(bkt.indices) - before) // 3
+        elif has_main_bnd:
+            surf_chunk_m = 512.0
+            max_seg_m = max(terrain.grid_step_m, 3.0)
+            for rd in campus_osm.get("roads", []):
+                hw = str(rd.get("highway", "service"))
+                raw_pts = [(float(p[0]), float(p[1])) for p in rd.get("points", [])]
+                if len(raw_pts) < 2:
+                    continue
+                mid_rd = raw_pts[len(raw_pts) // 2]
+                if not point_in_ring_2d(mid_rd[0], mid_rd[1], main_boundary):
+                    continue
+                pts = _subdivide_polyline(raw_pts, max_seg_m)
+                width_m = ROAD_WIDTHS_M.get(hw, 5.5)
+                half_w = 0.5 * width_m
+                is_walk = hw in ("footway", "path", "pedestrian", "cycleway", "steps")
+                mat = "WALKWAY" if is_walk else "ROAD_ASPHALT"
+                off = 0.08 if is_walk else 0.11
+                col = SURFACE_COLORS[mat]
+                acc_len = 0.0
+                for i in range(len(pts) - 1):
+                    p0, p1 = pts[i], pts[i + 1]
+                    dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+                    seg_l = math.hypot(dx, dz)
+                    if seg_l < 1e-4:
+                        continue
+                    mid_x, mid_z = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
+                    if not point_in_ring_2d(mid_x, mid_z, main_boundary):
+                        acc_len += seg_l
+                        continue
+                    rx = -dz / seg_l * half_w
+                    rz = dx / seg_l * half_w
+                    ch_x, ch_z = _chunk_coords(mid_x, mid_z, terrain.x_min, terrain.z_min, surf_chunk_m)
+                    bkt = get_bucket(ch_x, ch_z, mat)
+                    l0 = (p0[0] - rx, terrain.get_height(p0[0] - rx, p0[1] - rz) + off, p0[1] - rz)
+                    r0 = (p0[0] + rx, terrain.get_height(p0[0] + rx, p0[1] + rz) + off, p0[1] + rz)
+                    l1 = (p1[0] - rx, terrain.get_height(p1[0] - rx, p1[1] - rz) + off, p1[1] - rz)
+                    r1 = (p1[0] + rx, terrain.get_height(p1[0] + rx, p1[1] + rz) + off, p1[1] + rz)
+                    v0, v1 = acc_len, acc_len + seg_l
+                    bkt.push_tri_checked(l0, r0, r1, (0.0, v0), (1.0, v0), (1.0, v1), col, (0.0, 1.0, 0.0))
+                    bkt.push_tri_checked(l0, r1, l1, (0.0, v0), (1.0, v1), (0.0, v1), col, (0.0, 1.0, 0.0))
+                    surface_tris += 2
+                    acc_len += seg_l
+
+            max_poly_edge = max(terrain.grid_step_m * 2.5, 8.0)
+            off_p = 0.09
+            col_p = SURFACE_COLORS["SPORTS_PITCH"]
+            for feat in campus_osm.get("pitches", []):
                 outer = ensure_upward_outer(clean_ring(feat.get("outer", [])))
                 if len(outer) < 3:
                     continue
-                inners = [ensure_hole_cw(clean_ring(hr)) for hr in feat.get("inners", []) if len(clean_ring(hr)) >= 3]
                 cx_m = sum(p[0] for p in outer) / len(outer)
                 cz_m = sum(p[1] for p in outer) / len(outer)
-                ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, curr_chunk_m)
-                bkt = get_bucket(ch_x, ch_z, mat)
+                if not point_in_ring_2d(cx_m, cz_m, main_boundary):
+                    continue
+                inners = [ensure_hole_cw(clean_ring(hr)) for hr in feat.get("inners", []) if len(clean_ring(hr)) >= 3]
+                ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, surf_chunk_m)
+                bkt = get_bucket(ch_x, ch_z, "SPORTS_PITCH")
                 tris = triangulate_polygon_xz(outer, inners)
                 before = len(bkt.indices)
                 for a, bpt, cpt in tris:
-                    _subdivide_and_push_surface_tri(bkt, terrain, a, bpt, cpt, off, col, max_poly_edge)
+                    _subdivide_and_push_surface_tri(bkt, terrain, a, bpt, cpt, off_p, col_p, max_poly_edge)
                 surface_tris += (len(bkt.indices) - before) // 3
 
-        return buckets, landmarks, collider_buildings, building_tris, surface_tris
+        return buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs
 
     chosen_chunk_m = chunk_size_m
-    buckets, landmarks, collider_buildings, building_tris, surface_tris = assemble(chosen_chunk_m)
+    buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs = assemble(chosen_chunk_m)
     if len(buckets) > max_draw_calls and chosen_chunk_m < 256.0:
         chosen_chunk_m = 256.0
-        buckets, landmarks, collider_buildings, building_tris, surface_tris = assemble(chosen_chunk_m)
+        buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs = assemble(chosen_chunk_m)
     if len(buckets) > max_draw_calls:
-        # Global preset-merged fallback to guarantee draw call target < 200
         chosen_chunk_m = max(float(meta["sizeXM"]), float(meta["sizeZM"]), 256.0)
-        buckets, landmarks, collider_buildings, building_tris, surface_tris = assemble(chosen_chunk_m)
+        buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs = assemble(chosen_chunk_m)
 
     # Write packed binary buffer & manifest
     bin_bytes = bytearray()
@@ -1226,6 +2093,9 @@ def build_campus_geometry(
         "buildingTriCount": building_tris,
         "surfaceTriCount": surface_tris,
         "totalTriCount": building_tris + surface_tris,
+        "pairedFacultyWings": paired_wings,
+        "pitchedRoofCount": pitched_roofs,
+        "usedOrthoSurfaceMode": ortho_arr is not None,
         "landmarksCount": len(landmarks),
         "takeoffPad": takeoff_pad,
         "batches": batches,
@@ -1419,6 +2289,62 @@ def run_selftest() -> int:
             ],
         )
 
+        # Case C: U-shaped `building=roof, layer=1` courtyard wing pairing + pitched roof normals
+        pair_tmp = tmp / "pair_test"
+        pair_tmp.mkdir()
+        (pair_tmp / "heightmap.raw").write_bytes(heights.tobytes())
+        (pair_tmp / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        pair_osm = {
+            "campusBoundary": [[-90, -90], [-90, 90], [90, 90], [90, -90]],
+            "buildings": [
+                {
+                    "id": "w_host", "name": "M1", "buildingType": "university", "levels": 4,
+                    "outer": [[-30, -30], [-30, 30], [30, 30], [30, -30]], "inners": [],
+                },
+                {
+                    "id": "w_wing", "name": None, "buildingType": "roof", "layer": 1, "levels": 4,
+                    "outer": [[-26, -26], [-26, 26], [26, 26], [26, 10], [-8, 10], [-8, -10], [26, -10], [26, -26]],
+                    "inners": [],
+                },
+                {
+                    "id": "w_no", "name": "Fake Court", "buildingType": "no",
+                    "outer": [[40, -10], [40, 10], [60, 10], [60, -10]], "inners": [],
+                },
+                {
+                    "id": "w_surr", "name": None, "buildingType": "apartments",
+                    "outer": [[45, 45], [45, 65], [65, 65], [65, 45]], "inners": [],
+                },
+            ],
+            "roads": [], "parking": [], "squares": [], "pitches": [], "pois": [],
+        }
+        (pair_tmp / "campus_osm.json").write_text(json.dumps(pair_osm, ensure_ascii=False), encoding="utf-8")
+        pm = build_campus_geometry(pair_tmp, chunk_size_m=256.0, skirt_depth_m=2.5, max_draw_calls=200)
+        assert pm["buildingCount"] == 3, f"Expected w_no skipped, got {pm['buildingCount']}"
+        assert pm["pairedFacultyWings"] == 1
+        assert pm["pitchedRoofCount"] == 0  # w_surr is inside campusBoundary -> FACULTY_MODERN
+        pcol = json.loads((pair_tmp / "campus_colliders.json").read_text(encoding="utf-8"))
+        by_id = {b["id"]: b for b in pcol["buildings"]}
+        assert by_id["w_host"]["role"] == "COURTYARD_PLINTH" and abs(by_id["w_host"]["heightM"] - 7.2) < 1e-3
+        assert by_id["w_wing"]["role"] == "FACULTY_WING" and by_id["w_wing"]["name"] == "M1"
+        assert abs(by_id["w_wing"]["heightM"] - 15.2) < 1e-3
+
+        # Case D: Outside campusBoundary -> pitched hipped roof with upward normals
+        pair_osm["campusBoundary"] = [[-90, -90], [-90, -50], [-50, -50], [-50, -90]]
+        (pair_tmp / "campus_osm.json").write_text(json.dumps(pair_osm, ensure_ascii=False), encoding="utf-8")
+        pm2 = build_campus_geometry(pair_tmp, chunk_size_m=256.0, skirt_depth_m=2.5, max_draw_calls=200)
+        assert pm2["pitchedRoofCount"] == 1
+        pbuf = (pair_tmp / "campus_geometry.bin").read_bytes()
+        for batch in pm2["batches"]:
+            if batch["material"] != "SURROUNDING":
+                continue
+            va = np.frombuffer(pbuf, dtype="<f4", count=batch["vertexCount"] * 11, offset=batch["vertexOffsetBytes"]).reshape((-1, 11))
+            ia = np.frombuffer(pbuf, dtype="<u4", count=batch["indexCount"], offset=batch["indexOffsetBytes"]).reshape((-1, 3))
+            for t in ia:
+                p0, p1, p2 = va[t[0], :3], va[t[1], :3], va[t[2], :3]
+                fn = np.cross(p1 - p0, p2 - p0)
+                fn /= max(float(np.linalg.norm(fn)), 1e-8)
+                assert float(np.dot(fn, va[t[0], 3:6])) > 0.999
+
         print(
             "BUILD_SELFTEST_OK:",
             json.dumps({
@@ -1455,8 +2381,8 @@ def main(argv: list[str] | None = None) -> int:
         takeoff_override=takeoff_override,
     )
     print(f"[TAMAM] {args.data_dir}")
-    print(f"  Binalar: {manifest['buildingCount']} ({manifest['buildingTriCount']} üçgen)")
-    print(f"  Yüzeyler: {manifest['surfaceTriCount']} üçgen")
+    print(f"  Binalar: {manifest['buildingCount']} ({manifest['buildingTriCount']} üçgen, {manifest.get('pairedFacultyWings', 0)} U-avlu kanat, {manifest.get('pitchedRoofCount', 0)} kırma çatı)")
+    print(f"  Yüzeyler: {manifest['surfaceTriCount']} üçgen (ortho={manifest.get('usedOrthoSurfaceMode', False)})")
     print(f"  Toplam draw call: {manifest['drawCallCount']} (chunk={manifest['chunkSizeM']} m)")
     print(f"  Landmark: {manifest['landmarksCount']}, Kalkış noktası: {manifest['takeoffPad']}")
     return 0

@@ -24,6 +24,7 @@ and resolved strictly from Nominatim or user-supplied local data.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import io
 import json
 import math
@@ -138,6 +139,43 @@ def local_yup_to_wgs84(
     n = WGS84_A / math.sqrt(1.0 - WGS84_E2 * sin_lat * sin_lat)
     h = p / max(math.cos(lat), 1e-12) - n
     return math.degrees(lat), math.degrees(lon), h
+
+
+def local_yup_grid_to_wgs84_np(
+    xs: np.ndarray,
+    zs: np.ndarray,
+    origin_lat_deg: float,
+    origin_lon_deg: float,
+    origin_elev_m: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized inverse local Y-up (x=East, z=South, y=0) -> WGS84 (lat, lon)."""
+    east = xs
+    north = -zs
+    lat0 = math.radians(origin_lat_deg)
+    lon0 = math.radians(origin_lon_deg)
+    sin_lat0 = math.sin(lat0)
+    cos_lat0 = math.cos(lat0)
+    sin_lon0 = math.sin(lon0)
+    cos_lon0 = math.cos(lon0)
+
+    dx = -sin_lon0 * east - sin_lat0 * cos_lon0 * north
+    dy = cos_lon0 * east - sin_lat0 * sin_lon0 * north
+    dz = cos_lat0 * north
+
+    ox, oy, oz = geodetic_to_ecef(origin_lat_deg, origin_lon_deg, origin_elev_m)
+    px = ox + dx
+    py = oy + dy
+    pz = oz + dz
+
+    p = np.hypot(px, py)
+    lon = np.arctan2(py, px)
+    lat = np.arctan2(pz, p * (1.0 - WGS84_E2))
+    for _ in range(5):
+        sin_lat = np.sin(lat)
+        n = WGS84_A / np.sqrt(1.0 - WGS84_E2 * sin_lat * sin_lat)
+        h = p / np.maximum(np.cos(lat), 1e-12) - n
+        lat = np.arctan2(pz, p * (1.0 - WGS84_E2 * (n / (n + h))))
+    return np.degrees(lat), np.degrees(lon)
 
 
 def pad_bbox_meters(
@@ -284,13 +322,18 @@ def build_overpass_query(bbox: dict[str, float], timeout_s: int) -> str:
 (
   way["building"]{bb};
   relation["building"]{bb};
+  way["amenity"="university"]{bb};
   way["highway"]{bb};
   way["amenity"="parking"]{bb};
   relation["amenity"="parking"]{bb};
   way["place"="square"]{bb};
   relation["place"="square"]{bb};
+  way["highway"="pedestrian"]["area"="yes"]{bb};
+  relation["highway"="pedestrian"]["area"="yes"]{bb};
   way["leisure"="pitch"]{bb};
   relation["leisure"="pitch"]{bb};
+  way["leisure"="garden"]{bb};
+  relation["leisure"="garden"]{bb};
   way["landuse"="grass"]{bb};
   relation["landuse"="grass"]{bb};
   way["natural"="wood"]{bb};
@@ -348,6 +391,450 @@ def fetch_overpass(cfg: dict[str, Any], bbox: dict[str, float]) -> dict[str, Any
             last_err = exc
             print(f"[Overpass] Uç nokta başarısız ({endpoint}): {exc}", file=sys.stderr)
     raise RuntimeError(f"Hiçbir Overpass uç noktası yanıt vermedi. Son hata: {last_err}")
+
+
+def resolve_campus_ways_overpass(
+    cfg: dict[str, Any],
+    way_ids: list[int],
+) -> tuple[dict[str, float], dict[str, float], dict[str, Any]]:
+    """Resolve union bbox and primary campus boundary from explicit OSM way IDs."""
+    ids_clause = ";\n  ".join(f"way({int(wid)})" for wid in way_ids)
+    timeout_s = int(cfg.get("requestTimeoutSec", 30))
+    query = f"[out:json][timeout:{timeout_s}];\n(\n  {ids_clause};\n);\nout body geom;\n"
+    payload = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    ua = cfg["userAgent"]
+    last_err: Exception | None = None
+    data: dict[str, Any] | None = None
+    for endpoint in cfg.get("overpassEndpoints", []):
+        try:
+            print(f"[Overpass Boundary] İndiriliyor: {endpoint}")
+            raw = http_post_bytes(
+                endpoint,
+                payload,
+                "application/x-www-form-urlencoded; charset=UTF-8",
+                ua,
+                timeout_s + 15,
+            )
+            data = _validate_overpass_payload(json.loads(raw.decode("utf-8")))
+            break
+        except Exception as exc:
+            last_err = exc
+            print(f"[Overpass Boundary] Uç nokta başarısız ({endpoint}): {exc}", file=sys.stderr)
+    if data is None:
+        raise RuntimeError(f"Kampüs sınır way'leri çözümlenemedi. Son hata: {last_err}")
+
+    lats: list[float] = []
+    lons: list[float] = []
+    primary_lats: list[float] = []
+    primary_lons: list[float] = []
+    primary_id = int(way_ids[0])
+    found_ids: list[int] = []
+    for el in data.get("elements", []):
+        if el.get("type") != "way":
+            continue
+        wid = int(el["id"])
+        geom = el.get("geometry") or []
+        if not geom:
+            continue
+        found_ids.append(wid)
+        wlats = [float(p["lat"]) for p in geom]
+        wlons = [float(p["lon"]) for p in geom]
+        lats.extend(wlats)
+        lons.extend(wlons)
+        if wid == primary_id:
+            primary_lats = wlats
+            primary_lons = wlons
+    if not lats or not lons:
+        raise RuntimeError("Overpass sınır yanıtında geometri bulunamadı.")
+    bbox = {"south": min(lats), "north": max(lats), "west": min(lons), "east": max(lons)}
+    if primary_lats and primary_lons:
+        origin = {
+            "lat": 0.5 * (min(primary_lats) + max(primary_lats)),
+            "lon": 0.5 * (min(primary_lons) + max(primary_lons)),
+        }
+    else:
+        origin = {
+            "lat": 0.5 * (bbox["south"] + bbox["north"]),
+            "lon": 0.5 * (bbox["west"] + bbox["east"]),
+        }
+    payload_out = {
+        "wayIdsRequested": [int(w) for w in way_ids],
+        "wayIdsFound": found_ids,
+        "bbox": bbox,
+        "origin": origin,
+        "elements": data.get("elements", []),
+    }
+    return bbox, origin, payload_out
+
+
+def compute_academic_spine_origin(
+    osm_data: dict[str, Any],
+    primary_way_id: int,
+    fallback_origin: dict[str, float],
+) -> tuple[dict[str, float], str]:
+    """Center local origin on the centroid of named academic buildings inside primary campus way."""
+    nodes: dict[int, tuple[float, float]] = {}
+    ways: dict[int, dict[str, Any]] = {}
+    rels: list[dict[str, Any]] = []
+    for el in osm_data.get("elements", []):
+        t = el.get("type")
+        if t == "node":
+            nodes[int(el["id"])] = (float(el["lat"]), float(el["lon"]))
+        elif t == "way":
+            ways[int(el["id"])] = el
+        elif t == "relation":
+            rels.append(el)
+
+    primary_w = ways.get(primary_way_id)
+    if not primary_w:
+        return fallback_origin, "overpass_boundary_center"
+    poly: list[tuple[float, float]] = []
+    for nid in primary_w.get("nodes") or []:
+        pt = nodes.get(int(nid))
+        if pt is not None:
+            poly.append((pt[1], pt[0]))  # (lon, lat)
+    if len(poly) >= 2 and poly[0] == poly[-1]:
+        poly.pop()
+    if len(poly) < 3:
+        return fallback_origin, "overpass_boundary_center"
+
+    def pt_in_poly(lon: float, lat: float) -> bool:
+        inside = False
+        n = len(poly)
+        j = n - 1
+        for i in range(n):
+            xi, yi = poly[i]
+            xj, yj = poly[j]
+            if (yi > lat) != (yj > lat):
+                x_int = (xj - xi) * (lat - yi) / (yj - yi) + xi
+                if lon < x_int:
+                    inside = not inside
+            j = i
+        return inside
+
+    academic_keys = (
+        "m1", "m2", "m3", "m4", "m5",
+        "t1", "t2", "t3", "t4",
+        "aef", "iktisat", "işletme", "isletme", "siyasal", "yemekhane", "finansal", "teknoloji", "mühendislik", "muhendislik",
+    )
+    acad_lats: list[float] = []
+    acad_lons: list[float] = []
+
+    def check_building_name(name: str, b_pts: list[tuple[float, float]]) -> None:
+        if not name or not b_pts:
+            return
+        nl = name.lower().strip()
+        matched = nl in ("m1", "m2", "m3", "m4", "m5", "t1", "t2", "t3", "t4") or any(
+            k in nl for k in ("aef", "iktisat", "işletme", "isletme", "siyasal", "yemekhane", "finansal", "teknoloji", "mühendislik", "muhendislik")
+        )
+        if not matched:
+            return
+        clat = sum(p[0] for p in b_pts) / len(b_pts)
+        clon = sum(p[1] for p in b_pts) / len(b_pts)
+        if pt_in_poly(clon, clat):
+            acad_lats.append(clat)
+            acad_lons.append(clon)
+
+    for w in ways.values():
+        t = w.get("tags") or {}
+        if not t.get("building") or not t.get("name"):
+            continue
+        pts = [nodes[int(nid)] for nid in (w.get("nodes") or []) if int(nid) in nodes]
+        check_building_name(str(t["name"]), pts)
+    for rel in rels:
+        t = rel.get("tags") or {}
+        if not t.get("building") or not t.get("name"):
+            continue
+        pts: list[tuple[float, float]] = []
+        for m in rel.get("members") or []:
+            if m.get("type") == "way" and (m.get("role") or "outer") == "outer":
+                mw = ways.get(int(m["ref"]))
+                if mw:
+                    pts.extend(nodes[int(nid)] for nid in (mw.get("nodes") or []) if int(nid) in nodes)
+        check_building_name(str(t["name"]), pts)
+
+    if len(acad_lats) >= 3:
+        return {
+            "lat": sum(acad_lats) / len(acad_lats),
+            "lon": sum(acad_lons) / len(acad_lons),
+        }, "academic_spine_centroid"
+    return fallback_origin, "overpass_boundary_center"
+
+
+def fetch_ortho_tiles(
+    cfg: dict[str, Any],
+    bbox: dict[str, float],
+    tiles_dir: Path,
+    zoom: int,
+    skip_existing: bool = True,
+    max_workers: int = 8,
+) -> list[Path]:
+    """Download Esri World Imagery XYZ satellite tiles in parallel into raw/ortho/{z}/{x}/{y}.jpg."""
+    ortho_cfg = cfg.get("ortho") or {}
+    tmpl = ortho_cfg.get(
+        "urlTemplate",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    )
+    ua = cfg["userAgent"]
+    timeout_s = int(cfg.get("requestTimeoutSec", 30))
+    x0, x1, y0, y1 = terrarium_tile_range(bbox, zoom)
+    total = (x1 - x0 + 1) * (y1 - y0 + 1)
+    paths: list[Path] = []
+    todo: list[tuple[int, int, Path]] = []
+    for ty in range(y0, y1 + 1):
+        for tx in range(x0, x1 + 1):
+            out_path = tiles_dir / str(zoom) / str(tx) / f"{ty}.jpg"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            if skip_existing and out_path.exists() and out_path.stat().st_size > 200:
+                paths.append(out_path)
+            else:
+                todo.append((tx, ty, out_path))
+
+    def _download_one(item: tuple[int, int, Path]) -> tuple[Path | None, int, int, Exception | None]:
+        tx, ty, out_path = item
+        url = tmpl.format(z=zoom, x=tx, y=ty)
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                raw = http_get_bytes(url, ua, timeout_s)
+                Image.open(io.BytesIO(raw)).convert("RGB")
+                out_path.write_bytes(raw)
+                return out_path, tx, ty, None
+            except Exception as exc:
+                last_exc = exc
+                time.sleep(0.35 * (attempt + 1))
+        return None, tx, ty, last_exc
+
+    fetched = 0
+    if todo:
+        with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(todo)))) as pool:
+            futs = [pool.submit(_download_one, item) for item in todo]
+            for fut in as_completed(futs):
+                ok_path, tx, ty, err = fut.result()
+                if ok_path is not None:
+                    paths.append(ok_path)
+                    fetched += 1
+                elif err is not None:
+                    print(f"[Ortho] Karo atlandı z={zoom} x={tx} y={ty}: {err}", file=sys.stderr)
+    print(f"[Ortho] Hazır z={zoom}: {len(paths)}/{total} karo (yeni indirilen: {fetched})")
+    return paths
+
+
+def compute_ortho_core_bounds(
+    osm_data: dict[str, Any],
+    primary_way_id: int,
+    origin_lat: float,
+    origin_lon: float,
+    xmin: float,
+    xmax: float,
+    zmin: float,
+    zmax: float,
+    padding_m: float = 90.0,
+) -> tuple[dict[str, float], float, float, float, float]:
+    """Compute tight inner academic-spine ENU bounds & WGS84 bbox for ultra-sharp z=18 orthoCore."""
+    nodes: dict[int, tuple[float, float]] = {}
+    ways: dict[int, dict[str, Any]] = {}
+    rels: list[dict[str, Any]] = []
+    primary_w: dict[str, Any] | None = None
+    for el in osm_data.get("elements", []):
+        t = el.get("type")
+        if t == "node":
+            nodes[int(el["id"])] = (float(el["lat"]), float(el["lon"]))
+        elif t == "way":
+            ways[int(el["id"])] = el
+            if int(el["id"]) == primary_way_id:
+                primary_w = el
+        elif t == "relation":
+            rels.append(el)
+
+    bnd_poly: list[tuple[float, float]] = []
+    if primary_w is not None:
+        for nid in primary_w.get("nodes") or []:
+            pt = nodes.get(int(nid))
+            if pt is not None:
+                px, _, pz = wgs84_to_local_yup(pt[0], pt[1], origin_lat, origin_lon)
+                bnd_poly.append((px, pz))
+    if len(bnd_poly) >= 2 and bnd_poly[0] == bnd_poly[-1]:
+        bnd_poly.pop()
+
+    def _in_bnd(x: float, z: float) -> bool:
+        if len(bnd_poly) < 3:
+            return True
+        inside = False
+        n = len(bnd_poly)
+        j = n - 1
+        for i in range(n):
+            xi, zi = bnd_poly[i]
+            xj, zj = bnd_poly[j]
+            if (zi > z) != (zj > z):
+                x_int = (xj - xi) * (z - zi) / (zj - zi) + xi
+                if x < x_int:
+                    inside = not inside
+            j = i
+        return inside
+
+    acad_xs: list[float] = []
+    acad_zs: list[float] = []
+    acad_count = 0
+    acad_keys = (
+        "aef", "iktisat", "işletme", "isletme", "siyasal", "yemekhane",
+        "finansal", "teknoloji", "mühendislik", "muhendislik", "mescit", "cami",
+    )
+
+    def _collect_building(name: str, b_pts: list[tuple[float, float]]) -> None:
+        nonlocal acad_count
+        if not name or not b_pts:
+            return
+        nl = name.lower().strip()
+        matched = nl in ("m1", "m2", "m3", "m4", "m5", "t1", "t2", "t3", "t4") or any(k in nl for k in acad_keys)
+        if not matched:
+            return
+        xz = [wgs84_to_local_yup(p[0], p[1], origin_lat, origin_lon) for p in b_pts]
+        cx = sum(v[0] for v in xz) / len(xz)
+        cz = sum(v[2] for v in xz) / len(xz)
+        if _in_bnd(cx, cz):
+            acad_xs.extend(v[0] for v in xz)
+            acad_zs.extend(v[2] for v in xz)
+            acad_count += 1
+
+    for w in ways.values():
+        t = w.get("tags") or {}
+        if not t.get("building") or not t.get("name"):
+            continue
+        pts = [nodes[int(nid)] for nid in (w.get("nodes") or []) if int(nid) in nodes]
+        _collect_building(str(t["name"]), pts)
+    for rel in rels:
+        t = rel.get("tags") or {}
+        if not t.get("building") or not t.get("name"):
+            continue
+        pts: list[tuple[float, float]] = []
+        for m in rel.get("members") or []:
+            if m.get("type") == "way" and (m.get("role") or "outer") == "outer":
+                mw = ways.get(int(m["ref"]))
+                if mw:
+                    pts.extend(nodes[int(nid)] for nid in (mw.get("nodes") or []) if int(nid) in nodes)
+        _collect_building(str(t["name"]), pts)
+
+    eff_pad = max(padding_m, 140.0)
+    if acad_count >= 3:
+        # Include origin (0,0) and takeoff pad vicinity [-120..+120, -220..+120]
+        acad_xs.extend([-120.0, 0.0, 120.0])
+        acad_zs.extend([-220.0, 0.0, 120.0])
+        cx_min = max(xmin, min(acad_xs) - eff_pad)
+        cx_max = min(xmax, max(acad_xs) + eff_pad)
+        cz_min = max(zmin, min(acad_zs) - eff_pad)
+        cz_max = min(zmax, max(acad_zs) + eff_pad)
+    elif len(bnd_poly) >= 3:
+        bxs = [p[0] for p in bnd_poly]
+        bzs = [p[1] for p in bnd_poly]
+        cx_min = max(xmin, min(bxs) - padding_m)
+        cx_max = min(xmax, max(bxs) + padding_m)
+        cz_min = max(zmin, min(bzs) - padding_m)
+        cz_max = min(zmax, max(bzs) + padding_m)
+    else:
+        cx_min = max(xmin, -520.0)
+        cx_max = min(xmax, 520.0)
+        cz_min = max(zmin, -680.0)
+        cz_max = min(zmax, 620.0)
+
+    lats: list[float] = []
+    lons: list[float] = []
+    for cx in (cx_min, cx_max):
+        for cz in (cz_min, cz_max):
+            lat, lon, _ = local_yup_to_wgs84(cx, cz, origin_lat, origin_lon)
+            lats.append(lat)
+            lons.append(lon)
+    core_bbox = {
+        "south": min(lats),
+        "north": max(lats),
+        "west": min(lons),
+        "east": max(lons),
+    }
+    return core_bbox, cx_min, cx_max, cz_min, cz_max
+
+
+def mosaic_ortho_tiles(bbox: dict[str, float], tiles_dir: Path, zoom: int) -> tuple[np.ndarray, int, int] | None:
+    x0, x1, y0, y1 = terrarium_tile_range(bbox, zoom)
+    tile_px = 256
+    cols = x1 - x0 + 1
+    rows = y1 - y0 + 1
+    mosaic = np.zeros((rows * tile_px, cols * tile_px, 3), dtype=np.uint8)
+    ok = 0
+    for ty in range(y0, y1 + 1):
+        for tx in range(x0, x1 + 1):
+            p = tiles_dir / str(zoom) / str(tx) / f"{ty}.jpg"
+            if not p.exists():
+                p = tiles_dir / str(zoom) / str(tx) / f"{ty}.png"
+            if not p.exists():
+                continue
+            rgb = np.array(Image.open(p).convert("RGB"))
+            if rgb.shape[:2] != (tile_px, tile_px):
+                continue
+            ry = (ty - y0) * tile_px
+            rx = (tx - x0) * tile_px
+            mosaic[ry : ry + tile_px, rx : rx + tile_px] = rgb
+            ok += 1
+    if ok == 0 or ok < (cols * rows) // 2:
+        return None
+    return mosaic, x0, y0
+
+
+def build_ground_ortho(
+    mosaic_rgb: np.ndarray,
+    tile_x0: int,
+    tile_y0: int,
+    zoom: int,
+    origin_lat: float,
+    origin_lon: float,
+    x_min: float,
+    x_max: float,
+    z_min: float,
+    z_max: float,
+    out_path: Path,
+    max_output_size: int = 4096,
+    jpeg_quality: int = 88,
+) -> tuple[int, int]:
+    """Reproject Web Mercator satellite mosaic onto exact ENU (xMin..xMax, zMin..zMax) bounds."""
+    size_x = max(x_max - x_min, 1.0)
+    size_z = max(z_max - z_min, 1.0)
+    if size_x >= size_z:
+        out_w = int(max_output_size)
+        out_h = max(64, int(round(max_output_size * size_z / size_x)))
+    else:
+        out_h = int(max_output_size)
+        out_w = max(64, int(round(max_output_size * size_x / size_z)))
+
+    mh, mw, _ = mosaic_rgb.shape
+    xs_row = np.linspace(x_min, x_max, out_w, dtype=np.float64)
+    zs_all = np.linspace(z_min, z_max, out_h, dtype=np.float64)
+    out = np.zeros((out_h, out_w, 3), dtype=np.uint8)
+    n_zoom = float(1 << zoom)
+    chunk_rows = 256
+    for r0 in range(0, out_h, chunk_rows):
+        r1 = min(r0 + chunk_rows, out_h)
+        zg, xg = np.meshgrid(zs_all[r0:r1], xs_row, indexing="ij")
+        lats, lons = local_yup_grid_to_wgs84_np(xg, zg, origin_lat, origin_lon)
+        lats_c = np.clip(lats, -85.05112878, 85.05112878)
+        lat_rad = np.radians(lats_c)
+        tx = (lons + 180.0) / 360.0 * n_zoom
+        ty = (1.0 - np.log(np.tan(lat_rad) + 1.0 / np.cos(lat_rad)) / math.pi) * 0.5 * n_zoom
+        u = np.clip((tx - tile_x0) * 256.0 - 0.5, 0.0, float(mw - 1))
+        v = np.clip((ty - tile_y0) * 256.0 - 0.5, 0.0, float(mh - 1))
+        ix0 = np.floor(u).astype(np.int32)
+        iy0 = np.floor(v).astype(np.int32)
+        ix1 = np.minimum(ix0 + 1, mw - 1)
+        iy1 = np.minimum(iy0 + 1, mh - 1)
+        fx = (u - ix0)[..., None]
+        fy = (v - iy0)[..., None]
+        q00 = mosaic_rgb[iy0, ix0].astype(np.float32)
+        q10 = mosaic_rgb[iy0, ix1].astype(np.float32)
+        q01 = mosaic_rgb[iy1, ix0].astype(np.float32)
+        q11 = mosaic_rgb[iy1, ix1].astype(np.float32)
+        interp = (q00 * (1.0 - fx) + q10 * fx) * (1.0 - fy) + (q01 * (1.0 - fx) + q11 * fx) * fy
+        out[r0:r1] = np.clip(np.round(interp), 0, 255).astype(np.uint8)
+
+    Image.fromarray(out, mode="RGB").save(out_path, format="JPEG", quality=int(jpeg_quality), optimize=True)
+    return out_w, out_h
 
 
 def terrarium_tile_range(bbox: dict[str, float], zoom: int) -> tuple[int, int, int, int]:
@@ -510,15 +997,29 @@ def sample_dem_to_enu_grid(
     if dem_mosaic is None:
         raise RuntimeError("DEM kaynağı belirtilmedi.")
 
-    for r in range(h):
-        z_m = z_min + r * grid_step_m
-        for c in range(w):
-            x_m = x_min + c * grid_step_m
-            lat, lon, _ = local_yup_to_wgs84(x_m, z_m, origin_lat, origin_lon)
-            tx, ty = latlon_to_tile_xy(lat, lon, zoom)
-            u = (tx - tile_x0) * 256.0 - 0.5
-            v = (ty - tile_y0) * 256.0 - 0.5
-            grid[r, c] = sample_height_bilinear(dem_mosaic, u, v)
+    xs_row = x_min + np.arange(w, dtype=np.float64) * grid_step_m
+    zs_col = z_min + np.arange(h, dtype=np.float64) * grid_step_m
+    zg, xg = np.meshgrid(zs_col, xs_row, indexing="ij")
+    lats, lons = local_yup_grid_to_wgs84_np(xg, zg, origin_lat, origin_lon)
+    lats_c = np.clip(lats, -85.05112878, 85.05112878)
+    lat_rad = np.radians(lats_c)
+    n_zoom = float(1 << zoom)
+    tx = (lons + 180.0) / 360.0 * n_zoom
+    ty = (1.0 - np.log(np.tan(lat_rad) + 1.0 / np.cos(lat_rad)) / math.pi) * 0.5 * n_zoom
+    mh, mw = dem_mosaic.shape
+    u = np.clip((tx - tile_x0) * 256.0 - 0.5, 0.0, float(mw - 1))
+    v = np.clip((ty - tile_y0) * 256.0 - 0.5, 0.0, float(mh - 1))
+    ix0 = np.floor(u).astype(np.int32)
+    iy0 = np.floor(v).astype(np.int32)
+    ix1 = np.minimum(ix0 + 1, mw - 1)
+    iy1 = np.minimum(iy0 + 1, mh - 1)
+    fx = u - ix0
+    fy = v - iy0
+    q00 = dem_mosaic[iy0, ix0]
+    q10 = dem_mosaic[iy0, ix1]
+    q01 = dem_mosaic[iy1, ix0]
+    q11 = dem_mosaic[iy1, ix1]
+    grid = (q00 * (1.0 - fx) + q10 * fx) * (1.0 - fy) + (q01 * (1.0 - fx) + q11 * fx) * fy
     return grid, x_min, x_max, z_min, z_max
 
 
@@ -597,6 +1098,7 @@ def normalize_osm(
     osm_data: dict[str, Any],
     origin_lat: float,
     origin_lon: float,
+    campus_way_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     elements = osm_data.get("elements", [])
     nodes: dict[int, tuple[float, float, dict[str, Any]]] = {}
@@ -643,6 +1145,7 @@ def normalize_osm(
     parking: list[dict[str, Any]] = []
     squares: list[dict[str, Any]] = []
     pitches: list[dict[str, Any]] = []
+    gardens: list[dict[str, Any]] = []
     grass: list[dict[str, Any]] = []
     woods: list[dict[str, Any]] = []
     parks: list[dict[str, Any]] = []
@@ -650,13 +1153,43 @@ def normalize_osm(
     trees: list[dict[str, Any]] = []
     tree_rows: list[dict[str, Any]] = []
     pois: list[dict[str, Any]] = []
+    campus_boundary: list[list[float]] = []
+    health_campus_boundary: list[list[float]] = []
+    primary_wid = int(campus_way_ids[0]) if campus_way_ids else 179376032
+    health_wid = int(campus_way_ids[1]) if (campus_way_ids and len(campus_way_ids) > 1) else 684465707
+    if primary_wid in ways:
+        pts_cb = way_to_xz(ways[primary_wid], closed=True)
+        if len(pts_cb) >= 3:
+            campus_boundary = pts_cb
+    if health_wid in ways:
+        pts_hb = way_to_xz(ways[health_wid], closed=True)
+        if len(pts_hb) >= 3:
+            health_campus_boundary = pts_hb
+
+    def _building_meta(tags: dict[str, Any]) -> dict[str, Any]:
+        raw_layer = tags.get("layer")
+        layer_val: str | int | None = None
+        if raw_layer is not None:
+            s_layer = str(raw_layer).strip()
+            try:
+                layer_val = int(s_layer)
+            except ValueError:
+                layer_val = s_layer
+        return {
+            "layer": layer_val,
+            "amenity": tags.get("amenity"),
+            "religion": tags.get("religion"),
+            "roofShape": tags.get("roof:shape"),
+            "roofColour": tags.get("roof:colour"),
+            "buildingColour": tags.get("building:colour"),
+        }
 
     rel_member_ways: set[int] = set()
     for rel in relations:
         tags = rel.get("tags") or {}
         is_mp = tags.get("type") == "multipolygon"
         if not is_mp and not any(
-            k in tags for k in ("building", "amenity", "place", "leisure", "landuse", "natural")
+            k in tags for k in ("building", "amenity", "place", "leisure", "landuse", "natural", "highway")
         ):
             continue
         outer_segs: list[list[int]] = []
@@ -687,9 +1220,11 @@ def normalize_osm(
         rel_id = f"r{rel['id']}"
         name = tags.get("name")
         emitted = False
-        if tags.get("building"):
+        btag = str(tags.get("building") or "").strip().lower()
+        if btag and btag not in ("no", "none", "ruins"):
             hm, hsrc = parse_height_m(tags)
             lvls = parse_levels(tags)
+            bmeta = _building_meta(tags)
             for idx, outer in enumerate(outer_rings):
                 # Attach inner rings whose centroid falls inside this outer ring's bbox
                 xs = [p[0] for p in outer]
@@ -706,6 +1241,7 @@ def normalize_osm(
                     "heightM": hm,
                     "heightSource": hsrc,
                     "levels": lvls,
+                    **bmeta,
                     "outer": outer,
                     "inners": matched_inners,
                 })
@@ -714,13 +1250,17 @@ def normalize_osm(
             for outer in outer_rings:
                 parking.append({"id": rel_id, "name": name, "outer": outer, "inners": inner_rings})
             emitted = True
-        elif tags.get("place") == "square":
+        elif tags.get("place") == "square" or (tags.get("highway") == "pedestrian" and tags.get("area") == "yes"):
             for outer in outer_rings:
                 squares.append({"id": rel_id, "name": name, "outer": outer, "inners": inner_rings})
             emitted = True
         elif tags.get("leisure") == "pitch":
             for outer in outer_rings:
                 pitches.append({"id": rel_id, "name": name, "sport": tags.get("sport"), "outer": outer, "inners": inner_rings})
+            emitted = True
+        elif tags.get("leisure") == "garden":
+            for outer in outer_rings:
+                gardens.append({"id": rel_id, "name": name, "outer": outer, "inners": inner_rings})
             emitted = True
         elif tags.get("landuse") == "grass":
             for outer in outer_rings:
@@ -755,17 +1295,18 @@ def normalize_osm(
         is_closed = len(w.get("nodes") or []) >= 4 and w["nodes"][0] == w["nodes"][-1]
 
         if tags.get("highway"):
-            pts = way_to_xz(w, closed=False)
-            if len(pts) >= 2:
-                roads.append({
-                    "id": w_id,
-                    "name": name,
-                    "highway": str(tags.get("highway")),
-                    "widthTag": tags.get("width"),
-                    "lanes": tags.get("lanes"),
-                    "surface": tags.get("surface"),
-                    "points": pts,
-                })
+            if not (tags.get("highway") == "pedestrian" and is_closed and tags.get("area") == "yes"):
+                pts = way_to_xz(w, closed=False)
+                if len(pts) >= 2:
+                    roads.append({
+                        "id": w_id,
+                        "name": name,
+                        "highway": str(tags.get("highway")),
+                        "widthTag": tags.get("width"),
+                        "lanes": tags.get("lanes"),
+                        "surface": tags.get("surface"),
+                        "points": pts,
+                    })
         if tags.get("natural") == "tree_row":
             pts = way_to_xz(w, closed=False)
             if len(pts) >= 2:
@@ -773,7 +1314,8 @@ def normalize_osm(
         if is_closed and wid not in rel_member_ways:
             pts = way_to_xz(w, closed=True)
             if len(pts) >= 3:
-                if tags.get("building"):
+                btag = str(tags.get("building") or "").strip().lower()
+                if btag and btag not in ("no", "none", "ruins"):
                     hm, hsrc = parse_height_m(tags)
                     buildings.append({
                         "id": w_id,
@@ -782,15 +1324,18 @@ def normalize_osm(
                         "heightM": hm,
                         "heightSource": hsrc,
                         "levels": parse_levels(tags),
+                        **_building_meta(tags),
                         "outer": pts,
                         "inners": [],
                     })
                 elif tags.get("amenity") == "parking":
                     parking.append({"id": w_id, "name": name, "outer": pts, "inners": []})
-                elif tags.get("place") == "square":
+                elif tags.get("place") == "square" or tags.get("highway") == "pedestrian":
                     squares.append({"id": w_id, "name": name, "outer": pts, "inners": []})
                 elif tags.get("leisure") == "pitch":
                     pitches.append({"id": w_id, "name": name, "sport": tags.get("sport"), "outer": pts, "inners": []})
+                elif tags.get("leisure") == "garden":
+                    gardens.append({"id": w_id, "name": name, "outer": pts, "inners": []})
                 elif tags.get("landuse") == "grass":
                     grass.append({"id": w_id, "name": name, "outer": pts, "inners": []})
                 elif tags.get("natural") == "wood":
@@ -830,11 +1375,14 @@ def normalize_osm(
             "y": "+Up relative to originElevM (meters)",
             "z": "+South / -North (meters)",
         },
+        "campusBoundary": campus_boundary,
+        "healthCampusBoundary": health_campus_boundary,
         "buildings": buildings,
         "roads": roads,
         "parking": parking,
         "squares": squares,
         "pitches": pitches,
+        "gardens": gardens,
         "grass": grass,
         "woods": woods,
         "parks": parks,
@@ -870,7 +1418,7 @@ def rasterize_splatmap(
     dg = ImageDraw.Draw(g_mask)
     db = ImageDraw.Draw(b_mask)
 
-    for grp in ("grass", "woods", "parks", "pitches"):
+    for grp in ("grass", "woods", "parks", "gardens", "pitches"):
         for feat in campus_osm.get(grp, []):
             dr.polygon([to_px(p) for p in feat["outer"]], fill=255)
             for inner in feat.get("inners", []):
@@ -923,6 +1471,8 @@ def write_normalized_outputs(
     osm_data: dict[str, Any],
     dem_source_label: str,
     osm_source_label: str,
+    ortho_info: tuple[str, int, int] | None = None,
+    ortho_core_info: tuple[str, int, int, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     h, w = elev_grid_m.shape
@@ -951,7 +1501,8 @@ def write_normalized_outputs(
     Image.fromarray(u16.astype(np.uint16)).save(hm_png_path)
 
     # 3) campus_osm.json (local ENU right-handed Y-up)
-    campus_osm = normalize_osm(osm_data, origin_lat, origin_lon)
+    campus_way_ids = cfg.get("campusOsmWayIds") or [179376032, 684465707]
+    campus_osm = normalize_osm(osm_data, origin_lat, origin_lon, campus_way_ids=campus_way_ids)
     osm_json_path = out_dir / "campus_osm.json"
     osm_json_path.write_text(json.dumps(campus_osm, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
@@ -968,6 +1519,7 @@ def write_normalized_outputs(
         "parking": len(campus_osm["parking"]),
         "squares": len(campus_osm["squares"]),
         "pitches": len(campus_osm["pitches"]),
+        "gardens": len(campus_osm["gardens"]),
         "grass": len(campus_osm["grass"]),
         "woods": len(campus_osm["woods"]),
         "parks": len(campus_osm["parks"]),
@@ -975,6 +1527,8 @@ def write_normalized_outputs(
         "trees": len(campus_osm["trees"]),
         "treeRows": len(campus_osm["treeRows"]),
         "pois": len(campus_osm["pois"]),
+        "campusBoundaryCount": len(campus_osm["campusBoundary"]),
+        "healthCampusBoundaryCount": len(campus_osm["healthCampusBoundary"]),
     }
 
     size_x_m = x_max - x_min
@@ -1020,7 +1574,13 @@ def write_normalized_outputs(
         "heightmapPngRangeM": [round(min_rel_y, 4), round(max_rel_y, 4)],
         "splatmapFile": "splatmap.png",
         "splatmapSize": splat_size,
+        "groundOrthoFile": ortho_info[0] if ortho_info else None,
+        "groundOrthoSize": [ortho_info[1], ortho_info[2]] if ortho_info else None,
+        "groundOrthoCoreFile": ortho_core_info[0] if ortho_core_info else None,
+        "groundOrthoCoreSize": [ortho_core_info[1], ortho_core_info[2]] if ortho_core_info else None,
+        "groundOrthoCoreBoundsLocalM": ortho_core_info[3] if ortho_core_info else None,
         "osmJsonFile": "campus_osm.json",
+        "campusBoundaryCount": counts["campusBoundaryCount"],
         "demSource": dem_source_label,
         "osmSource": osm_source_label,
         "counts": counts,
@@ -1196,6 +1756,27 @@ def run_selftest() -> int:
         }
         norm_unemitted = normalize_osm(unemitted_osm, lat0, lon0)
         assert len(norm_unemitted["grass"]) == 1, "Outer way of unemitted relation was wrongly suppressed"
+
+        # 7) building=no filtering, layer preservation, gardens & campusBoundary extraction
+        extra_osm = {
+            "elements": [
+                {"type": "node", "id": 1, "lat": 39.999, "lon": 28.999},
+                {"type": "node", "id": 2, "lat": 39.999, "lon": 29.001},
+                {"type": "node", "id": 3, "lat": 40.001, "lon": 29.001},
+                {"type": "node", "id": 4, "lat": 40.001, "lon": 28.999},
+                {"type": "way", "id": 500, "nodes": [1, 2, 3, 4, 1], "tags": {"amenity": "university"}},
+                {"type": "way", "id": 501, "nodes": [1, 2, 3, 4, 1], "tags": {"building": "no", "name": "Courts"}},
+                {"type": "way", "id": 502, "nodes": [1, 2, 3, 4, 1], "tags": {"building": "roof", "layer": "1"}},
+                {"type": "way", "id": 503, "nodes": [1, 2, 3, 4, 1], "tags": {"leisure": "garden"}},
+                {"type": "way", "id": 504, "nodes": [1, 2, 3, 4, 1], "tags": {"highway": "pedestrian", "area": "yes"}},
+            ]
+        }
+        norm_extra = normalize_osm(extra_osm, lat0, lon0, campus_way_ids=[500])
+        assert len(norm_extra["buildings"]) == 1 and norm_extra["buildings"][0]["id"] == "w502"
+        assert norm_extra["buildings"][0]["layer"] == 1
+        assert len(norm_extra["gardens"]) == 1
+        assert len(norm_extra["squares"]) == 1
+        assert len(norm_extra["campusBoundary"]) == 4
         print("SELFTEST_OK:", json.dumps(meta["counts"]))
     return 0
 
@@ -1211,6 +1792,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--zoom", type=int, default=None, help="Override Terrarium tile zoom level (14 or 15).")
     parser.add_argument("--dem-provider", choices=("terrarium", "open-elevation"), default=None)
     parser.add_argument("--no-cache", action="store_true", help="Re-download existing Terrarium tiles.")
+    parser.add_argument("--fetch-ortho", action="store_true", help="Download missing ortho/orthoCore tiles even with --from-local.")
     parser.add_argument("--selftest", action="store_true", help="Run offline synthetic pipeline self-test in temp dir.")
     args = parser.parse_args(argv)
 
@@ -1229,7 +1811,11 @@ def main(argv: list[str] | None = None) -> int:
     raw_dir = out_dir / "raw"
     raw_osm_path = args.osm_file.resolve() if args.osm_file else (raw_dir / "campus_overpass.json")
     raw_nom_path = raw_dir / "nominatim.json"
+    raw_boundary_path = raw_dir / "campus_boundary.json"
     tiles_dir = args.tiles_dir.resolve() if args.tiles_dir else (raw_dir / "terrarium")
+    ortho_dir = raw_dir / "ortho"
+    ortho_cfg = cfg.get("ortho") or {}
+    campus_way_ids = [int(w) for w in (cfg.get("campusOsmWayIds") or [])]
 
     pad = cfg["paddingMeters"]
     override_bbox = parse_bbox_arg(args.bbox) if args.bbox else cfg.get("overrideBbox")
@@ -1249,6 +1835,18 @@ def main(argv: list[str] | None = None) -> int:
                 "lon": 0.5 * (padded_bbox["west"] + padded_bbox["east"]),
             }
             origin_source = "config_override" if override_origin else "override_bbox_center"
+        elif raw_boundary_path.exists():
+            bnd = json.loads(raw_boundary_path.read_text(encoding="utf-8"))
+            base_bbox = bnd["bbox"]
+            padded_bbox = pad_bbox_meters(base_bbox, pad["north"], pad["south"], pad["east"], pad["west"])
+            origin, origin_source = compute_academic_spine_origin(
+                osm_data,
+                campus_way_ids[0] if campus_way_ids else 179376032,
+                override_origin or bnd["origin"],
+            )
+            if override_origin:
+                origin = override_origin
+                origin_source = "config_override"
         elif raw_nom_path.exists():
             nom = json.loads(raw_nom_path.read_text(encoding="utf-8"))
             bb = nom["chosen"]["boundingbox"]
@@ -1288,18 +1886,31 @@ def main(argv: list[str] | None = None) -> int:
                 "lon": 0.5 * (base_bbox["west"] + base_bbox["east"]),
             }
             origin_source = "config_override"
+        elif campus_way_ids:
+            try:
+                base_bbox, origin, bnd_payload = resolve_campus_ways_overpass(cfg, campus_way_ids)
+                raw_boundary_path.write_text(json.dumps(bnd_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+                origin_source = "overpass_boundary_center"
+            except Exception as exc:
+                print(f"[Boundary] Overpass way IDs başarısız, Nominatim'e düşülüyor: {exc}", file=sys.stderr)
+                base_bbox, origin, nom_payload = resolve_bbox_nominatim(cfg)
+                raw_nom_path.write_text(json.dumps(nom_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+                origin_source = "nominatim"
         else:
             base_bbox, origin, nom_payload = resolve_bbox_nominatim(cfg)
             raw_nom_path.write_text(json.dumps(nom_payload, indent=2, ensure_ascii=False), encoding="utf-8")
             origin_source = "nominatim"
-            if override_origin:
-                origin = override_origin
-                origin_source = "config_override"
 
         padded_bbox = pad_bbox_meters(base_bbox, pad["north"], pad["south"], pad["east"], pad["west"])
         osm_data = fetch_overpass(cfg, padded_bbox)
         raw_osm_path.write_text(json.dumps(osm_data, ensure_ascii=False), encoding="utf-8")
         osm_label = "overpass_api"
+
+        if override_origin:
+            origin = override_origin
+            origin_source = "config_override"
+        elif campus_way_ids:
+            origin, origin_source = compute_academic_spine_origin(osm_data, campus_way_ids[0], origin)
 
         if dem_provider == "terrarium":
             fetch_terrarium_tiles(cfg, padded_bbox, tiles_dir, zoom, skip_existing=not args.no_cache)
@@ -1316,14 +1927,86 @@ def main(argv: list[str] | None = None) -> int:
             )
             dem_label = "open_elevation_api"
 
+    ortho_info: tuple[str, int, int] | None = None
+    ortho_core_info: tuple[str, int, int, dict[str, float]] | None = None
+    want_ortho_fetch = (not args.from_local) or bool(args.fetch_ortho)
+    if ortho_cfg.get("enabled"):
+        o_zoom = int(ortho_cfg.get("zoom", 16))
+        if want_ortho_fetch:
+            try:
+                fetch_ortho_tiles(cfg, padded_bbox, ortho_dir, o_zoom, skip_existing=not args.no_cache)
+            except Exception as exc:
+                print(f"[Ortho] İndirme başarısız (devam ediliyor): {exc}", file=sys.stderr)
+        o_mosaic = mosaic_ortho_tiles(padded_bbox, ortho_dir, o_zoom)
+        if o_mosaic is not None:
+            o_arr, o_tx0, o_ty0 = o_mosaic
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ow, oh = build_ground_ortho(
+                o_arr, o_tx0, o_ty0, o_zoom,
+                float(origin["lat"]), float(origin["lon"]),
+                xmin, xmax, zmin, zmax,
+                out_dir / "ground_ortho.jpg",
+                max_output_size=int(ortho_cfg.get("maxOutputSize", 4096)),
+                jpeg_quality=int(ortho_cfg.get("jpegQuality", 88)),
+            )
+            ortho_info = ("ground_ortho.jpg", ow, oh)
+            print(f"[Ortho] Üretildi: ground_ortho.jpg ({ow}x{oh})")
+        else:
+            print("[Ortho] Yerel karo bulunamadı; splatmap fallback kullanılacak.")
+
+    ortho_core_cfg = cfg.get("orthoCore") or {}
+    if ortho_core_cfg.get("enabled"):
+        c_zoom = int(ortho_core_cfg.get("zoom", 18))
+        c_pad = float(ortho_core_cfg.get("paddingMeters", 90.0))
+        core_bbox, cx_min, cx_max, cz_min, cz_max = compute_ortho_core_bounds(
+            osm_data,
+            campus_way_ids[0] if campus_way_ids else 179376032,
+            float(origin["lat"]), float(origin["lon"]),
+            xmin, xmax, zmin, zmax,
+            padding_m=c_pad,
+        )
+        if want_ortho_fetch:
+            try:
+                fetch_ortho_tiles(cfg, core_bbox, ortho_dir, c_zoom, skip_existing=not args.no_cache)
+            except Exception as exc:
+                print(f"[OrthoCore] İndirme başarısız (devam ediliyor): {exc}", file=sys.stderr)
+        c_mosaic = mosaic_ortho_tiles(core_bbox, ortho_dir, c_zoom)
+        if c_mosaic is not None:
+            c_arr, c_tx0, c_ty0 = c_mosaic
+            out_dir.mkdir(parents=True, exist_ok=True)
+            cw, ch = build_ground_ortho(
+                c_arr, c_tx0, c_ty0, c_zoom,
+                float(origin["lat"]), float(origin["lon"]),
+                cx_min, cx_max, cz_min, cz_max,
+                out_dir / "ground_ortho_core.jpg",
+                max_output_size=int(ortho_core_cfg.get("maxOutputSize", 4096)),
+                jpeg_quality=int(ortho_core_cfg.get("jpegQuality", 90)),
+            )
+            c_bounds = {
+                "xMin": round(cx_min, 3),
+                "xMax": round(cx_max, 3),
+                "zMin": round(cz_min, 3),
+                "zMax": round(cz_max, 3),
+            }
+            ortho_core_info = ("ground_ortho_core.jpg", cw, ch, c_bounds)
+            print(f"[OrthoCore] Üretildi: ground_ortho_core.jpg ({cw}x{ch}) bounds={c_bounds}")
+        else:
+            print("[OrthoCore] Yerel karo bulunamadı; z=16 ortofoto kullanılacak.")
+
     meta = write_normalized_outputs(
         cfg, out_dir, padded_bbox, float(origin["lat"]), float(origin["lon"]), origin_source,
         grid, xmin, xmax, zmin, zmax, osm_data, dem_label, osm_label,
+        ortho_info=ortho_info,
+        ortho_core_info=ortho_core_info,
     )
     print(f"[TAMAM] {out_dir}")
-    print(f"  Merkez: ({meta['originLat']}, {meta['originLon']}), rakım={meta['originElevM']} m")
+    print(f"  Merkez: ({meta['originLat']}, {meta['originLon']}), kaynak={meta['originSource']}, rakım={meta['originElevM']} m")
     print(f"  Alan:   {meta['sizeXM']} m x {meta['sizeZM']} m ({meta['gridWidth']}x{meta['gridHeight']} @ {meta['gridStepM']} m)")
     print(f"  Rakım:  min={meta['minElevM']} m, max={meta['maxElevM']} m")
+    if ortho_info:
+        print(f"  Ortho:  {ortho_info[0]} ({ortho_info[1]}x{ortho_info[2]})")
+    if ortho_core_info:
+        print(f"  Core:   {ortho_core_info[0]} ({ortho_core_info[1]}x{ortho_core_info[2]})")
     print(f"  Sayılar: {meta['counts']}")
     return 0
 

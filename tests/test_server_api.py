@@ -307,6 +307,8 @@ class TestServerAndApi(unittest.TestCase):
                     data = json.dumps({"file": fname, "idx": idx}).encode("utf-8")
                 elif suffix == ".png":
                     data = b"\x89PNG\r\n\x1a\n" + bytes([idx]) * 24
+                elif suffix == ".jpg":
+                    data = b"\xff\xd8\xff\xe0" + bytes([idx]) * 24 + b"\xff\xd9"
                 else:
                     data = bytes([(idx + i) % 256 for i in range(64)])
                 (rte_dir / fname).write_bytes(data)
@@ -332,7 +334,7 @@ class TestServerAndApi(unittest.TestCase):
 
                 # 2) HEAD 200 without reading full file body
                 with patch.object(Path, "read_bytes", side_effect=AssertionError("HEAD must not read file body")):
-                    for fname in ("meta.json", "campus_geometry.bin", "splatmap.png"):
+                    for fname in ("meta.json", "campus_geometry.bin", "splatmap.png", "ground_ortho.jpg", "ground_ortho_core.jpg"):
                         st_h, hdrs_h, body_h = e2e_lib.http_request(
                             base, f"/maps/rte_kulliyesi/{fname}", method="HEAD"
                         )

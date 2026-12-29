@@ -405,6 +405,8 @@ class TestCivilEntrypointAndDistribution(unittest.TestCase):
                     data = json.dumps({"file": fname, "idx": idx}).encode("utf-8")
                 elif suffix == ".png":
                     data = b"\x89PNG\r\n\x1a\n" + bytes([idx]) * 32
+                elif suffix == ".jpg":
+                    data = b"\xff\xd8\xff\xe0" + bytes([idx]) * 32 + b"\xff\xd9"
                 else:
                     data = bytes([(idx + i) % 256 for i in range(96)])
                 (rte_dir / fname).write_bytes(data)
@@ -426,7 +428,7 @@ class TestCivilEntrypointAndDistribution(unittest.TestCase):
 
                 # 2) HEAD 200 uses stat().st_size instead of reading file body
                 with patch.object(Path, "read_bytes", side_effect=AssertionError("HEAD must not read file body")):
-                    for fname in ("meta.json", "campus_geometry.bin", "heightmap_16bit.png", "heightmap.raw"):
+                    for fname in ("meta.json", "campus_geometry.bin", "heightmap_16bit.png", "ground_ortho.jpg", "ground_ortho_core.jpg", "heightmap.raw"):
                         st_h, hdrs_h, body_h = e2e_lib.http_request(
                             base, f"/maps/rte_kulliyesi/{fname}", method="HEAD"
                         )

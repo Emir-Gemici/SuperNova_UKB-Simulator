@@ -1757,15 +1757,15 @@ export const RTE_SCALE_PROFILE = Object.freeze({
   shadowMaxDistance: 520.0,
   shadowSplitLambda: 0.80,
   shadowBiasScale: 1.35,
-  fogMaxDist: 900.0,
-  fogBaseDensity: 0.0042,
+  fogMaxDist: 1150.0,
+  fogBaseDensity: 0.0014,
   fogHeightScale: 32.0,
   fogBaseYFallback: -36.0,
   fogOutsideScale: 0.45,
-  surroundingCullDist: 1850.0,
+  surroundingCullDist: 2400.0,
   smallPropCullDist: 480.0,
-  treeCullDist: 980.0,
-  lampCullDist: 650.0,
+  treeCullDist: 1450.0,
+  lampCullDist: 800.0,
 });
 
 export function computeCameraDepthProfile(mapId, defaultNear = 0.15, defaultFar = 2500.0) {
@@ -2896,10 +2896,10 @@ void main() {
         if (isUnderwater) {
           mergedLin = litLin;
         } else {
-          float farStart = (uMapStyle > 3.5) ? uFogMaxDist * 0.55 : uFogMaxDist * 0.75;
+          float farStart = (uMapStyle > 3.5) ? uFogMaxDist * 0.95 : uFogMaxDist * 0.75;
           float farDist = max(0.0, dist - farStart);
           float farFog = (uMapStyle > 3.5)
-            ? smoothstep(uFogMaxDist * 0.55, uFogMaxDist * 1.55, dist) * 0.78
+            ? smoothstep(uFogMaxDist * 0.95, uFogMaxDist * 2.5, dist) * 0.42
             : clamp(1.0 - exp(-uFogDensity * farDist * farDist * 0.65), 0.0, 1.0);
           vec3 fogLin = pow(uFogColor, vec3(2.2));
           mergedLin = mix(litLin, fogLin, farFog);
@@ -2991,8 +2991,14 @@ uniform float uCausticsEnabled;
 uniform float uCausticsIntensity;
 uniform float uHdrOutput;
 uniform sampler2D uRteSplatmap;
+uniform sampler2D uRteOrthoTex;
+uniform sampler2D uRteOrthoCoreTex;
 uniform vec4 uRteBounds;
+uniform vec4 uRteCoreBounds;
 uniform float uRteHasSplat;
+uniform float uRteHasOrtho;
+uniform float uRteHasOrthoCore;
+uniform vec4 uRteTakeoffPad;
 uniform vec3 uPointLightPos;
 uniform vec3 uPointLightColor;
 uniform highp sampler2DArray uShadowMap;
@@ -3424,34 +3430,111 @@ void main() {
   }
 
   if (uMapStyle > 3.5) {
-    // RTE Külliyesi real sloped terrain: splatmap (R=green, G=road/plaza, B=water) + triplanar rock/soil slopes
+    // RTE Külliyesi real sloped terrain: high-res aerial orthophoto (unit 11) + splatmap roughness (unit 10) + steep-cliff triplanar
     float slope = 1.0 - clamp(groundN.y, 0.0, 1.0);
-    float steepRock = smoothstep(0.11, 0.30, slope + (vNoiseGroundSafe(xz * 0.04) - 0.5) * 0.08);
-    vec3 wTri = abs(groundN);
-    wTri = pow(wTri, vec3(4.0));
-    wTri /= max(wTri.x + wTri.y + wTri.z, 1e-4);
-    vec3 rockX = texture(uTexGravel, vWorldPos.zy * 0.08).rgb;
-    vec3 rockY = texture(uTexSoil, vWorldPos.xz * 0.08).rgb;
-    vec3 rockZ = texture(uTexGravel, vWorldPos.xy * 0.08).rgb;
-    vec3 triRock = (rockX * wTri.x + rockY * wTri.y + rockZ * wTri.z) * vec3(0.72, 0.70, 0.74);
-    float greenMask = smoothstep(0.28, 0.72, vNoiseGroundSafe(xz * 0.015));
-    vec3 baseUrban = mix(vec3(0.38, 0.36, 0.33), vec3(0.28, 0.37, 0.22), greenMask * 0.45);
-    if (uRteHasSplat > 0.5) {
-      vec2 spUv = clamp((xz - uRteBounds.xz) / max(uRteBounds.yw - uRteBounds.xz, vec2(1.0)), 0.0, 1.0);
-      vec3 sp = texture(uRteSplatmap, spUv).rgb;
-      float edgeN = (vNoiseGroundSafe(xz * 0.08) - 0.5) * 0.16;
-      vec3 parkCol = mix(vec3(0.18, 0.36, 0.14), vec3(0.31, 0.43, 0.19), clamp(patchTone + edgeN, 0.0, 1.0));
-      vec3 pavedCol = vec3(0.28, 0.29, 0.31) * (0.9 + 0.2 * vNoiseGroundSafe(xz * 0.15));
-      col = mix(baseUrban, col * 0.88, 0.55);
-      col = mix(col, parkCol, sp.r * 0.82);
-      col = mix(col, pavedCol, sp.g * 0.75);
-      col = mix(col, vec3(0.08, 0.28, 0.44), sp.b * 0.90);
+    vec2 spUv = clamp((xz - uRteBounds.xz) / max(uRteBounds.yw - uRteBounds.xz, vec2(1.0)), 0.0, 1.0);
+    vec3 sp = (uRteHasSplat > 0.5) ? texture(uRteSplatmap, spUv).rgb : vec3(0.0);
+    if (uRteHasOrtho > 0.5 && texOn) {
+      vec3 orthoCol = texture(uRteOrthoTex, spUv).rgb;
+      float cBlend = 0.0;
+      if (uRteHasOrthoCore > 0.5) {
+        vec2 cSpan = max(uRteCoreBounds.yw - uRteCoreBounds.xz, vec2(1.0));
+        vec2 cUv = (xz - uRteCoreBounds.xz) / cSpan;
+        float cEdge = min(min(cUv.x, 1.0 - cUv.x) * cSpan.x, min(cUv.y, 1.0 - cUv.y) * cSpan.y);
+        cBlend = smoothstep(0.0, 45.0, cEdge);
+        if (cBlend > 0.001) {
+          vec3 coreCol = texture(uRteOrthoCoreTex, clamp(cUv, 0.0, 1.0)).rgb;
+          orthoCol = mix(orthoCol, coreCol, cBlend);
+        }
+      }
+      float nearFade = 1.0 - smoothstep(18.0, 95.0, dist);
+      vec3 paveDet = texture(uTexGravel, xz * 0.22).rgb;
+      vec3 turfDet = mix(texture(uTexSoil, xz * 0.20).rgb, texture(uTexDryGrass, xz * 0.24).rgb, clamp(sp.r, 0.0, 1.0));
+      vec3 detailTex = mix(turfDet, paveDet, clamp(sp.g, 0.0, 1.0));
+      float detailMod = clamp(0.78 + 0.44 * dot(detailTex, vec3(0.333)), 0.72, 1.28);
+      // Close-range crisp micro-grain (tarmac/stone aggregate at 1..52 m)
+      float nearMicro = 1.0 - smoothstep(8.0, 52.0, dist);
+      float gMed = dot(texture(uTexGravel, xz * 0.52).rgb, vec3(0.333));
+      float gFine = dot(texture(uTexGravel, xz * 1.95).rgb, vec3(0.333));
+      float microGrain = clamp(0.84 + 0.22 * gMed + 0.14 * gFine, 0.78, 1.22);
+      col = clamp(orthoCol * mix(1.0, detailMod, nearFade * mix(0.55, 0.34, cBlend)) * mix(1.0, microGrain, nearMicro * 0.72), 0.0, 1.0);
+      if (pbrOn && nearFade > 0.01) {
+        vec2 nPave = texture(uNormGravel, xz * 0.22).xy * 2.0 - 1.0;
+        vec2 nSoil = texture(uNormSoil, xz * 0.20).xy * 2.0 - 1.0;
+        vec2 nFine = (texture(uNormGravel, xz * 0.62).xy * 2.0 - 1.0) * (nearMicro * 0.32);
+        vec2 nMix = mix(nSoil, nPave, clamp(sp.g, 0.0, 1.0)) * (nearFade * 0.22) + nFine;
+        groundN = normalize(groundN + vec3(nMix.x, 0.0, nMix.y));
+      }
+      groundRough = 0.88;
+      groundRough = mix(groundRough, 0.92, sp.r);
+      groundRough = mix(groundRough, 0.78, sp.g);
       groundRough = mix(groundRough, 0.14, sp.b);
+      // Tasteful weathered dark-asphalt SuperNova UAV Launch Strip at takeoffPad
+      if (uRteTakeoffPad.w > 0.5) {
+        float sh = sin(uRteTakeoffPad.z);
+        float ch = cos(uRteTakeoffPad.z);
+        vec2 dPad = xz - uRteTakeoffPad.xy;
+        float along = dPad.x * sh + dPad.y * (-ch);
+        float crossP = dPad.x * ch + dPad.y * sh;
+        float padEdgeX = 1.0 - smoothstep(4.2, 5.8, abs(crossP));
+        float padEdgeZ = 1.0 - smoothstep(22.2, 24.2, abs(along));
+        float padMask = padEdgeX * padEdgeZ;
+        if (padMask > 0.002) {
+          float tarmacGrain = clamp(0.86 + 0.18 * gMed + 0.14 * gFine, 0.78, 1.18);
+          vec3 padCol = vec3(0.21, 0.22, 0.24) * tarmacGrain;
+          float markFade = 1.0 - smoothstep(75.0, 220.0, dist);
+          float inStripZ = 1.0 - smoothstep(20.6, 21.4, abs(along));
+          float dashZ = step(0.45, fract(along * 0.22));
+          float centerLine = (1.0 - smoothstep(0.06, 0.11, abs(crossP))) * dashZ * inStripZ;
+          float sideEdge = (1.0 - smoothstep(0.05, 0.10, abs(abs(crossP) - 4.55))) * (1.0 - smoothstep(21.6, 22.3, abs(along)));
+          float whiteMark = max(centerLine, sideEdge * 0.85) * markFade;
+          float amberCenter = (1.0 - smoothstep(0.10, 0.16, abs(along))) * (1.0 - smoothstep(2.0, 2.35, abs(crossP)));
+          float threshBars = (1.0 - smoothstep(0.28, 0.40, abs(abs(along) - 21.0))) * (1.0 - smoothstep(3.8, 4.3, abs(crossP))) * step(0.42, fract(crossP * 1.1));
+          float amberMark = max(amberCenter, threshBars * 0.85) * markFade;
+          padCol = mix(padCol, vec3(0.84, 0.85, 0.82), whiteMark * 0.82);
+          padCol = mix(padCol, vec3(0.90, 0.66, 0.16), amberMark * 0.86);
+          col = mix(col, padCol, padMask * 0.80);
+          groundRough = mix(groundRough, 0.80, padMask);
+        }
+      }
+      float cliffMask = smoothstep(0.32, 0.52, slope);
+      if (cliffMask > 0.01) {
+        vec3 wTri = abs(groundN);
+        wTri = pow(wTri, vec3(4.0));
+        wTri /= max(wTri.x + wTri.y + wTri.z, 1e-4);
+        vec3 rockX = texture(uTexGravel, vWorldPos.zy * 0.08).rgb;
+        vec3 rockY = texture(uTexSoil, vWorldPos.xz * 0.08).rgb;
+        vec3 rockZ = texture(uTexGravel, vWorldPos.xy * 0.08).rgb;
+        vec3 triRock = (rockX * wTri.x + rockY * wTri.y + rockZ * wTri.z) * vec3(0.72, 0.70, 0.74);
+        col = mix(col, triRock, cliffMask * 0.45);
+        groundRough = mix(groundRough, 0.86, cliffMask);
+      }
     } else {
-      col = mix(baseUrban, col, 0.55);
+      float steepRock = smoothstep(0.11, 0.30, slope + (vNoiseGroundSafe(xz * 0.04) - 0.5) * 0.08);
+      vec3 wTri = abs(groundN);
+      wTri = pow(wTri, vec3(4.0));
+      wTri /= max(wTri.x + wTri.y + wTri.z, 1e-4);
+      vec3 rockX = texture(uTexGravel, vWorldPos.zy * 0.08).rgb;
+      vec3 rockY = texture(uTexSoil, vWorldPos.xz * 0.08).rgb;
+      vec3 rockZ = texture(uTexGravel, vWorldPos.xy * 0.08).rgb;
+      vec3 triRock = (rockX * wTri.x + rockY * wTri.y + rockZ * wTri.z) * vec3(0.72, 0.70, 0.74);
+      float greenMask = smoothstep(0.28, 0.72, vNoiseGroundSafe(xz * 0.015));
+      vec3 baseUrban = mix(vec3(0.38, 0.36, 0.33), vec3(0.28, 0.37, 0.22), greenMask * 0.45);
+      if (uRteHasSplat > 0.5) {
+        float edgeN = (vNoiseGroundSafe(xz * 0.08) - 0.5) * 0.16;
+        vec3 parkCol = mix(vec3(0.18, 0.36, 0.14), vec3(0.31, 0.43, 0.19), clamp(patchTone + edgeN, 0.0, 1.0));
+        vec3 pavedCol = vec3(0.28, 0.29, 0.31) * (0.9 + 0.2 * vNoiseGroundSafe(xz * 0.15));
+        col = mix(baseUrban, col * 0.88, 0.55);
+        col = mix(col, parkCol, sp.r * 0.82);
+        col = mix(col, pavedCol, sp.g * 0.75);
+        col = mix(col, vec3(0.08, 0.28, 0.44), sp.b * 0.90);
+        groundRough = mix(groundRough, 0.14, sp.b);
+      } else {
+        col = mix(baseUrban, col, 0.55);
+      }
+      col = mix(col, triRock, steepRock * 0.85);
+      groundRough = mix(groundRough, 0.78, steepRock);
     }
-    col = mix(col, triRock, steepRock * 0.85);
-    groundRough = mix(groundRough, 0.78, steepRock);
   }
 
   float seaMaskOut = 0.0;
@@ -3649,16 +3732,16 @@ void main() {
       if (uMapStyle > 3.5 && uRteHasSplat > 0.5) {
         vec2 normPos = clamp((xz - uRteBounds.xz) / max(uRteBounds.yw - uRteBounds.xz, vec2(1.0)), 0.0, 1.0);
         float edgeDist = min(min(normPos.x, 1.0 - normPos.x), min(normPos.y, 1.0 - normPos.y));
-        horizonFade = 1.0 - smoothstep(0.0, 0.07, edgeDist);
+        horizonFade = 1.0 - smoothstep(0.0, 0.085, edgeDist);
       }
       if (uVolFogEnabled > 0.5) {
         if (isUnderwaterGround) {
           mergedLin = litLin;
         } else {
-          float farStart = (uMapStyle > 3.5) ? uFogMaxDist * 0.55 : uFogMaxDist * 0.75;
+          float farStart = (uMapStyle > 3.5) ? uFogMaxDist * 0.95 : uFogMaxDist * 0.75;
           float farDist = max(0.0, dist - farStart);
           float farFog = (uMapStyle > 3.5)
-            ? smoothstep(uFogMaxDist * 0.55, uFogMaxDist * 1.55, dist) * 0.78
+            ? smoothstep(uFogMaxDist * 0.95, uFogMaxDist * 2.5, dist) * 0.42
             : clamp(1.0 - exp(-uFogDensity * farDist * farDist * 0.65), 0.0, 1.0);
           farFog = max(farFog, horizonFade);
           vec3 fogLin = pow(max(uFogColor, vec3(1e-6)), vec3(2.2));
@@ -3715,8 +3798,9 @@ void main() {
   float varId = 0.0;
   if (uInstanced > 0.5) {
     float distCam = length(aInstPosYaw.xyz - uCamPos);
-    float maxDraw = (uRtePreset > 19.5 && uRtePreset < 20.5) ? 980.0
-                  : (uRtePreset > 20.5 && uRtePreset < 21.5) ? 650.0
+    float maxDraw = ((uRtePreset > 19.5 && uRtePreset < 20.5) || (uRtePreset > 25.5 && uRtePreset < 26.5)) ? 1450.0
+                  : (uRtePreset > 20.5 && uRtePreset < 21.5) ? 800.0
+                  : (uRtePreset > 24.5 && uRtePreset < 25.5) ? 950.0
                   : (uRtePreset > 22.5 ? 2400.0 : 480.0);
     float cullScale = (distCam > maxDraw) ? 0.0 : max(aInstScaleVar.x, 0.1);
     float cy = cos(aInstPosYaw.w);
@@ -3826,11 +3910,15 @@ void main() {
   vec3 N = normalize(vWorldNormal);
   vec3 V = normalize(uCamPos - vWorldPos);
   vec3 L = normalize(uSunDir);
-  if (uRtePreset > 19.5 && uRtePreset < 20.5 && vColor.g > vColor.r * 1.15) {
-    // Leaf card alpha test cutout
+  bool isGreenLeafCard = (uRtePreset > 19.5 && uRtePreset < 20.5 && vColor.g > vColor.r * 1.12);
+  bool isPurpleLeafCard = (uRtePreset > 25.5 && uRtePreset < 26.5 && vColor.r > vColor.g * 1.35 && vColor.r > 0.30);
+  if (isGreenLeafCard || isPurpleLeafCard) {
+    // Organic 5-lobe dappled leaf card cutout
     vec2 c = vUv - 0.5;
-    float edgeNoise = 0.08 * sin(vUv.x * 19.0) * cos(vUv.y * 17.0);
-    if (length(c * vec2(1.05, 0.95)) > 0.43 + edgeNoise) discard;
+    float ang = atan(c.y, c.x);
+    float lobe = 0.065 * sin(ang * 5.0 + vVariant * 1.7) + 0.032 * cos(ang * 11.0 - vUv.x * 7.0);
+    float edgeNoise = 0.04 * sin(vUv.x * 23.0) * cos(vUv.y * 19.0);
+    if (length(c * vec2(1.04, 0.96)) > 0.41 + lobe + edgeNoise) discard;
     if (!gl_FrontFacing) N = -N;
   }
   vec3 geomN = N;
@@ -3842,94 +3930,326 @@ void main() {
   float isLeaf = 0.0;
 
   if (uRtePreset < 5.5) {
-    // Step 11 modular world-space meter facades (no stretched windows!)
-    if (N.y > 0.72) {
-      float gravel = 0.90 + 0.20 * rteHash21(floor(vWorldPos.xz * 2.5));
+    float camDistB = length(uCamPos - vWorldPos);
+    // Step 11 Seljuk-modern Marmara facades (wall-local UVs) & anti-aliased roofs (N.y > 0.35 keeps pitched roofs free of windows)
+    if (N.y > 0.35) {
+      float gravel = 0.96 + 0.08 * rteHash21(floor(vWorldPos.xz * 1.5));
       albedoLin = albedoLin * gravel;
-      rough = 0.88;
+      rough = 0.82;
+      bool isTerracotta = (vColor.r > vColor.b + 0.09);
+      bool isSkylightGlass = (uRtePreset > 0.5 && uRtePreset < 1.5 && vColor.b > vColor.r + 0.08);
+      if (isSkylightGlass) {
+        // Yemekhane 3D architectural glass skylight lanterns
+        float ndvS = max(dot(N, V), 0.0);
+        float fresS = 0.08 + 0.92 * pow(clamp(1.0 - ndvS, 0.0, 1.0), 4.0);
+        vec3 skyReflS = mix(vec3(0.28, 0.42, 0.58), vec3(0.68, 0.78, 0.90), clamp(V.y * 0.5 + 0.5, 0.0, 1.0));
+        skyReflS = mix(skyReflS, vec3(0.84, 0.52, 0.34), uDuskFactor * 0.6);
+        albedoLin = mix(vec3(0.08, 0.14, 0.22), skyReflS, clamp(fresS * 0.90, 0.28, 0.95));
+        rough = 0.10;
+        metal = 0.12;
+      } else if (isTerracotta || (uRtePreset > 1.5 && uRtePreset < 2.5 && N.y < 0.99)) {
+        // Smooth distance-faded clay-tile ribbing for pitched Istanbul roofs & older terracotta campus halls
+        float tileFade = 1.0 - smoothstep(130.0, 380.0, camDistB);
+        float tileRib = 0.94 + 0.12 * sin(vWorldPos.x * 3.8 + vWorldPos.z * 3.8);
+        albedoLin *= mix(1.0, tileRib, tileFade * 0.42);
+        rough = 0.78;
+      } else if (uRtePreset < 0.5 && N.y < 0.96) {
+        // Floating light silver-grey standing-seam metal eave canopy (vali_3.jpg & vali_2.jpg)
+        bool isTealEave = (vColor.b >= vColor.r * 1.01 && vColor.r > 0.50);
+        float seamFade = 1.0 - smoothstep(110.0, 340.0, camDistB);
+        float seamFreq = isTealEave ? 1.35 : 0.45;
+        float seam = smoothstep(0.42, 0.50, abs(fract((vWorldPos.x + vWorldPos.z) * seamFreq) - 0.5));
+        if (isTealEave) {
+          albedoLin *= mix(1.0, 0.86, seam * seamFade);
+          rough = 0.34;
+          metal = 0.42;
+        } else {
+          albedoLin = mix(albedoLin, vec3(0.42, 0.45, 0.49), 0.18);
+          albedoLin *= mix(1.0, 0.88, seam * seamFade);
+          rough = 0.38;
+          metal = 0.36;
+        }
+      } else if (uRtePreset < 0.5 && N.y >= 0.96) {
+        // Clean architectural ivory flat inner U-deck with subtle membrane expansion joints (vali_3.jpg)
+        float jointFade = 1.0 - smoothstep(90.0, 300.0, camDistB);
+        float jx = smoothstep(0.47, 0.50, abs(fract(vWorldPos.x * 0.16) - 0.5));
+        float jz = smoothstep(0.47, 0.50, abs(fract(vWorldPos.z * 0.16) - 0.5));
+        float joint = max(jx, jz);
+        albedoLin *= mix(1.0, 0.88, joint * jointFade);
+        rough = 0.78;
+        metal = 0.04;
+      }
     } else if (vWorldPos.y > -900.0) {
-      float horizM = (abs(N.x) > abs(N.z)) ? vWorldPos.z : vWorldPos.x;
-      float vertM = vWorldPos.y;
-      float floorH = 3.8;
-      float bayW = (uRtePreset < 0.5) ? 3.2 : (uRtePreset < 1.5 ? 2.4 : 3.6);
-      float uFloor = fract(vertM / floorH);
-      float uBay = fract(horizM / bayW);
-      vec2 roomId = floor(vec2(horizM / bayW, vertM / floorH));
-      float rnd = rteHash21(roomId + vec2(uRtePreset * 13.7, 5.1));
-      float panelJoint = max(step(0.965, fract(horizM / 1.6)), step(0.975, fract(vertM / 1.9)));
-      albedoLin *= mix(1.0, 0.88, panelJoint);
-      rough = (uRtePreset > 1.5 && uRtePreset < 2.5) ? 0.88 : 0.78;
-      if (panelJoint > 0.5) {
-        vec3 tang = (abs(N.x) > abs(N.z)) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-        N = normalize(N + tang * ((fract(horizM / 1.6) > 0.965) ? -0.14 : 0.0) + vec3(0.0, (fract(vertM / 1.9) > 0.975) ? -0.14 : 0.0, 0.0));
-      }
-      float winBand = 0.0;
-      float mullion = 0.0;
-      if (uRtePreset < 0.5) {
-        // FACULTY_MODERN: warm precast + horizontal window bands + anthracite mullions
-        winBand = step(0.24, uFloor) * step(uFloor, 0.76) * step(0.08, uBay) * step(uBay, 0.92);
-        mullion = winBand * max(step(0.91, fract(horizM / 1.06)), step(0.92, fract(uFloor * 2.0)));
-      } else if (uRtePreset < 1.5) {
-        // ADMIN_GLASS: high glass curtain wall
-        winBand = step(0.08, uFloor) * step(uFloor, 0.92) * step(0.05, uBay) * step(uBay, 0.95);
-        mullion = winBand * max(step(0.92, fract(horizM / 1.2)), step(0.93, fract(vertM / 1.9)));
-      } else if (uRtePreset < 2.5) {
-        winBand = step(0.32, uFloor) * step(uFloor, 0.74) * step(0.22, uBay) * step(uBay, 0.78);
-      } else if (uRtePreset > 4.5) {
-        // MOSQUE: taller arched limestone windows with clean upper gallery rhythm
-        float dxW = (uBay - 0.5) * 2.2;
-        float dyW = max(uFloor - 0.52, 0.0) * 3.1;
-        winBand = step(0.28, uFloor) * step(uFloor, 0.80) * step(length(vec2(dxW, dyW)), 0.70) * step(0.30, uBay) * step(uBay, 0.70);
-      } else if (uRtePreset < 3.5) {
-        winBand = step(0.55, uFloor) * step(uFloor, 0.85) * step(0.12, uBay) * step(uBay, 0.88);
-      }
-      if (mullion > 0.5) {
-        albedoLin = vec3(0.06, 0.07, 0.08);
-        rough = 0.35; metal = 0.72;
-      } else if (winBand > 0.5) {
-        float depthShift = clamp(dot(V, vec3(0.0, 0.3, 0.0)) * 0.14, -0.09, 0.09);
-        float curtain = smoothstep(0.42, 0.56, fract((uFloor + depthShift) * 1.35 + rnd * 0.65));
-        vec3 interior = mix(vec3(0.03, 0.05, 0.08), vec3(0.12, 0.14, 0.18), rnd * 0.7 + curtain * 0.3);
-        float ndv = max(dot(N, V), 0.0);
-        float fresnel = 0.04 + 0.96 * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
-        vec3 skyRefl = mix(vec3(0.18, 0.30, 0.48), vec3(0.56, 0.68, 0.82), clamp(V.y * 0.5 + 0.5, 0.0, 1.0));
-        skyRefl = mix(skyRefl, vec3(0.76, 0.44, 0.28), uDuskFactor * 0.62);
-        albedoLin = mix(interior, skyRefl, clamp(fresnel * 0.88, 0.12, 0.94));
-        rough = mix(0.05, 0.13, rnd);
-        metal = 0.08;
-        float duskWin = (1.0 - smoothstep(-0.03, 0.16, uSunDir.y)) * 0.95 + smoothstep(0.65, 0.95, uDuskFactor) * 0.55;
-        duskWin = clamp(duskWin, 0.0, 1.15);
-        float litProb = (uRtePreset < 1.5) ? 0.44 : (uRtePreset > 4.5 ? 0.50 : 0.22);
-        if (duskWin > 0.03 && rnd > (1.0 - litProb)) {
-          vec3 warm = vec3(3.1, 1.85, 0.72);
-          vec3 cool = vec3(1.70, 2.15, 2.75);
-          emissiveHdr = mix(cool, warm, step(0.32, fract(rnd * 19.7))) * duskWin * (0.55 + 0.45 * curtain);
+      // Exact wall-local meter UVs (encoded in build_rte_campus.py: u = horiz_m/5, v = rel_y/5)
+      float horizM = vUv.x * 5.0;
+      float wallRelY = vUv.y * 5.0;
+      if (wallRelY < -1200.0) {
+        // Iconic Marmara perforated travertine brise-soleil lattice screen (real_4.jpg & vali_2.jpg)
+        float perfFade = 1.0 - smoothstep(75.0, 220.0, camDistB);
+        float px = abs(fract(horizM / 0.42) - 0.5);
+        float py = abs(fract(vWorldPos.y / 0.38) - 0.5);
+        float hole = (1.0 - smoothstep(0.18, 0.24, px)) * (1.0 - smoothstep(0.20, 0.26, py));
+        float ashlar = max(
+          smoothstep(0.45, 0.49, abs(fract(horizM / 1.4) - 0.5)),
+          smoothstep(0.45, 0.49, abs(fract(vWorldPos.y / 0.9) - 0.5))
+        );
+        vec3 latStone = albedoLin * (1.0 - 0.08 * ashlar * perfFade);
+        vec3 latHole = vec3(0.035, 0.042, 0.055);
+        albedoLin = mix(latStone, latHole, hole * perfFade * 0.92);
+        rough = mix(0.76, 0.25, hole * perfFade);
+        metal = mix(0.0, 0.15, hole * perfFade);
+      } else if (wallRelY < -100.0) {
+        if (vColor.r < 0.30) {
+          // Glossy dark reflective stepped-pyramid entrance glass with crisp black mullions (vali_2.jpg & vali_3.jpg)
+          float doorMullV = smoothstep(0.44, 0.49, abs(fract(horizM / 1.25) - 0.5));
+          float doorMullH = smoothstep(0.45, 0.49, abs(fract(vWorldPos.y / 2.2) - 0.5));
+          float dMull = max(doorMullV, doorMullH);
+          float ndvD = max(dot(N, V), 0.0);
+          float fresD = 0.08 + 0.92 * pow(clamp(1.0 - ndvD, 0.0, 1.0), 4.0);
+          vec3 skyReflD = mix(vec3(0.20, 0.31, 0.46), vec3(0.62, 0.74, 0.88), clamp(V.y * 0.5 + 0.5, 0.0, 1.0));
+          skyReflD = mix(skyReflD, vec3(0.78, 0.46, 0.28), uDuskFactor * 0.6);
+          vec3 doorGlass = mix(vec3(0.025, 0.040, 0.068), skyReflD, clamp(fresD * 0.88, 0.20, 0.94));
+          albedoLin = mix(doorGlass, vec3(0.05, 0.055, 0.062), dMull);
+          rough = mix(0.06, 0.36, dMull);
+          metal = mix(0.12, 0.75, dMull);
+          if (dMull < 0.35 && uDuskFactor > 0.12) {
+            emissiveHdr = vec3(2.9, 1.95, 0.88) * clamp(uDuskFactor * 0.95, 0.0, 1.0);
+          }
+        } else {
+          // Pure 3D architectural stone/basalt/soffit trim (piers, ledges, fascia, coping) — ZERO windows
+          float trimGrain = 0.95 + 0.08 * rteHash21(floor(vec2(horizM, vWorldPos.y) * 2.5));
+          albedoLin *= trimGrain;
+          rough = 0.74;
+          metal = 0.0;
+        }
+      } else if (wallRelY < -0.02) {
+        // Dark anthracite basalt plinth skirt: solid dressed stone, ZERO windows
+        float ashlarH = smoothstep(0.44, 0.49, abs(fract(horizM / 1.2) - 0.5));
+        float ashlarV = smoothstep(0.43, 0.49, abs(fract(wallRelY / 0.65) - 0.5));
+        albedoLin *= vec3(0.68, 0.70, 0.73) * (1.0 - 0.16 * max(ashlarH, ashlarV));
+        rough = 0.86;
+        metal = 0.0;
+      } else {
+        float floorH = 3.8;
+        float bayW = (uRtePreset < 0.5) ? 3.4 : (uRtePreset < 1.5 ? 2.8 : 3.6);
+        float uFloor = fract(max(wallRelY, 0.0) / floorH);
+        float uBay = fract(horizM / bayW);
+        vec2 roomId = floor(vec2(horizM / bayW, max(wallRelY, 0.0) / floorH));
+        float rnd = rteHash21(roomId + vec2(uRtePreset * 13.7, 5.1));
+        float stoneCourse = max(
+          smoothstep(0.46, 0.49, abs(fract(horizM / 1.6) - 0.5)),
+          smoothstep(0.46, 0.49, abs(fract(wallRelY / 0.85) - 0.5))
+        );
+        albedoLin *= mix(1.0, 0.90, stoneCourse * (1.0 - smoothstep(100.0, 260.0, camDistB)));
+        if (uRtePreset < 0.5) {
+          albedoLin *= mix(0.86, 1.0, smoothstep(0.0, 1.2, wallRelY));
+        }
+        rough = (uRtePreset > 1.5 && uRtePreset < 2.5) ? 0.88 : 0.78;
+        float winMask = 0.0;
+        float mullion = 0.0;
+        float aaFade = 1.0 - smoothstep(120.0, 340.0, camDistB);
+        bool isHealthChecker = (uRtePreset > 0.5 && uRtePreset < 1.5 && vColor.r > 0.86 && vColor.b > 0.86);
+        if (uRtePreset < 0.5) {
+          // REAL FACULTY_MODERN (vali_3.jpg & vali_2.jpg): 3-story dark curtain-glass corner towers + paired tall narrow RECTANGULAR windows (ZERO arches!)
+          float moduleM = mod(horizM, 26.0);
+          bool isGlassTower = (horizM < 7.2) || (moduleM > 17.8);
+          if (isGlassTower) {
+            float slabBeam = max(1.0 - smoothstep(0.04, 0.07, uFloor), smoothstep(0.93, 0.96, uFloor));
+            float towerMull = smoothstep(0.45, 0.49, abs(fract(horizM / 1.55) - 0.5));
+            winMask = 1.0 - slabBeam;
+            mullion = max(slabBeam, winMask * towerMull * aaFade);
+          } else if (wallRelY < 3.85) {
+            // Ground floor deep recessed dark colonnade glazing framed by cool-grey/basalt piers
+            albedoLin *= vec3(0.84, 0.84, 0.82);
+            winMask = smoothstep(0.06, 0.11, uFloor) * (1.0 - smoothstep(0.84, 0.89, uFloor))
+                    * smoothstep(0.14, 0.18, uBay) * (1.0 - smoothstep(0.82, 0.86, uBay));
+            mullion = winMask * max(
+              smoothstep(0.45, 0.49, abs(fract(uBay * 2.0) - 0.5)),
+              smoothstep(0.45, 0.49, abs(uFloor - 0.65))
+            ) * aaFade;
+          } else {
+            // Paired tall narrow 90° rectangular windows per 3.4 m bay
+            float slotL = smoothstep(0.16, 0.20, uBay) * (1.0 - smoothstep(0.42, 0.46, uBay));
+            float slotR = smoothstep(0.54, 0.58, uBay) * (1.0 - smoothstep(0.80, 0.84, uBay));
+            float hWin = smoothstep(0.16, 0.20, uFloor) * (1.0 - smoothstep(0.80, 0.84, uFloor));
+            winMask = max(slotL, slotR) * hWin;
+            mullion = winMask * smoothstep(0.45, 0.49, abs(uFloor - 0.50)) * aaFade;
+            // Subtle crisp horizontal slab band
+            float bandLine = max(1.0 - smoothstep(0.05, 0.08, uFloor), smoothstep(0.92, 0.95, uFloor));
+            albedoLin = mix(albedoLin, albedoLin * 1.10, bandLine * 0.65);
+          }
+        } else if (uRtePreset < 1.5) {
+          if (isHealthChecker) {
+            // Health Campus / Tıp / Hastane: iconic white composite + teal-blue glass PIXEL CHECKERBOARD (yem_0.jpg & real_8.jpg)
+            vec2 panelGrid = floor(vec2(horizM / 2.8, max(wallRelY, 0.0) / 3.4));
+            float pRnd = rteHash21(panelGrid + vec2(3.7, 9.1));
+            float pSeam = max(
+              smoothstep(0.47, 0.495, abs(fract(horizM / 2.8) - 0.5)),
+              smoothstep(0.47, 0.495, abs(fract(max(wallRelY, 0.0) / 3.4) - 0.5))
+            );
+            bool isGlassPanel = (pRnd > 0.38);
+            if (isGlassPanel) {
+              winMask = 1.0 - pSeam;
+              mullion = pSeam * aaFade;
+            } else {
+              albedoLin = mix(vec3(0.84, 0.86, 0.88), vec3(0.42, 0.46, 0.50), pSeam * aaFade);
+              rough = 0.46;
+              metal = 0.14;
+            }
+          } else {
+            // Yemekhane & Kütüphane (yem_0.jpg & yem_1.jpg): warm honey-travertine piers + terracotta-copper window reveals + floor-2 colonnade
+            if (wallRelY >= 3.8 && wallRelY < 7.6) {
+              // Deep recessed dark glass colonnade gallery on floor 2
+              winMask = smoothstep(0.04, 0.09, uFloor) * (1.0 - smoothstep(0.88, 0.93, uFloor));
+              mullion = winMask * max(
+                smoothstep(0.44, 0.49, abs(fract(horizM / 1.45) - 0.5)),
+                smoothstep(0.45, 0.49, abs(uFloor - 0.55))
+              ) * aaFade;
+            } else {
+              float yBay = fract(horizM / 2.8);
+              float inGlass = smoothstep(0.26, 0.30, yBay) * (1.0 - smoothstep(0.70, 0.74, yBay))
+                            * smoothstep(0.10, 0.15, uFloor) * (1.0 - smoothstep(0.86, 0.91, uFloor));
+              float inReveal = smoothstep(0.18, 0.22, yBay) * (1.0 - smoothstep(0.78, 0.82, yBay))
+                             * smoothstep(0.08, 0.13, uFloor) * (1.0 - smoothstep(0.88, 0.93, uFloor)) * (1.0 - inGlass);
+              vec3 copperReveal = pow(vec3(0.56, 0.24, 0.14), vec3(2.2));
+              albedoLin = mix(albedoLin, copperReveal, inReveal);
+              winMask = inGlass;
+              mullion = winMask * smoothstep(0.45, 0.49, abs(uFloor - 0.50)) * aaFade;
+            }
+          }
+        } else if (uRtePreset < 2.5) {
+          winMask = smoothstep(0.28, 0.35, uFloor) * (1.0 - smoothstep(0.70, 0.77, uFloor))
+                  * smoothstep(0.19, 0.26, uBay) * (1.0 - smoothstep(0.74, 0.81, uBay));
+        } else if (uRtePreset > 4.5) {
+          // MOSQUE / MESCIT: taller arched limestone windows with clean upper gallery rhythm
+          float dxW = (uBay - 0.5) * 2.2;
+          float dyW = max(uFloor - 0.52, 0.0) * 3.1;
+          float archM = 1.0 - smoothstep(0.64, 0.74, length(vec2(dxW, dyW)));
+          winMask = smoothstep(0.25, 0.31, uFloor) * (1.0 - smoothstep(0.76, 0.82, uFloor))
+                  * smoothstep(0.27, 0.33, uBay) * (1.0 - smoothstep(0.67, 0.73, uBay)) * archM;
+        } else if (uRtePreset < 3.5) {
+          winMask = smoothstep(0.52, 0.58, uFloor) * (1.0 - smoothstep(0.82, 0.88, uFloor))
+                  * smoothstep(0.10, 0.16, uBay) * (1.0 - smoothstep(0.84, 0.90, uBay));
+        }
+        if (mullion > 0.35) {
+          albedoLin = mix(albedoLin, vec3(0.055, 0.058, 0.064), mullion);
+          rough = mix(rough, 0.34, mullion);
+          metal = mix(metal, 0.74, mullion);
+        } else if (winMask > 0.05) {
+          // True view-dependent interior parallax room box behind low-E glass
+          vec3 tRaw = (abs(geomN.y) < 0.99) ? cross(vec3(0.0, 1.0, 0.0), geomN) : vec3(1.0, 0.0, 0.0);
+          vec3 wallT = normalize(tRaw);
+          vec3 wallB = vec3(0.0, 1.0, 0.0);
+          float vDotN = max(dot(V, geomN), 0.20);
+          float roomDepth = 1.5;
+          float rayT = clamp(dot(-V, wallT) / vDotN * roomDepth * 0.16, -0.35, 0.35);
+          float rayB = clamp(dot(-V, wallB) / vDotN * roomDepth * 0.16, -0.35, 0.35);
+          float pxU = clamp(uBay + rayT, 0.0, 1.0);
+          float pxV = clamp(uFloor + rayB, 0.0, 1.0);
+          float isCeiling = smoothstep(0.76, 0.84, pxV);
+          float isFloor = 1.0 - smoothstep(0.14, 0.22, pxV);
+          float blind = smoothstep(0.38, 0.58, fract(pxU * 6.0 + rnd * 1.3)) * step(0.35, rnd);
+          vec3 backTint = isHealthChecker ? vec3(0.06, 0.18, 0.20) : vec3(0.04, 0.055, 0.085);
+          vec3 backWall = mix(backTint, mix(backTint * 2.2, vec3(0.14, 0.16, 0.20), 0.5), rnd * 0.65 + blind * 0.25);
+          vec3 ceilCol = vec3(0.11, 0.12, 0.14);
+          vec3 flrCol = vec3(0.03, 0.035, 0.045);
+          vec3 interior = mix(backWall, ceilCol, isCeiling * 0.75);
+          interior = mix(interior, flrCol, isFloor * 0.65);
+          float ceilStrip = isCeiling * smoothstep(0.32, 0.42, abs(pxU - 0.5) * -1.0 + 0.5);
+          float ndv = max(dot(N, V), 0.0);
+          float fresnel = 0.04 + 0.96 * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
+          vec3 skyRefl = isHealthChecker
+            ? mix(vec3(0.12, 0.34, 0.38), vec3(0.38, 0.64, 0.68), clamp(V.y * 0.5 + 0.5, 0.0, 1.0))
+            : mix(vec3(0.22, 0.34, 0.50), vec3(0.62, 0.74, 0.88), clamp(V.y * 0.5 + 0.5, 0.0, 1.0));
+          skyRefl = mix(skyRefl, vec3(0.76, 0.44, 0.28), uDuskFactor * 0.62);
+          vec3 glassCol = mix(interior, skyRefl, clamp(fresnel * 0.88, 0.16, 0.94));
+          albedoLin = mix(albedoLin, glassCol, winMask);
+          rough = mix(rough, mix(0.05, 0.12, rnd), winMask);
+          metal = mix(metal, 0.10, winMask);
+          float duskWin = (1.0 - smoothstep(-0.03, 0.16, uSunDir.y)) * 0.95 + smoothstep(0.65, 0.95, uDuskFactor) * 0.55;
+          duskWin = clamp(duskWin, 0.0, 1.15);
+          float litProb = (uRtePreset < 1.5) ? 0.44 : (uRtePreset > 4.5 ? 0.50 : 0.22);
+          if (duskWin > 0.03 && rnd > (1.0 - litProb)) {
+            vec3 warm = vec3(3.1, 1.85, 0.72);
+            vec3 cool = vec3(1.70, 2.15, 2.75);
+            float roomLight = 0.55 + 0.35 * (1.0 - blind) + 0.35 * ceilStrip;
+            emissiveHdr = mix(cool, warm, step(0.32, fract(rnd * 19.7))) * duskWin * roomLight * winMask;
+          }
         }
       }
     }
   } else if (uRtePreset > 9.5 && uRtePreset < 10.5) {
-    // Smooth fine-grain matte asphalt (zero blocky squares, clean curb darkening)
-    float fineG = 0.93 + 0.14 * rteHash21(floor(vWorldPos.xz * 18.0));
+    // Crisp dark campus asphalt with light-grey concrete curbs & subtle white dashed centerline
+    float fineG = 0.92 + 0.16 * rteHash21(floor(vWorldPos.xz * 16.0));
     float macroG = 0.94 + 0.12 * sin(vWorldPos.x * 0.17) * cos(vWorldPos.z * 0.13);
     albedoLin *= fineG * macroG;
-    float edgeCurb = smoothstep(0.38, 0.49, abs(vUv.x - 0.5));
-    albedoLin = mix(albedoLin, albedoLin * 1.28, edgeCurb * 0.45);
-    rough = 0.90;
+    float roadFade = 1.0 - smoothstep(100.0, 320.0, length(uCamPos - vWorldPos));
+    float curb = smoothstep(0.41, 0.44, abs(vUv.x - 0.5));
+    float dash = (1.0 - smoothstep(0.014, 0.024, abs(vUv.x - 0.5))) * step(0.55, fract(vUv.y / 6.0));
+    albedoLin = mix(albedoLin, vec3(0.52, 0.54, 0.56), curb * 0.92);
+    albedoLin = mix(albedoLin, vec3(0.76, 0.77, 0.74), dash * roadFade * 0.72);
+    rough = mix(0.88, 0.80, curb);
+  } else if (uRtePreset > 10.5 && uRtePreset < 11.5) {
+    // Crisp light-grey granite cobblestone running-bond pavers (parke taşı, real_4.jpg & vali_2.jpg)
+    float pavFade = 1.0 - smoothstep(70.0, 220.0, length(uCamPos - vWorldPos));
+    vec2 pCoord = vWorldPos.xz / vec2(0.28, 0.16);
+    float rowIdx = floor(pCoord.y);
+    float shift = mod(rowIdx, 2.0) * 0.5;
+    vec2 cell = vec2(pCoord.x + shift, pCoord.y);
+    vec2 id = floor(cell);
+    vec2 f = fract(cell);
+    float mortar = max(
+      1.0 - smoothstep(0.06, 0.14, min(f.x, 1.0 - f.x)),
+      1.0 - smoothstep(0.08, 0.18, min(f.y, 1.0 - f.y))
+    );
+    float blockTone = 0.86 + 0.24 * rteHash21(id);
+    vec3 pavCol = albedoLin * mix(1.0, blockTone, pavFade) * (1.0 - 0.28 * mortar * pavFade);
+    float curbEdge = smoothstep(0.42, 0.48, abs(vUv.x - 0.5));
+    albedoLin = mix(pavCol, pavCol * 1.12, curbEdge * 0.55);
+    rough = mix(0.76, 0.90, mortar * pavFade);
   } else if (uRtePreset > 11.5 && uRtePreset < 12.5) {
-    // Sports pitch stripes + crisp border feel
-    float stripe = step(0.5, fract((vWorldPos.x + vWorldPos.z) * 0.08));
-    albedoLin *= mix(0.86, 1.16, stripe);
-    rough = 0.90;
+    // Marmara green sports court with terracotta-red accents & crisp white boundary lines (real_11.jpg)
+    float lineFade = 1.0 - smoothstep(100.0, 320.0, length(uCamPos - vWorldPos));
+    vec2 cUv = vWorldPos.xz;
+    float edgeLine = max(
+      smoothstep(0.46, 0.495, abs(fract(cUv.x / 18.0) - 0.5)),
+      smoothstep(0.47, 0.495, abs(fract(cUv.y / 30.0) - 0.5))
+    );
+    float keyZone = (1.0 - smoothstep(0.18, 0.22, abs(fract(cUv.x / 18.0) - 0.5)))
+                  * smoothstep(0.32, 0.36, abs(fract(cUv.y / 30.0) - 0.5));
+    vec3 courtRed = pow(vec3(0.62, 0.26, 0.22), vec3(2.2));
+    albedoLin = mix(albedoLin, courtRed, keyZone * 0.65);
+    albedoLin = mix(albedoLin, vec3(0.84, 0.86, 0.84), edgeLine * lineFade * 0.78);
+    rough = 0.82;
   } else if (uRtePreset > 12.5 && uRtePreset < 13.5) {
     // Mosque dome/minaret details
     rough = (vColor.b > vColor.r) ? 0.36 : 0.72;
     metal = (vColor.r > 0.85 && vColor.b < 0.35) ? 0.88 : ((vColor.b > vColor.r) ? 0.42 : 0.0);
   } else if (uRtePreset > 19.5 && uRtePreset < 20.5) {
-    // Instanced trees (3 subtle foliage hue variants) + 04 SSS
-    float hueShift = (vVariant < 0.5) ? 0.88 : (vVariant < 1.5 ? 1.0 : 1.14);
-    albedoLin *= vec3(hueShift, 1.0, 2.0 - hueShift) * (vColor.g > vColor.r * 1.15 ? 1.0 : 0.95);
-    isLeaf = (vColor.g > vColor.r * 1.15) ? 1.0 : 0.0;
-    rough = 0.82;
+    // Instanced Istanbul trees: 0=deep pine, 1=Mediterranean olive-pine, 2=campus deciduous + dappled clump shading + 04 SSS
+    vec3 treeTint = (vVariant < 0.5) ? vec3(0.82, 0.92, 0.76) : (vVariant < 1.5 ? vec3(0.98, 1.04, 0.84) : vec3(1.12, 1.16, 0.86));
+    if (vColor.g > vColor.r * 1.12) {
+      float leafClump = 0.78 + 0.34 * (0.5 + 0.5 * sin(vWorldPos.x * 2.1 + vWorldPos.y * 1.7) * cos(vWorldPos.z * 2.3 - vWorldPos.y * 1.4));
+      float hLight = mix(0.84, 1.12, clamp(vUv.y, 0.0, 1.0));
+      albedoLin *= treeTint * leafClump * hLight;
+      isLeaf = 1.0;
+    } else {
+      albedoLin *= vec3(0.95);
+      isLeaf = 0.0;
+    }
+    rough = 0.86;
+  } else if (uRtePreset > 25.5 && uRtePreset < 26.5) {
+    // Iconic Marmara crimson-purple ornamental plum trees (süs eriği, vali_2.jpg)
+    if (vColor.r > vColor.g * 1.35 && vColor.r > 0.30) {
+      float leafClump = 0.76 + 0.38 * (0.5 + 0.5 * sin(vWorldPos.x * 2.3 + vWorldPos.y * 1.9) * cos(vWorldPos.z * 2.1 - vWorldPos.y * 1.6));
+      float hLight = mix(0.82, 1.16, clamp(vUv.y, 0.0, 1.0));
+      albedoLin *= leafClump * hLight;
+      isLeaf = 1.0;
+    } else {
+      albedoLin *= vec3(0.92);
+      isLeaf = 0.0;
+    }
+    rough = 0.84;
   } else if (uRtePreset > 20.5 && uRtePreset < 21.5) {
     // Instanced street lamp (pole vs glowing bulb)
     if (vColor.r > 0.92 && vColor.g > 0.82) {
@@ -3946,6 +4266,24 @@ void main() {
     // Mosque şerefe warm ring glow
     float duskW = max(1.0 - smoothstep(0.0, 0.32, uSunDir.y), uDuskFactor);
     emissiveHdr = vec3(3.2, 2.05, 0.78) * (0.18 + 0.95 * duskW);
+  } else if (uRtePreset > 24.5 && uRtePreset < 25.5) {
+    // 3D rooftop PV solar panel racks: sapphire silicon with distance-faded busbar grid vs aluminum frame
+    float solarFade = 1.0 - smoothstep(140.0, 420.0, length(uCamPos - vWorldPos));
+    if (vColor.b > vColor.r * 1.35) {
+      float gx = smoothstep(0.45, 0.50, abs(fract(vUv.x * 6.0) - 0.5));
+      float gy = smoothstep(0.45, 0.50, abs(fract(vUv.y * 4.0) - 0.5));
+      float busbar = max(gx, gy) * solarFade;
+      vec3 pvGlass = mix(vec3(0.015, 0.045, 0.14), vec3(0.42, 0.46, 0.52), busbar * 0.65);
+      float ndvP = max(dot(N, V), 0.0);
+      float fresP = 0.05 + 0.95 * pow(clamp(1.0 - ndvP, 0.0, 1.0), 5.0);
+      vec3 skyReflP = mix(vec3(0.24, 0.36, 0.52), vec3(0.64, 0.76, 0.90), clamp(V.y * 0.5 + 0.5, 0.0, 1.0));
+      albedoLin = mix(pvGlass, skyReflP, clamp(fresP * 0.65, 0.08, 0.72));
+      rough = 0.14;
+      metal = 0.26;
+    } else {
+      rough = 0.34;
+      metal = 0.78;
+    }
   } else {
     // Cars, HVAC, flagpoles, gate canopies
     rough = 0.48;
@@ -3972,8 +4310,8 @@ void main() {
     isLeaf = 0.0;
   }
   vec3 sunTint = mix(vec3(1.18, 1.08, 0.94), vec3(1.35, 0.66, 0.34), uDuskFactor) * (1.0 - 0.78 * uNightFactor);
-  vec3 skyCol = mix(vec3(0.28, 0.36, 0.48), vec3(0.08, 0.11, 0.20), uNightFactor);
-  vec3 gndCol = mix(vec3(0.18, 0.17, 0.14), vec3(0.04, 0.04, 0.05), uNightFactor);
+  vec3 skyCol = mix(vec3(0.30, 0.40, 0.54), vec3(0.08, 0.11, 0.20), uNightFactor);
+  vec3 gndCol = mix(vec3(0.22, 0.20, 0.16), vec3(0.04, 0.04, 0.05), uNightFactor);
   vec3 hemi = mix(gndCol, skyCol, N.y * 0.5 + 0.5) * 0.92;
 
   // Cook-Torrance GGX specular + Schlick Fresnel
@@ -4004,9 +4342,9 @@ void main() {
   }
 
   float dist = length(uCamPos - vWorldPos);
-  float atmPersp = smoothstep(uFogMaxDist * 0.55, uFogMaxDist * 1.55, dist);
+  float atmPersp = smoothstep(uFogMaxDist * 0.95, uFogMaxDist * 2.5, dist);
   vec3 fogLin = pow(max(uFogColor, vec3(1e-6)), vec3(2.2));
-  vec3 mergedLin = mix(litLin, fogLin, atmPersp * 0.72);
+  vec3 mergedLin = mix(litLin, fogLin, atmPersp * 0.42);
   if (uVolFogEnabled > 0.5 && uVolFogInline > 0.5) {
     vec3 rayDir = dist > 1e-4 ? (vWorldPos - uCamPos) / dist : vec3(0.0, 0.0, -1.0);
     vec4 vf = evalVolumetricFog(uCamPos, rayDir, dist, uSunDir, uNightFactor, uDuskFactor * 0.6);
@@ -4444,15 +4782,28 @@ void main() {
     skyCol += mieGlow * pow(sunCos, 5.0) * (1.0 - smoothstep(0.0, 0.48, h)) * 0.34 * (1.0 - uNightFactor * 0.85);
   }
 
+  vec3 horizonEdgeCol = skyCol;
   if (dir.y < 0.0) {
     vec3 nadirCol = (uMapStyle > 3.5)
       ? uFogColor * (1.0 - uNightFactor * 0.68)
       : vec3(0.28, 0.39, 0.24) * (1.0 - uNightFactor * 0.75);
-    skyCol = mix(uFogColor, nadirCol, smoothstep(0.03, 0.28, -dir.y));
+    if (uMapStyle > 3.5) {
+      skyCol = mix(horizonEdgeCol, nadirCol, smoothstep(0.0, 0.22, -dir.y));
+    } else {
+      skyCol = mix(uFogColor, nadirCol, smoothstep(0.03, 0.28, -dir.y));
+    }
   }
 
   skyCol += vec3(1.0, 0.92, 0.72) * pow(sunCos, 16.0) * 0.26 * (1.0 - uNightFactor * 0.92);
-  vec3 sunDisk = vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9996, sunCos) * 1.4 * (1.0 - uNightFactor * 0.90);
+  vec3 sunDisk;
+  if (uMapStyle > 3.5) {
+    vec3 rteSunTint = mix(vec3(1.0, 0.96, 0.86), vec3(1.0, 0.58, 0.22), uDuskFactor);
+    float sunCore = smoothstep(0.99955, 0.99990, sunCos);
+    float sunCorona = pow(sunCos, 120.0) * 0.55;
+    sunDisk = rteSunTint * (sunCore * 1.65 + sunCorona) * (1.0 - uNightFactor * 0.78);
+  } else {
+    sunDisk = vec3(1.0, 0.97, 0.88) * smoothstep(0.9985, 0.9996, sunCos) * 1.4 * (1.0 - uNightFactor * 0.90);
+  }
 
   if (dir.y > 0.03) {
     if (uGraphicsQuality > 0.5 && uMapStyle > 0.5) {
@@ -7757,6 +8108,8 @@ export class VTailRenderer {
     this._rteMosqueBatch = null;
     this._rteInstGroups = {};
     this._rteSplatTex = null;
+    this._rteOrthoTex = null;
+    this._rteOrthoCoreTex = null;
     this._rtePropMeshes = {};
     this._rteLoadedGl = false;
 
@@ -7831,6 +8184,8 @@ export class VTailRenderer {
     this._rteMosqueBatch = null;
     this._rteInstGroups = {};
     this._rteSplatTex = null;
+    this._rteOrthoTex = null;
+    this._rteOrthoCoreTex = null;
     this._rteLoadedGl = false;
     if (this._rteLoadState === 'ready' || this._rteLoadState === 'loading') {
       this._rteLoadState = 'idle';
@@ -7994,8 +8349,14 @@ export class VTailRenderer {
         normGravel: gl.getUniformLocation(this._progGround, 'uNormGravel'),
         normDrainStone: gl.getUniformLocation(this._progGround, 'uNormDrainStone'),
         rteSplatmap: gl.getUniformLocation(this._progGround, 'uRteSplatmap'),
+        rteOrthoTex: gl.getUniformLocation(this._progGround, 'uRteOrthoTex'),
+        rteOrthoCoreTex: gl.getUniformLocation(this._progGround, 'uRteOrthoCoreTex'),
         rteBounds: gl.getUniformLocation(this._progGround, 'uRteBounds'),
+        rteCoreBounds: gl.getUniformLocation(this._progGround, 'uRteCoreBounds'),
         rteHasSplat: gl.getUniformLocation(this._progGround, 'uRteHasSplat'),
+        rteHasOrtho: gl.getUniformLocation(this._progGround, 'uRteHasOrtho'),
+        rteHasOrthoCore: gl.getUniformLocation(this._progGround, 'uRteHasOrthoCore'),
+        rteTakeoffPad: gl.getUniformLocation(this._progGround, 'uRteTakeoffPad'),
         time: gl.getUniformLocation(this._progGround, 'uTime'),
       };
       if (this._uGround.shadowMap !== null && this._uGround.shadowMap !== undefined) {
@@ -8010,6 +8371,8 @@ export class VTailRenderer {
       if (this._uGround.normGravel !== null && this._uGround.normGravel !== undefined) gl.uniform1i(this._uGround.normGravel, 8);
       if (this._uGround.normDrainStone !== null && this._uGround.normDrainStone !== undefined) gl.uniform1i(this._uGround.normDrainStone, 9);
       if (this._uGround.rteSplatmap !== null && this._uGround.rteSplatmap !== undefined) gl.uniform1i(this._uGround.rteSplatmap, 10);
+      if (this._uGround.rteOrthoTex !== null && this._uGround.rteOrthoTex !== undefined) gl.uniform1i(this._uGround.rteOrthoTex, 11);
+      if (this._uGround.rteOrthoCoreTex !== null && this._uGround.rteOrthoCoreTex !== undefined) gl.uniform1i(this._uGround.rteOrthoCoreTex, 12);
 
       this._progSky = this._createProgram(gl, SKY_VERTEX_SHADER_SRC, SKY_SHADER_SRC);
       this._uSky = {
@@ -10000,20 +10363,35 @@ export class VTailRenderer {
       this._csmDirtyAll = true;
       return true;
     }
-    const pad = this._rteTakeoffPad || { x: 107.3, y: 6.3, z: 190.3, headingDeg: 135 };
+    const pad = this._rteTakeoffPad || { x: 0, y: 0, z: 0, headingDeg: 0 };
     const gy = (x, z) => this.getTerrainHeight(x, z);
+    const lms = this._rteLandmarks || [];
+    const findLm = pred => lms.find(pred) || null;
+    const acadAnchor = findLm(l => {
+      const n = (l.name || '').toLowerCase();
+      return n === 'm1' || n === 'm2' || n.includes('aef') || n.includes('iktisat') || n.includes('işletme') || n.includes('isletme') || n.includes('yemekhane');
+    });
+    const mBlock = findLm(l => {
+      const n = (l.name || '').toLowerCase().trim();
+      return n === 'm1' || n === 'm2' || n === 'm3' || n.includes('aef (a1)') || n.includes('teknoloji');
+    }) || findLm(l => l.preset === 'FACULTY_MODERN') || { x: pad.x, z: pad.z - 80, heightM: 14 };
+    const aefBlock = findLm(l => (l.name || '').toLowerCase().includes('aef'))
+      || findLm(l => { const n = (l.name || '').toLowerCase().trim(); return n === 'm1' || n === 'm2'; })
+      || mBlock;
+    const spineX = acadAnchor ? acadAnchor.x : 0;
+    const spineZ = acadAnchor ? acadAnchor.z : 0;
     if (preset === 'A' || preset === 'overview350') {
-      this._debugCamera = { eye: [240, 355, 650], target: [-20, 22, -55], fovDeg: 52 };
+      const sy = gy(spineX, spineZ);
+      this._debugCamera = { eye: [spineX + 360, sy + 320, spineZ + 520], target: [spineX - 20, sy + 16, spineZ - 40], fovDeg: 54 };
       this._csmDirtyAll = true;
       return true;
     }
     if (preset === 'B' || preset === 'faculty' || preset === 'low_flyover') {
-      const fac = this._rteLandmarks.find(l => l.preset === 'FACULTY_MODERN') || { x: 114.9, z: -70.2, heightM: 12 };
-      const fy = gy(fac.x, fac.z);
+      const fy = gy(mBlock.x, mBlock.z);
       this._debugCamera = {
-        eye: [fac.x + 88, fy + 45, fac.z + 96],
-        target: [fac.x - 16, fy + 10, fac.z - 22],
-        fovDeg: 48,
+        eye: [mBlock.x + 125, fy + 52, mBlock.z + 105],
+        target: [mBlock.x - 12, fy + 10, mBlock.z - 25],
+        fovDeg: 50,
       };
       this._csmDirtyAll = true;
       return true;
@@ -10023,8 +10401,8 @@ export class VTailRenderer {
       const fx = Math.sin(hr), fz = -Math.cos(hr);
       const py = gy(pad.x, pad.z);
       this._debugCamera = {
-        eye: [pad.x - fx * 9.5, py + 2.5, pad.z - fz * 9.5],
-        target: [pad.x + fx * 12.0, py + 0.8, pad.z + fz * 12.0],
+        eye: [pad.x - fx * 9.5, py + 2.6, pad.z - fz * 9.5],
+        target: [pad.x + fx * 18.0, py + 1.2, pad.z + fz * 18.0],
         fovDeg: 52,
       };
       this._csmDirtyAll = true;
@@ -10032,17 +10410,18 @@ export class VTailRenderer {
     }
     if (preset === 'D' || preset === 'dusk_overview') {
       this.setRteTimeOfDay('dusk');
-      this._debugCamera = { eye: [-260, 145, 360], target: [60, 28, -90], fovDeg: 50 };
+      const dy = gy(spineX, spineZ);
+      this._debugCamera = { eye: [spineX - 290, dy + 150, spineZ + 380], target: [spineX + 30, dy + 18, spineZ - 70], fovDeg: 52 };
       this._csmDirtyAll = true;
       return true;
     }
     if (preset === 'E' || preset === 'mosque') {
-      const mq = this._rteLandmarks.find(l => l.preset === 'MOSQUE') || { x: -436.8, z: 78.8, heightM: 18 };
-      const my = gy(mq.x, mq.z);
+      // Campus-promenade low drone view showing cantilevered silver-grey eaves, stepped-pyramid screen, crimson plum trees, saucer lamps & granite pavers (vali_2.jpg)
+      const ay = gy(mBlock.x, mBlock.z);
       this._debugCamera = {
-        eye: [mq.x + 56, my + 52, mq.z + 62],
-        target: [mq.x, my + 16, mq.z],
-        fovDeg: 50,
+        eye: [mBlock.x + 58, ay + 16, mBlock.z + 52],
+        target: [mBlock.x, ay + 7.5, mBlock.z],
+        fovDeg: 52,
       };
       this._csmDirtyAll = true;
       return true;
@@ -10117,35 +10496,201 @@ export class VTailRenderer {
       }
     };
     if (kind === 'tree') {
-      // Trunk + 3 crossed alpha-tested foliage cards (casts 02 CSM shadow + 04 SSS)
-      addBox(0, 1.5, 0, 0.22, 1.5, 0.22, [0.32, 0.21, 0.13]);
-      for (let k = 0; k < 3; k++) {
-        const a = (k / 3) * Math.PI;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        const hw = 2.8, y0 = 2.0, y1 = 8.4;
-        const i0 = addV(-hw*ca, y0, -hw*sa, -sa, 0.2, ca, 0, 0, [0.16, 0.42, 0.17]);
-        const i1 = addV( hw*ca, y0,  hw*sa, -sa, 0.2, ca, 1, 0, [0.16, 0.42, 0.17]);
-        const i2 = addV( hw*ca, y1,  hw*sa, -sa, 0.2, ca, 1, 1, [0.24, 0.56, 0.22]);
-        const i3 = addV(-hw*ca, y1, -hw*sa, -sa, 0.2, ca, 0, 1, [0.24, 0.56, 0.22]);
-        idx.push(i0, i1, i2, i0, i2, i3);
+      // Multi-tier 4-card overlapping Istanbul pine/broadleaf tree with sphericalized outward crown normals
+      addBox(0, 1.25, 0, 0.24, 1.25, 0.24, [0.30, 0.21, 0.13]);
+      const sphN = (x, y, z) => {
+        const dx = x, dy = (y - 5.4) + 0.35 * y, dz = z;
+        const l = Math.hypot(dx, dy, dz) || 1.0;
+        return [dx / l, dy / l, dz / l];
+      };
+      const tiers = [
+        { hw: 3.15, y0: 1.8, y1: 5.6, baseC: [0.24, 0.39, 0.17], topC: [0.34, 0.50, 0.22] },
+        { hw: 2.65, y0: 3.8, y1: 7.6, baseC: [0.27, 0.43, 0.19], topC: [0.36, 0.52, 0.23] },
+        { hw: 1.75, y0: 5.8, y1: 9.3, baseC: [0.30, 0.46, 0.20], topC: [0.38, 0.54, 0.24] },
+      ];
+      for (const t of tiers) {
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI + t.y0 * 0.21;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const x0 = -t.hw * ca, z0 = -t.hw * sa;
+          const x1 = t.hw * ca, z1 = t.hw * sa;
+          const x2 = x1 * 0.72, z2 = z1 * 0.72;
+          const x3 = x0 * 0.72, z3 = z0 * 0.72;
+          const n0 = sphN(x0, t.y0, z0), n1 = sphN(x1, t.y0, z1), n2 = sphN(x2, t.y1, z2), n3 = sphN(x3, t.y1, z3);
+          const i0 = addV(x0, t.y0, z0, n0[0], n0[1], n0[2], 0, 0, t.baseC);
+          const i1 = addV(x1, t.y0, z1, n1[0], n1[1], n1[2], 1, 0, t.baseC);
+          const i2 = addV(x2, t.y1, z2, n2[0], n2[1], n2[2], 1, 1, t.topC);
+          const i3 = addV(x3, t.y1, z3, n3[0], n3[1], n3[2], 0, 1, t.topC);
+          idx.push(i0, i1, i2, i0, i2, i3);
+        }
       }
+      // Two tilted upper crown canopies so top-down 350 m views show lush rounded crowns
+      for (const [cy, r, tilt] of [[5.2, 2.75, 0.18], [7.2, 1.95, -0.22]]) {
+        const n0 = sphN(-r, cy - tilt, -r), n1 = sphN(r, cy + tilt, -r), n2 = sphN(r, cy - tilt, r), n3 = sphN(-r, cy + tilt, r);
+        const i0 = addV(-r, cy - tilt, -r, n0[0], n0[1], n0[2], 0, 0, [0.28, 0.44, 0.19]);
+        const i1 = addV( r, cy + tilt, -r, n1[0], n1[1], n1[2], 1, 0, [0.33, 0.49, 0.21]);
+        const i2 = addV( r, cy - tilt,  r, n2[0], n2[1], n2[2], 1, 1, [0.38, 0.54, 0.24]);
+        const i3 = addV(-r, cy + tilt,  r, n3[0], n3[1], n3[2], 0, 1, [0.31, 0.47, 0.20]);
+        idx.push(i0, i2, i1, i0, i3, i2);
+      }
+    } else if (kind === 'treeConifer') {
+      // Slender 4-card overlapping Mediterranean cypress / stone pine spire (10.6 m tall, sphericalized normals)
+      addBox(0, 0.9, 0, 0.18, 0.9, 0.18, [0.28, 0.20, 0.13]);
+      const sphC = (x, y, z) => {
+        const dx = x, dy = (y - 5.2) * 0.45 + 0.40 * y, dz = z;
+        const l = Math.hypot(dx, dy, dz) || 1.0;
+        return [dx / l, dy / l, dz / l];
+      };
+      const cTiers = [
+        { hw: 1.65, y0: 1.4, y1: 4.8, baseC: [0.19, 0.33, 0.16], topC: [0.24, 0.39, 0.19] },
+        { hw: 1.38, y0: 3.2, y1: 7.0, baseC: [0.21, 0.36, 0.17], topC: [0.26, 0.42, 0.20] },
+        { hw: 1.00, y0: 5.2, y1: 9.0, baseC: [0.24, 0.39, 0.19], topC: [0.28, 0.44, 0.21] },
+        { hw: 0.62, y0: 7.2, y1: 10.6, baseC: [0.26, 0.42, 0.20], topC: [0.30, 0.46, 0.22] },
+      ];
+      for (const t of cTiers) {
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI + t.y0 * 0.29;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const x0 = -t.hw * ca, z0 = -t.hw * sa;
+          const x1 = t.hw * ca, z1 = t.hw * sa;
+          const x2 = x1 * 0.58, z2 = z1 * 0.58;
+          const x3 = x0 * 0.58, z3 = z0 * 0.58;
+          const n0 = sphC(x0, t.y0, z0), n1 = sphC(x1, t.y0, z1), n2 = sphC(x2, t.y1, z2), n3 = sphC(x3, t.y1, z3);
+          const i0 = addV(x0, t.y0, z0, n0[0], n0[1], n0[2], 0, 0, t.baseC);
+          const i1 = addV(x1, t.y0, z1, n1[0], n1[1], n1[2], 1, 0, t.baseC);
+          const i2 = addV(x2, t.y1, z2, n2[0], n2[1], n2[2], 1, 1, t.topC);
+          const i3 = addV(x3, t.y1, z3, n3[0], n3[1], n3[2], 0, 1, t.topC);
+          idx.push(i0, i1, i2, i0, i2, i3);
+        }
+      }
+    } else if (kind === 'treePurple') {
+      // Iconic Marmara crimson-purple ornamental plum tree (süs eriği, 6.8 m tall, sphericalized normals, vali_2.jpg)
+      addBox(0, 1.05, 0, 0.16, 1.05, 0.16, [0.27, 0.19, 0.13]);
+      const sphP = (x, y, z) => {
+        const dx = x, dy = (y - 4.2) + 0.30 * y, dz = z;
+        const l = Math.hypot(dx, dy, dz) || 1.0;
+        return [dx / l, dy / l, dz / l];
+      };
+      const pTiers = [
+        { hw: 2.35, y0: 1.7, y1: 4.5, baseC: [0.42, 0.11, 0.15], topC: [0.54, 0.16, 0.20] },
+        { hw: 1.95, y0: 3.1, y1: 5.9, baseC: [0.48, 0.13, 0.17], topC: [0.60, 0.19, 0.22] },
+        { hw: 1.25, y0: 4.6, y1: 6.8, baseC: [0.52, 0.15, 0.19], topC: [0.62, 0.20, 0.23] },
+      ];
+      for (const t of pTiers) {
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI + t.y0 * 0.23;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const x0 = -t.hw * ca, z0 = -t.hw * sa;
+          const x1 = t.hw * ca, z1 = t.hw * sa;
+          const x2 = x1 * 0.72, z2 = z1 * 0.72;
+          const x3 = x0 * 0.72, z3 = z0 * 0.72;
+          const n0 = sphP(x0, t.y0, z0), n1 = sphP(x1, t.y0, z1), n2 = sphP(x2, t.y1, z2), n3 = sphP(x3, t.y1, z3);
+          const i0 = addV(x0, t.y0, z0, n0[0], n0[1], n0[2], 0, 0, t.baseC);
+          const i1 = addV(x1, t.y0, z1, n1[0], n1[1], n1[2], 1, 0, t.baseC);
+          const i2 = addV(x2, t.y1, z2, n2[0], n2[1], n2[2], 1, 1, t.topC);
+          const i3 = addV(x3, t.y1, z3, n3[0], n3[1], n3[2], 0, 1, t.topC);
+          idx.push(i0, i1, i2, i0, i2, i3);
+        }
+      }
+      for (const [cy, r, tilt] of [[4.2, 2.05, 0.14], [5.5, 1.45, -0.16]]) {
+        const n0 = sphP(-r, cy - tilt, -r), n1 = sphP(r, cy + tilt, -r), n2 = sphP(r, cy - tilt, r), n3 = sphP(-r, cy + tilt, r);
+        const i0 = addV(-r, cy - tilt, -r, n0[0], n0[1], n0[2], 0, 0, [0.46, 0.12, 0.16]);
+        const i1 = addV( r, cy + tilt, -r, n1[0], n1[1], n1[2], 1, 0, [0.54, 0.16, 0.20]);
+        const i2 = addV( r, cy - tilt,  r, n2[0], n2[1], n2[2], 1, 1, [0.62, 0.20, 0.23]);
+        const i3 = addV(-r, cy + tilt,  r, n3[0], n3[1], n3[2], 0, 1, [0.50, 0.14, 0.18]);
+        idx.push(i0, i2, i1, i0, i3, i2);
+      }
+    } else if (kind === 'solarRack') {
+      // 360°-readable commercial East-West ballasted dual-pitched (10 deg butterfly gable) PV array (5.6 m x 2.8 m)
+      const plinthC = [0.66, 0.69, 0.73];
+      const frameC = [0.76, 0.79, 0.83];
+      const pvC = [0.10, 0.24, 0.46];
+      addBox(0, 0.16, 0, 2.65, 0.16, 1.25, plinthC);
+      const tilt = 10 * Math.PI / 180;
+      const ct = Math.cos(tilt), st = Math.sin(tilt);
+      const hw = 2.80, hl = 1.40, yEdge = 0.32, yRidge = 0.56;
+      // Front (+Z) slope: ridge (z=0, y=0.56) -> edge (z=+1.40, y=0.32)
+      const mkFront = (x0, x1, z0, z1, y0, y1, hOff, c) => {
+        const i0 = addV(x0, y1 + hOff, z1, 0, ct, st, 0, 0, c);
+        const i1 = addV(x1, y1 + hOff, z1, 0, ct, st, 1, 0, c);
+        const i2 = addV(x1, y0 + hOff, z0, 0, ct, st, 1, 1, c);
+        const i3 = addV(x0, y0 + hOff, z0, 0, ct, st, 0, 1, c);
+        idx.push(i0, i1, i2, i0, i2, i3);
+      };
+      // Back (-Z) slope: ridge (z=0, y=0.56) -> edge (z=-1.40, y=0.32)
+      const mkBack = (x0, x1, z0, z1, y0, y1, hOff, c) => {
+        const i0 = addV(x0, y0 + hOff, z0, 0, ct, -st, 0, 0, c);
+        const i1 = addV(x1, y0 + hOff, z0, 0, ct, -st, 1, 0, c);
+        const i2 = addV(x1, y1 + hOff, z1, 0, ct, -st, 1, 1, c);
+        const i3 = addV(x0, y1 + hOff, z1, 0, ct, -st, 0, 1, c);
+        idx.push(i0, i1, i2, i0, i2, i3);
+      };
+      mkFront(-hw, hw, 0, hl, yRidge, yEdge, 0.0, frameC);
+      mkFront(-(hw - 0.12), (hw - 0.12), 0.07, hl - 0.09, yRidge - 0.012, yEdge + 0.015, 0.035, pvC);
+      mkBack(-hw, hw, 0, -hl, yRidge, yEdge, 0.0, frameC);
+      mkBack(-(hw - 0.12), (hw - 0.12), -0.07, -(hl - 0.09), yRidge - 0.012, yEdge + 0.015, 0.035, pvC);
+      // Small ridge cap beam
+      addBox(0, yRidge + 0.02, 0, hw, 0.03, 0.06, frameC);
     } else if (kind === 'lamp') {
-      addBox(0, 3.2, 0, 0.10, 3.2, 0.10, [0.22, 0.24, 0.28]);
-      addBox(0, 6.4, 0.55, 0.08, 0.08, 0.65, [0.22, 0.24, 0.28]);
-      addBox(0, 6.32, 1.05, 0.22, 0.10, 0.30, [1.0, 0.94, 0.78]);
+      // Iconic Marmara saucer-top / UFO-disk brushed-silver boulevard lamp (vali_2.jpg)
+      const poleC = [0.66, 0.69, 0.72];
+      addBox(0, 2.9, 0, 0.065, 2.9, 0.065, poleC);
+      addBox(0, 5.74, 0, 0.14, 0.10, 0.14, poleC);
+      // Wide octagonal flat silver saucer hood (r = 0.56 m, y = 5.88 m)
+      const segs = 8, rHood = 0.56, yTop = 5.93, yMid = 5.84;
+      const topC = addV(0, yTop, 0, 0, 1, 0, 0.5, 0.5, [0.74, 0.77, 0.80]);
+      const botC = addV(0, yMid, 0, 0, -1, 0, 0.5, 0.5, [1.0, 0.94, 0.80]);
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        const c0 = Math.cos(a0), s0 = Math.sin(a0);
+        const c1 = Math.cos(a1), s1 = Math.sin(a1);
+        const p0 = addV(c0 * rHood, yMid + 0.02, s0 * rHood, c0 * 0.4, 0.9, s0 * 0.4, 0.5 + 0.5 * c0, 0.5 + 0.5 * s0, poleC);
+        const p1 = addV(c1 * rHood, yMid + 0.02, s1 * rHood, c1 * 0.4, 0.9, s1 * 0.4, 0.5 + 0.5 * c1, 0.5 + 0.5 * s1, poleC);
+        idx.push(topC, p1, p0);
+        // Glowing diffuser disk underneath
+        const g0 = addV(c0 * 0.40, yMid, s0 * 0.40, 0, -1, 0, 0.5 + 0.4 * c0, 0.5 + 0.4 * s0, [1.0, 0.94, 0.80]);
+        const g1 = addV(c1 * 0.40, yMid, s1 * 0.40, 0, -1, 0, 0.5 + 0.4 * c1, 0.5 + 0.4 * s1, [1.0, 0.94, 0.80]);
+        idx.push(botC, g0, g1);
+      }
     } else if (kind === 'hvac') {
       addBox(0, 0.75, 0, 1.35, 0.75, 0.95, [0.64, 0.66, 0.68]);
       addBox(0, 1.54, 0, 0.85, 0.06, 0.60, [0.35, 0.37, 0.40]);
     } else if (kind === 'car') {
-      addBox(0, 0.48, 0, 0.92, 0.36, 2.05, [0.72, 0.74, 0.78]);
-      addBox(0, 1.06, -0.15, 0.80, 0.30, 1.05, [0.24, 0.30, 0.38]);
+      // Clean low-poly sedan silhouette with lower skirt, body, tinted greenhouse & 4 wheels
+      const bodyC = [0.76, 0.79, 0.83];
+      const glassC = [0.16, 0.22, 0.30];
+      const tireC = [0.10, 0.11, 0.12];
+      // Lower bumper/chassis skirt
+      addBox(0, 0.30, 0, 0.90, 0.14, 2.08, [0.22, 0.24, 0.27]);
+      // Main body shell
+      addBox(0, 0.58, 0, 0.92, 0.24, 2.02, bodyC);
+      // Greenhouse cabin + tinted glass band + roof cap
+      addBox(0, 0.96, -0.14, 0.78, 0.20, 1.06, glassC);
+      addBox(0, 1.18, -0.16, 0.74, 0.04, 0.86, bodyC);
+      // Four dark wheels tucked cleanly under fenders
+      addBox(-0.84, 0.28,  1.26, 0.12, 0.28, 0.28, tireC);
+      addBox( 0.84, 0.28,  1.26, 0.12, 0.28, 0.28, tireC);
+      addBox(-0.84, 0.28, -1.24, 0.12, 0.28, 0.28, tireC);
+      addBox( 0.84, 0.28, -1.24, 0.12, 0.28, 0.28, tireC);
     } else if (kind === 'flagpole') {
       addBox(0, 5.5, 0, 0.08, 5.5, 0.08, [0.85, 0.87, 0.90]);
       addBox(0.95, 10.2, 0, 0.95, 0.62, 0.04, [0.86, 0.12, 0.14]);
     } else if (kind === 'gateCanopy') {
-      addBox(-3.6, 2.2, 0, 0.35, 2.2, 0.35, [0.32, 0.35, 0.40]);
-      addBox(3.6, 2.2, 0, 0.35, 2.2, 0.35, [0.32, 0.35, 0.40]);
-      addBox(0, 4.6, 0, 4.6, 0.35, 2.2, [0.08, 0.25, 0.48]);
+      // Iconic veined grey marble MARMARA ÜNİVERSİTESİ monument wall + charcoal iron fence + guardhouse (ihata_0.jpg)
+      const marbleC = [0.46, 0.49, 0.53];
+      const ironC = [0.14, 0.15, 0.17];
+      const terraC = [0.68, 0.36, 0.23];
+      addBox(3.4, 1.55, 0.0, 2.8, 1.55, 0.38, marbleC);
+      addBox(-3.6, 1.45, 0.0, 1.4, 1.45, 0.36, marbleC);
+      // Dark charcoal vertical iron gate bars
+      for (let bx = -1.8; bx <= 0.4; bx += 0.45) {
+        addBox(bx, 1.45, 0.0, 0.05, 1.45, 0.06, ironC);
+      }
+      addBox(-0.7, 2.85, 0.0, 1.4, 0.08, 0.09, ironC);
+      // Warm terracotta-roofed guardhouse tucked behind fence
+      addBox(-0.7, 1.35, -1.65, 1.85, 1.35, 1.25, [0.80, 0.76, 0.68]);
+      addBox(-0.7, 2.85, -1.65, 2.05, 0.18, 1.45, terraC);
     } else {
       // beacon / mosque light bulb
       addBox(0, 0.2, 0, 0.36, 0.36, 0.36, [1.0, 0.92, 0.82]);
@@ -10302,7 +10847,8 @@ export class VTailRenderer {
           this._rteMosqueBatch = this._uploadRtePackedBatch(gl, mosqueBin, { ...mosqueManifest, material: 'MOSQUE_DETAILS' });
         }
         const gKind = [
-          ['trees', 'tree', 20], ['lamps', 'lamp', 21], ['hvac', 'hvac', 22],
+          ['trees', 'tree', 20], ['treesConifer', 'treeConifer', 20], ['treesPurple', 'treePurple', 26], ['solarRacks', 'solarRack', 25],
+          ['lamps', 'lamp', 21], ['hvac', 'hvac', 22],
           ['cars', 'car', 22], ['flagpoles', 'flagpole', 22], ['gateCanopies', 'gateCanopy', 22],
           ['beacons', 'beacon', 23], ['mosqueLights', 'beacon', 24],
         ];
@@ -10327,6 +10873,54 @@ export class VTailRenderer {
             this._rteSplatTex = tex;
           };
           img.src = `${baseUrl}/splatmap.png`;
+          if (meta?.groundOrthoFile) {
+            const orthoImg = new globalThis.Image();
+            orthoImg.onload = () => {
+              if (this.disposed || !this.gl || this._glEpoch !== glEpoch) return;
+              const otex = this.gl.createTexture();
+              this._textures.push(otex);
+              this.gl.bindTexture(this.gl.TEXTURE_2D, otex);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.LINEAR);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR_MIPMAP_LINEAR);
+              this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, orthoImg);
+              this.gl.generateMipmap?.(this.gl.TEXTURE_2D);
+              const anisoExt = this.gl.getExtension?.('EXT_texture_filter_anisotropic');
+              if (anisoExt) {
+                const maxAniso = this.gl.getParameter?.(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
+                this.gl.texParameterf?.(this.gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, maxAniso));
+              }
+              this.gl.bindTexture(this.gl.TEXTURE_2D, null);
+              this._rteOrthoTex = otex;
+            };
+            orthoImg.onerror = () => {};
+            orthoImg.src = `${baseUrl}/${meta.groundOrthoFile}`;
+          }
+          if (meta?.groundOrthoCoreFile) {
+            const coreImg = new globalThis.Image();
+            coreImg.onload = () => {
+              if (this.disposed || !this.gl || this._glEpoch !== glEpoch) return;
+              const ctex = this.gl.createTexture();
+              this._textures.push(ctex);
+              this.gl.bindTexture(this.gl.TEXTURE_2D, ctex);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.LINEAR);
+              this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR_MIPMAP_LINEAR);
+              this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, coreImg);
+              this.gl.generateMipmap?.(this.gl.TEXTURE_2D);
+              const anisoExt = this.gl.getExtension?.('EXT_texture_filter_anisotropic');
+              if (anisoExt) {
+                const maxAniso = this.gl.getParameter?.(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1;
+                this.gl.texParameterf?.(this.gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, maxAniso));
+              }
+              this.gl.bindTexture(this.gl.TEXTURE_2D, null);
+              this._rteOrthoCoreTex = ctex;
+            };
+            coreImg.onerror = () => {};
+            coreImg.src = `${baseUrl}/${meta.groundOrthoCoreFile}`;
+          }
         }
         this._rteLoadedGl = true;
         this._csmDirtyAll = true;
@@ -11948,6 +12542,30 @@ export class VTailRenderer {
       }
       gl.activeTexture(tex0 + 10);
       gl.bindTexture(gl.TEXTURE_2D, hasSplat > 0.5 ? this._rteSplatTex : this._whiteFallbackTex);
+    }
+    if (this._uGround.rteHasOrtho !== null && this._uGround.rteHasOrtho !== undefined) {
+      const hasOrtho = (mapCfg.mapStyle === 4 && this._rteOrthoTex && this._rteMeta?.boundsLocalM) ? 1.0 : 0.0;
+      gl.uniform1f(this._uGround.rteHasOrtho, hasOrtho);
+      gl.activeTexture(tex0 + 11);
+      gl.bindTexture(gl.TEXTURE_2D, hasOrtho > 0.5 ? this._rteOrthoTex : this._whiteFallbackTex);
+    }
+    if (this._uGround.rteHasOrthoCore !== null && this._uGround.rteHasOrthoCore !== undefined) {
+      const cb = this._rteMeta?.groundOrthoCoreBoundsLocalM;
+      const hasCore = (mapCfg.mapStyle === 4 && this._rteOrthoCoreTex && cb) ? 1.0 : 0.0;
+      gl.uniform1f(this._uGround.rteHasOrthoCore, hasCore);
+      if (cb) {
+        gl.uniform4f?.(this._uGround.rteCoreBounds, cb.xMin, cb.xMax, cb.zMin, cb.zMax);
+      }
+      gl.activeTexture(tex0 + 12);
+      gl.bindTexture(gl.TEXTURE_2D, hasCore > 0.5 ? this._rteOrthoCoreTex : this._whiteFallbackTex);
+    }
+    if (this._uGround.rteTakeoffPad !== null && this._uGround.rteTakeoffPad !== undefined) {
+      const pad = (mapCfg.mapStyle === 4 && this._rteTakeoffPad) ? this._rteTakeoffPad : null;
+      if (pad) {
+        gl.uniform4f?.(this._uGround.rteTakeoffPad, Number(pad.x) || 0, Number(pad.z) || 0, (Number(pad.headingDeg) || 0) * Math.PI / 180, 1.0);
+      } else {
+        gl.uniform4f?.(this._uGround.rteTakeoffPad, 0, 0, 0, 0);
+      }
     }
     gl.activeTexture(tex0);
     if (mapCfg.mapStyle === 4 && this._rteTerrainChunks.length > 0) {

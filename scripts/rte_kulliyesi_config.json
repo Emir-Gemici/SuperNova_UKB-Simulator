@@ -2,19 +2,20 @@
   "mapId": "RTE_KULLIYESI",
   "displayName": "Marmara Üniversitesi Recep Tayyip Erdoğan Külliyesi",
   "nominatimUrl": "https://nominatim.openstreetmap.org/search",
-  "nominatimQuery": "Marmara Üniversitesi Recep Tayyip Erdoğan Külliyesi, Maltepe, İstanbul",
+  "nominatimQuery": "Marmara Üniversitesi Recep Tayyip Erdoğan Külliyesi Maltepe Yerleşkesi, İstanbul",
   "nominatimFallbackQueries": [
-    "Recep Tayyip Erdoğan Külliyesi, Maltepe, İstanbul",
-    "Marmara Üniversitesi Maltepe Kampüsü, İstanbul"
+    "Marmara Üniversitesi Recep Tayyip Erdoğan Külliyesi, Maltepe, İstanbul",
+    "Recep Tayyip Erdoğan Külliyesi, Maltepe, İstanbul"
   ],
+  "campusOsmWayIds": [179376032, 684465707],
   "userAgent": "SuperNova-UKB-Simulator/2.0 (RTE-Kulliyesi-Data-Pipeline; local-offline-cache)",
   "overrideBbox": null,
   "overrideOrigin": null,
   "paddingMeters": {
-    "north": 450.0,
-    "south": 450.0,
-    "east": 450.0,
-    "west": 450.0
+    "north": 260.0,
+    "south": 260.0,
+    "east": 300.0,
+    "west": 260.0
   },
   "dem": {
     "provider": "terrarium",
@@ -22,7 +23,21 @@
     "openElevationUrl": "https://api.open-elevation.com/api/v1/lookup",
     "zoom": 14,
     "gridStepMeters": 3.0,
-    "chunkSizeMeters": 128.0
+    "chunkSizeMeters": 192.0
+  },
+  "ortho": {
+    "enabled": true,
+    "urlTemplate": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "zoom": 16,
+    "maxOutputSize": 4096,
+    "jpegQuality": 88
+  },
+  "orthoCore": {
+    "enabled": true,
+    "zoom": 18,
+    "maxOutputSize": 4096,
+    "jpegQuality": 90,
+    "paddingMeters": 90.0
   },
   "overpassEndpoints": [
     "https://overpass-api.de/api/interpreter",

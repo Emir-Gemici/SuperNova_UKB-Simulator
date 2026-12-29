@@ -2503,6 +2503,8 @@ RTE_MAP_ALLOWLIST = frozenset({
     "heightmap.raw",
     "heightmap_16bit.png",
     "splatmap.png",
+    "ground_ortho.jpg",
+    "ground_ortho_core.jpg",
     "campus_geometry.bin",
     "campus_geometry_manifest.json",
     "campus_instances.bin",
@@ -2515,6 +2517,7 @@ RTE_MAP_ALLOWLIST = frozenset({
 RTE_MAP_TYPES = {
     ".json": "application/json; charset=utf-8",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
     ".bin": "application/octet-stream",
     ".raw": "application/octet-stream",
 }
