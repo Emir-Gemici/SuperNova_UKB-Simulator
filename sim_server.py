@@ -49,10 +49,31 @@ CIVIL_SIM_ASSETS: tuple[str, ...] = (
 _CIVIL_SIM_ASSET_SET = frozenset(CIVIL_SIM_ASSETS)
 
 SIM_DIR = (Path(__file__).resolve().parent / "sim").resolve()
+MAPS_DIR = (Path(__file__).resolve().parent / "maps").resolve()
 SIM_TYPES = {
     ".js": "application/javascript",
     ".mjs": "application/javascript",
     ".css": "text/css",
+}
+RTE_MAP_ALLOWLIST: frozenset[str] = frozenset({
+    "meta.json",
+    "heightmap.raw",
+    "heightmap_16bit.png",
+    "splatmap.png",
+    "campus_geometry.bin",
+    "campus_geometry_manifest.json",
+    "campus_instances.bin",
+    "campus_instances_manifest.json",
+    "campus_mosque_geom.bin",
+    "campus_mosque_manifest.json",
+    "campus_landmarks.json",
+    "campus_colliders.json",
+})
+RTE_MAP_TYPES = {
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".bin": "application/octet-stream",
+    ".raw": "application/octet-stream",
 }
 _ASSET_NAME_RE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+")
 
@@ -315,6 +336,25 @@ class SimOnlyHandler(BaseHTTPRequestHandler):
             "ukb_write_enabled": False,
         }
 
+    def _send_headers(
+        self,
+        code: int,
+        content_type: str,
+        content_length: int,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(content_length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+
     def _send_bytes(
         self,
         code: int,
@@ -324,21 +364,24 @@ class SimOnlyHandler(BaseHTTPRequestHandler):
         head_only: bool = False,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        if extra_headers:
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-        self.end_headers()
+        self._send_headers(code, content_type, len(body), extra_headers=extra_headers)
         if not head_only:
             try:
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 self.close_connection = True
+
+    def _send_file(
+        self,
+        asset: Path,
+        content_type: str,
+        *,
+        head_only: bool = False,
+    ) -> None:
+        if head_only:
+            self._send_headers(200, content_type, asset.stat().st_size)
+        else:
+            self._send_bytes(200, content_type, asset.read_bytes(), head_only=False)
 
     def _handle_read(self, *, head_only: bool = False) -> None:
         endpoint = self.path.partition("?")[0]
@@ -372,9 +415,36 @@ class SimOnlyHandler(BaseHTTPRequestHandler):
                 try:
                     asset = (sim_dir / name).resolve(strict=True)
                     mime = SIM_TYPES.get(asset.suffix)
-                    if mime and asset.suffix == Path(name).suffix and asset.parent == sim_dir and asset.is_file():
-                        self._send_bytes(200, mime + "; charset=utf-8", asset.read_bytes(), head_only=head_only)
+                    if (
+                        mime
+                        and asset.suffix == Path(name).suffix
+                        and asset.parent == sim_dir
+                        and asset.name == name
+                        and asset.is_file()
+                    ):
+                        self._send_file(asset, mime + "; charset=utf-8", head_only=head_only)
                         return
+                except (OSError, RuntimeError):
+                    pass
+
+        if endpoint.startswith("/maps/rte_kulliyesi/"):
+            name = unquote(endpoint[len("/maps/rte_kulliyesi/"):])
+            if name in RTE_MAP_ALLOWLIST and _ASSET_NAME_RE.fullmatch(name):
+                maps_dir = Path(getattr(self.server, "maps_dir", MAPS_DIR)).resolve()
+                try:
+                    rte_dir = (maps_dir / "rte_kulliyesi").resolve(strict=True)
+                    if rte_dir.parent == maps_dir and rte_dir.name == "rte_kulliyesi" and rte_dir.is_dir():
+                        asset = (rte_dir / name).resolve(strict=True)
+                        mime = RTE_MAP_TYPES.get(asset.suffix)
+                        if (
+                            mime
+                            and asset.suffix == Path(name).suffix
+                            and asset.parent == rte_dir
+                            and asset.name == name
+                            and asset.is_file()
+                        ):
+                            self._send_file(asset, mime, head_only=head_only)
+                            return
                 except (OSError, RuntimeError):
                     pass
 
@@ -418,9 +488,11 @@ class ReusableSimHTTPServer(ThreadingHTTPServer):
         handler_cls: type[BaseHTTPRequestHandler] = SimOnlyHandler,
         *,
         sim_dir: Path | str | None = None,
+        maps_dir: Path | str | None = None,
     ) -> None:
         self.bind_host = server_address[0]
         self.sim_dir = Path(sim_dir).resolve() if sim_dir is not None else SIM_DIR
+        self.maps_dir = Path(maps_dir).resolve() if maps_dir is not None else MAPS_DIR
         super().__init__(server_address, handler_cls)
 
 
@@ -428,9 +500,10 @@ def create_sim_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     sim_dir: Path | str | None = None,
+    maps_dir: Path | str | None = None,
 ) -> ReusableSimHTTPServer:
     """Create a device-less civil simulator HTTP server (no serial or UKB)."""
-    return ReusableSimHTTPServer((host, port), SimOnlyHandler, sim_dir=sim_dir)
+    return ReusableSimHTTPServer((host, port), SimOnlyHandler, sim_dir=sim_dir, maps_dir=maps_dir)
 
 
 def main(argv: list[str] | None = None) -> None:

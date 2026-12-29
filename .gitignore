@@ -52,3 +52,15 @@ docs/agent-prompts/
 result.json
 .pytest_cache/
 *.tmp
+
+# Raw downloaded map cache & generated RTE campus assets (reproducible via scripts/)
+maps/*/raw/
+maps/*/*.bin
+maps/rte_kulliyesi/heightmap.raw
+maps/rte_kulliyesi/heightmap_16bit.png
+maps/rte_kulliyesi/campus_osm.json
+maps/rte_kulliyesi/campus_colliders.json
+maps/rte_kulliyesi/campus_landmarks.json
+maps/rte_kulliyesi/campus_*_manifest.json
+maps/rte_kulliyesi/meta.json
+maps/rte_kulliyesi/splatmap.png

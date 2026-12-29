@@ -6,8 +6,70 @@ import { fileURLToPath } from 'node:url';
 
 import {
   AIRFIELD_MAPS,
+  MapRegistry,
+  resolveMapId,
+  RTE_TIME_OF_DAY_PRESETS,
+  RTE_SCALE_PROFILE,
+  computeCameraDepthProfile,
+  extractFrustumPlanes,
+  aabbIntersectsFrustum,
+  sampleRteTerrainHeight,
+  checkRtePointCollision,
+  RTE_VERTEX_SHADER_SRC,
+  RTE_FRAGMENT_SHADER_SRC,
+  ALBEDO_TEXTURE_TARGETS,
   CAMERA_MODES,
+  WATER_POND_SPEC,
+  DEFAULT_PLANAR_REFLECTION_CONFIG,
+  computePondNormRadius,
+  computePondDepthM,
+  computePlanarReflectionCamera,
+  linearizeDepthJs,
+  computeWaterAbsorption,
+  DEFAULT_CAUSTICS_CONFIG,
+  computeCausticsPattern,
+  computeRefractedCausticProjection,
+  computeUnderwaterCausticFactor,
+  DEFAULT_VOLUMETRIC_FOG_CONFIG,
+  VOLUMETRIC_FOG_MAP_ZONES,
+  VOLUMETRIC_FOG_GLSL_CHUNK,
+  snapVolumetricFogSteps,
+  interleavedGradientNoiseJs,
+  computeVolumetricFogPhase,
+  computeReflectionRayStartT,
+  computeWakeClearFactor,
+  computeVolumetricFogDensity,
+  DEFAULT_BLOOM_CONFIG,
+  FLARE_HDR_COLORS,
+  evalBloomBrightPassJs,
+  toneMapHdrColorPreservingJs,
+  linearToSrgbJs,
+  computeAircraftStrobeIntensity,
+  computeFlarePointLight,
+  BLOOM_BRIGHT_FRAGMENT_SHADER_SRC,
+  BLOOM_DOWN_FRAGMENT_SHADER_SRC,
+  BLOOM_UP_FRAGMENT_SHADER_SRC,
+  HDR_COMPOSITE_FRAGMENT_SHADER_SRC,
+  FXAA_FRAGMENT_SHADER_SRC,
+  FLARE_VERTEX_SHADER_SRC,
+  FLARE_FRAGMENT_SHADER_SRC,
+  SCENE_BLIT_VERTEX_SHADER_SRC,
+  SCENE_BLIT_FRAGMENT_SHADER_SRC,
+  WATER_VERTEX_SHADER_SRC,
+  WATER_SHADER_SRC,
+  CSM_CASCADE_COUNT,
+  DEFAULT_SHADOW_CONFIG,
+  DEFAULT_SSS_CONFIG,
   GRAPHICS_QUALITIES,
+  PBR_MATERIAL_PROFILES,
+  balanceAlbedoPixels,
+  generateTileableAlbedoPixels,
+  generateNormalRoughnessFromAlbedo,
+  computeMeshTangents,
+  smoothnessAlphaToRoughness,
+  computeWingThinness,
+  computeCsmSplits,
+  computeCsmCascadeMatrices,
   computePapiLights,
   LOS_PILOT_POS,
   RUNWAY_SPEC,
@@ -516,8 +578,31 @@ test('T7: HUD telemetry model wrapping, speed conversion & stall alerts', () => 
 });
 
 test('T8: GLSL ES 3.00 shader completeness and balanced braces', () => {
-  const vertexShaders = [VERTEX_SHADER_SRC, GROUND_VERTEX_SHADER_SRC, SKY_VERTEX_SHADER_SRC, SHADOW_VERTEX_SHADER_SRC];
-  const fragmentShaders = [FRAGMENT_SHADER_SRC, GROUND_SHADER_SRC, SKY_SHADER_SRC, SHADOW_SHADER_SRC];
+  const vertexShaders = [
+    VERTEX_SHADER_SRC,
+    GROUND_VERTEX_SHADER_SRC,
+    SKY_VERTEX_SHADER_SRC,
+    SHADOW_VERTEX_SHADER_SRC,
+    SCENE_BLIT_VERTEX_SHADER_SRC,
+    WATER_VERTEX_SHADER_SRC,
+    FLARE_VERTEX_SHADER_SRC,
+    RTE_VERTEX_SHADER_SRC,
+  ];
+  const fragmentShaders = [
+    FRAGMENT_SHADER_SRC,
+    GROUND_SHADER_SRC,
+    SKY_SHADER_SRC,
+    SHADOW_SHADER_SRC,
+    SCENE_BLIT_FRAGMENT_SHADER_SRC,
+    WATER_SHADER_SRC,
+    BLOOM_BRIGHT_FRAGMENT_SHADER_SRC,
+    BLOOM_DOWN_FRAGMENT_SHADER_SRC,
+    BLOOM_UP_FRAGMENT_SHADER_SRC,
+    HDR_COMPOSITE_FRAGMENT_SHADER_SRC,
+    FXAA_FRAGMENT_SHADER_SRC,
+    FLARE_FRAGMENT_SHADER_SRC,
+    RTE_FRAGMENT_SHADER_SRC,
+  ];
 
   for (const src of [...vertexShaders, ...fragmentShaders]) {
     assert.ok(src.startsWith('#version 300 es'), 'Shader must start with #version 300 es');
@@ -1135,11 +1220,14 @@ test('T14: Prototype-property guards, gForce wingtip/touchdown FX, FPV HUD non-o
   gl.DEPTH_ATTACHMENT = 0x8D00;
   gl.DEPTH_COMPONENT24 = 0x81A6;
   gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
   gl.NEAREST = 0x2600;
+  gl.TEXTURE_2D_ARRAY = 0x8C1A;
   gl.DYNAMIC_DRAW = 0x88E8;
   gl.createFramebuffer = () => ({ id: ++fbosCreated });
   gl.bindFramebuffer = () => {};
-  gl.framebufferTexture2D = () => {};
+  gl.texImage3D = () => {};
+  gl.framebufferTextureLayer = () => {};
   gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
   gl.deleteFramebuffer = () => { fbosDeleted++; };
   gl.colorMask = () => {};
@@ -1221,6 +1309,7 @@ test('T14: Prototype-property guards, gForce wingtip/touchdown FX, FPV HUD non-o
   assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
   assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
 });
+
 test('T15: SuperNova v2 and v3 CAD visual models render cleanly in Hangar/Chase across qualities with full WebGL2 disposal', () => {
   const canvas = makeMockWebGL2Canvas(1280, 720);
   const hud = makeHudCanvasSpy(1280, 720);
@@ -1364,4 +1453,1781 @@ test('T18: WebGL context loss/recovery re-inits cleanly and classic ignores visu
   renderer.dispose();
   assert.equal(listeners.get('webglcontextlost')?.size, 0);
   assert.equal(listeners.get('webglcontextrestored')?.size, 0);
+});
+
+test('T19: 01 Texture albedo balancing, tileable generation, TEXTURE_ENABLED toggle & clean GL disposal', () => {
+  // 1) Color balancing matches every target hex within +-2 and desaturates rock/roof/asphalt/carbon first
+  const hexToRgb = (h) => {
+    const n = parseInt(h.replace('#', ''), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const meanRgb = (buf) => {
+    let r = 0, g = 0, b = 0;
+    const n = buf.length / 4;
+    for (let i = 0; i < n; i++) { r += buf[i * 4]; g += buf[i * 4 + 1]; b += buf[i * 4 + 2]; }
+    return [r / n, g / n, b / n];
+  };
+
+  for (const [key, cfg] of Object.entries(ALBEDO_TEXTURE_TARGETS)) {
+    // Deliberately blue-tinted input verifies desaturateFirst prevents blue drift on rock/roof/asphalt
+    const buf = new Uint8Array([
+      110, 125, 195, 128,
+      125, 138, 210, 64,
+      115, 130, 200, 0,
+      130, 142, 215, 255,
+    ]);
+    balanceAlbedoPixels(buf, cfg.hex, { desaturateFirst: cfg.desaturateFirst });
+    const [tr, tg, tb] = hexToRgb(cfg.hex);
+    const [mr, mg, mb] = meanRgb(buf);
+    assert.ok(Math.abs(mr - tr) <= 2, `${key} meanR ${mr} vs ${tr}`);
+    assert.ok(Math.abs(mg - tg) <= 2, `${key} meanG ${mg} vs ${tg}`);
+    assert.ok(Math.abs(mb - tb) <= 2, `${key} meanB ${mb} vs ${tb}`);
+    // Alpha must always be opaque (255) — never treated as transparency in Step 01
+    for (let i = 3; i < buf.length; i += 4) assert.equal(buf[i], 255);
+  }
+
+  // 2) All 9 procedural tileable textures generate finite opaque RGBA buffers matched to their target
+  const texKinds = ['soil', 'dryGrass', 'gravel', 'drainStone', 'rock', 'concrete', 'roof', 'woodDoor', 'uavComposite'];
+  for (const kind of texKinds) {
+    const px = generateTileableAlbedoPixels(kind, 32);
+    assert.equal(px.length, 32 * 32 * 4);
+    const [tr, tg, tb] = hexToRgb(ALBEDO_TEXTURE_TARGETS[kind].hex);
+    const [mr, mg, mb] = meanRgb(px);
+    assert.ok(Math.abs(mr - tr) <= 3, `${kind} tile meanR ${mr} vs ${tr}`);
+    assert.ok(Math.abs(mg - tg) <= 3, `${kind} tile meanG ${mg} vs ${tg}`);
+    assert.ok(Math.abs(mb - tb) <= 3, `${kind} tile meanB ${mb} vs ${tb}`);
+    assert.equal(px[3], 255);
+  }
+
+  // 3) TEXTURE_ENABLED runtime toggle, debug camera, classic invariance & full texture disposal
+  const canvas = makeMockWebGL2Canvas(960, 540);
+  const hud = makeHudCanvasSpy(960, 540);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.equal(renderer.getTextureEnabled(), true);
+  assert.equal(renderer.getMetrics().textureEnabled, true);
+
+  renderer.setMap('modern');
+  renderer.setTextureEnabled(false);
+  assert.equal(renderer.getTextureEnabled(), false);
+  assert.equal(renderer.getMetrics().textureEnabled, false);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  renderer.setTextureEnabled(true);
+  renderer.setDebugCamera({ eye: [0, 3, 6], target: [0, 0.5, 0], fovDeg: 52 });
+  renderer.render(makeSampleSimState(), 1 / 60);
+  renderer.setDebugCamera(null);
+
+  // Classic map ignores TEXTURE_ENABLED cleanly
+  renderer.setMap('classic');
+  renderer.setTextureEnabled(false);
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  const cOff = canvas._stats.drawCalls;
+  renderer.setTextureEnabled(true);
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(canvas._stats.drawCalls, cOff);
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T20: 02 Shadow 4-cascade CSM splits, texel snapping, SHADOWS_ENABLED toggle & clean GL disposal', () => {
+  assert.equal(CSM_CASCADE_COUNT, 4);
+  assert.equal(DEFAULT_SHADOW_CONFIG.resolution, 4096);
+  assert.equal(DEFAULT_SHADOW_CONFIG.maxDistance, 180);
+
+  // 1) Monotonic split distances with cascade 0 in [10..18] and cascade 3 == maxDist
+  const splits = computeCsmSplits(0.15, 180, 0.72, 4);
+  assert.equal(splits.length, 4);
+  assert.ok(splits[0] >= 10 && splits[0] <= 18, `Expected cascade 0 in [10..18], got ${splits[0]}`);
+  for (let i = 1; i < 4; i++) assert.ok(splits[i] > splits[i - 1], `Split ${i} must exceed ${i - 1}`);
+  assert.equal(splits[3], 180);
+
+  // 2) Texel-snapped cascade matrices: finite values, increasing texelWorld, stable on tiny shift
+  const baseArgs = {
+    camEye: [0, 8, 12],
+    camTarget: [0, 2, -10],
+    camUp: [0, 1, 0],
+    fovRad: (58 * Math.PI) / 180,
+    aspect: 16 / 9,
+    near: 0.15,
+    sunDir: AIRFIELD_MAPS.modern.sunDir,
+    splits,
+    shadowSize: 4096,
+  };
+  const csmA = computeCsmCascadeMatrices(baseArgs);
+  assert.equal(csmA.lightViewProjFlat.length, 64);
+  assert.equal(csmA.texelWorld.length, 4);
+  for (let i = 0; i < 64; i++) assert.ok(Number.isFinite(csmA.lightViewProjFlat[i]));
+  for (let i = 0; i < 4; i++) assert.ok(csmA.texelWorld[i] > 0 && Number.isFinite(csmA.texelWorld[i]));
+  for (let i = 1; i < 4; i++) assert.ok(csmA.texelWorld[i] > csmA.texelWorld[i - 1]);
+
+  // Small sub-texel camera translation (< texelWorld/4) should keep cascade 3 radius/matrix identical
+  const eps = csmA.texelWorld[3] * 0.1;
+  const csmB = computeCsmCascadeMatrices({
+    ...baseArgs,
+    camEye: [eps, 8, 12],
+    camTarget: [eps, 2, -10],
+  });
+  assert.equal(csmB.texelWorld[3], csmA.texelWorld[3]);
+
+  // 3) CSM-capable mock WebGL2 canvas verifying TEXTURE_2D_ARRAY, 4 layers attached, toggle & classic invariance
+  const canvas = makeMockWebGL2Canvas(1280, 720);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  let tex3dCalls = 0;
+  let lastTex3dArgs = null;
+  const layersAttached = [];
+  let polygonOffsetCalls = 0;
+  let enabledPolygonOffset = 0;
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
+  gl.NEAREST = 0x2600;
+  gl.LINEAR = 0x2601;
+  gl.TEXTURE_2D_ARRAY = 0x8C1A;
+  gl.POLYGON_OFFSET_FILL = 0x8037;
+  gl.MAX_TEXTURE_SIZE = 0x0D33;
+  gl.DYNAMIC_DRAW = 0x88E8;
+  gl.getParameter = (p) => (p === gl.MAX_TEXTURE_SIZE ? 4096 : null);
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.texImage3D = (...args) => { tex3dCalls++; lastTex3dArgs = args; };
+  gl.framebufferTextureLayer = (_target, _att, _tex, _level, layer) => { layersAttached.push(layer); };
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+  gl.colorMask = () => {};
+  gl.polygonOffset = () => { polygonOffsetCalls++; };
+  const origEnable = gl.enable.bind(gl);
+  gl.enable = (cap) => { if (cap === gl.POLYGON_OFFSET_FILL) enabledPolygonOffset++; return origEnable(cap); };
+  gl.bufferSubData = () => {};
+
+  const hud = makeHudCanvasSpy(1280, 720);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.equal(renderer._hasShadowFbo, true);
+  assert.equal(renderer.getShadowsEnabled(), true);
+  assert.equal(renderer.getMetrics().shadowsEnabled, true);
+  assert.equal(renderer.getMetrics().shadowResolution, 4096);
+  assert.equal(renderer.getMetrics().shadowMaxDistance, 180);
+  assert.equal(renderer.getMetrics().hasCsm, true);
+  assert.ok(tex3dCalls >= 1);
+  assert.equal(lastTex3dArgs[3], 4096);
+  assert.equal(lastTex3dArgs[4], 4096);
+  assert.equal(lastTex3dArgs[5], 4);
+
+  // Modern/advanced renders all 4 cascade layers with polygonOffset enabled
+  renderer.setMap('modern');
+  renderer.setGraphicsQuality('advanced');
+  layersAttached.length = 0;
+  polygonOffsetCalls = 0;
+  enabledPolygonOffset = 0;
+  renderer.render(makeSampleSimState({ pose: { north: 5, east: 0, up: 1.5, webglPos: [0, 1.5, -5] } }), 1 / 60);
+  assert.deepEqual(layersAttached, [0, 1, 2, 3]);
+  assert.ok(polygonOffsetCalls >= 1 && enabledPolygonOffset >= 1);
+
+  // SHADOWS_ENABLED=false skips shadow pass cleanly
+  renderer.setShadowsEnabled(false);
+  assert.equal(renderer.getShadowsEnabled(), false);
+  assert.equal(renderer.getMetrics().shadowsEnabled, false);
+  layersAttached.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.deepEqual(layersAttached, []);
+
+  // Re-enabling restores all 4 cascade layers
+  renderer.setShadowsEnabled(true);
+  layersAttached.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.deepEqual(layersAttached, [0, 1, 2, 3]);
+
+  // Shadow config updates resize safely & clamp extremes
+  const cfg = renderer.setShadowConfig({ resolution: 2048, maxDistance: 220, pcfRadius: 1.6 });
+  assert.equal(cfg.resolution, 2048);
+  assert.equal(cfg.maxDistance, 220);
+  assert.equal(renderer.getMetrics().shadowResolution, 2048);
+  assert.equal(renderer.getMetrics().shadowMaxDistance, 220);
+
+  // Classic map ignores SHADOWS_ENABLED cleanly (0 shadow layers, identical draw calls)
+  renderer.setMap('classic');
+  renderer.setShadowsEnabled(false);
+  layersAttached.length = 0;
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  const classicOffCalls = canvas._stats.drawCalls;
+  assert.deepEqual(layersAttached, []);
+
+  renderer.setShadowsEnabled(true);
+  layersAttached.length = 0;
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(canvas._stats.drawCalls, classicOffCalls);
+  assert.deepEqual(layersAttached, []);
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(fbosDeleted, fbosCreated);
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T21: 03 Normal Map & PBR material bands, mesh tangents, Sobel linear RGBA8 maps & toggle lifecycle', () => {
+  // 1) Material roughness & metallic bands strictly match spec
+  for (const k of ['soil', 'dryGrass', 'gravel', 'asphalt']) {
+    const p = PBR_MATERIAL_PROFILES[k];
+    assert.ok(p.roughnessMin >= 0.80 && p.roughnessMax <= 0.98, `${k} matte band`);
+    assert.equal(p.metallic, 0.0);
+  }
+  for (const k of ['rock', 'concrete', 'roof']) {
+    const p = PBR_MATERIAL_PROFILES[k];
+    assert.ok(p.roughnessMin >= 0.65 && p.roughnessMax <= 0.90, `${k} medium-matte band`);
+  }
+  assert.ok(PBR_MATERIAL_PROFILES.uavComposite.roughnessMin >= 0.30 && PBR_MATERIAL_PROFILES.uavComposite.roughnessMax <= 0.50);
+  assert.ok(PBR_MATERIAL_PROFILES.uavComposite.metallic >= 0.0 && PBR_MATERIAL_PROFILES.uavComposite.metallic <= 0.10);
+  assert.ok(PBR_MATERIAL_PROFILES.uavMetal.roughnessMin >= 0.25 && PBR_MATERIAL_PROFILES.uavMetal.roughnessMax <= 0.45);
+  assert.ok(PBR_MATERIAL_PROFILES.uavMetal.metallic >= 0.80 && PBR_MATERIAL_PROFILES.uavMetal.metallic <= 1.0);
+  assert.ok(PBR_MATERIAL_PROFILES.glass.roughnessMin >= 0.05 && PBR_MATERIAL_PROFILES.glass.roughnessMax <= 0.15);
+
+  // 2) Smoothness alpha -> linear roughness conversion
+  assert.equal(smoothnessAlphaToRoughness(255), 0);
+  assert.equal(smoothnessAlphaToRoughness(0), 1);
+  assert.ok(Math.abs(smoothnessAlphaToRoughness(128) - (1 - 128 / 255)) < 1e-6);
+
+  // 3) Mesh tangents: standard UV quad + degenerate constant UV fallback + existing tangent preservation
+  const quad = {
+    vCount: 4,
+    pos: [0, 0, 0,  1, 0, 0,  1, 0, 1,  0, 0, 1],
+    norm: [0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0],
+    uv: [0, 0,  1, 0,  1, 1,  0, 1],
+    idx: [0, 2, 1,  0, 3, 2],
+  };
+  const tQuad = computeMeshTangents(quad);
+  assert.equal(tQuad.length, 16);
+  for (let i = 0; i < 4; i++) {
+    const tx = tQuad[i * 4], ty = tQuad[i * 4 + 1], tz = tQuad[i * 4 + 2], tw = tQuad[i * 4 + 3];
+    assert.ok(Math.abs(Math.hypot(tx, ty, tz) - 1) < 1e-5);
+    assert.ok(Math.abs(ty) < 1e-5, 'Tangent must be orthogonal to +Y normal');
+    assert.ok(Math.abs(tx - 1) < 1e-5, 'Tangent must align with +U (+X)');
+    assert.ok(tw === 1 || tw === -1);
+  }
+  const degen = {
+    vCount: 3,
+    pos: [0, 0, 0,  1, 0, 0,  0, 1, 0],
+    norm: [0, 0, 1,  0, 0, 1,  0, 0, 1],
+    uv: [0, 0,  0, 0,  0, 0],
+    idx: [0, 1, 2],
+  };
+  const tDegen = computeMeshTangents(degen);
+  for (let i = 0; i < 3; i++) {
+    assert.ok(Math.abs(Math.hypot(tDegen[i * 4], tDegen[i * 4 + 1], tDegen[i * 4 + 2]) - 1) < 1e-5);
+    assert.ok(Math.abs(tDegen[i * 4 + 2]) < 1e-5, 'Fallback tangent orthogonal to +Z normal');
+  }
+  const prebuilt = new Float32Array(12).fill(0.5);
+  assert.equal(computeMeshTangents({ ...degen, tangents: prebuilt }), prebuilt);
+
+  // 4) Procedural Sobel normal+roughness maps stay strictly linear, unit-length, relieved & in-band
+  const kinds = ['soil', 'dryGrass', 'gravel', 'drainStone', 'rock', 'concrete', 'roof', 'woodDoor', 'uavComposite'];
+  for (const kind of kinds) {
+    const alb = generateTileableAlbedoPixels(kind, 32);
+    const nr = generateNormalRoughnessFromAlbedo(alb, 32, kind);
+    assert.equal(nr.length, 32 * 32 * 4);
+    const prof = PBR_MATERIAL_PROFILES[kind];
+    let tiltSum = 0;
+    for (let i = 0; i < 32 * 32; i++) {
+      const o = i * 4;
+      const nx = (nr[o] / 255) * 2 - 1;
+      const ny = (nr[o + 1] / 255) * 2 - 1;
+      const nz = (nr[o + 2] / 255) * 2 - 1;
+      const r = nr[o + 3] / 255;
+      assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 0.04, `${kind} unit normal`);
+      assert.ok(nz > 0.05, `${kind} positive Z hemisphere normal`);
+      assert.ok(r >= prof.roughnessMin - 0.01 && r <= prof.roughnessMax + 0.01, `${kind} roughness ${r} in [${prof.roughnessMin},${prof.roughnessMax}]`);
+      tiltSum += Math.hypot(nx, ny);
+    }
+    assert.ok(tiltSum / (32 * 32) > 0.02, `${kind} must exhibit non-flat Sobel relief`);
+  }
+
+  // 5) Renderer linear RGBA8 upload, PBR_NORMAL_ENABLED toggle, classic invariance & full GL disposal
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const gl = canvas.getContext('webgl2');
+  const RGBA8 = 0x8058;
+  gl.RGBA8 = RGBA8;
+  const internalFormats = [];
+  const origTexImage2D = gl.texImage2D.bind(gl);
+  gl.texImage2D = (...args) => {
+    if (args.length >= 3) internalFormats.push(args[2]);
+    return origTexImage2D(...args);
+  };
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.ok(internalFormats.filter(f => f === RGBA8).length >= 9, 'Expected 9 linear RGBA8 normal+roughness textures');
+  assert.equal(renderer.getPbrNormalEnabled(), true);
+  assert.equal(renderer.getMetrics().pbrNormalEnabled, true);
+
+  renderer.setMap('modern');
+  renderer.setPbrNormalEnabled(false);
+  assert.equal(renderer.getPbrNormalEnabled(), false);
+  assert.equal(renderer.getMetrics().pbrNormalEnabled, false);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  renderer.setPbrNormalEnabled(true);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  // Classic map ignores PBR_NORMAL_ENABLED cleanly
+  renderer.setMap('classic');
+  renderer.setPbrNormalEnabled(false);
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  const classicOff = canvas._stats.drawCalls;
+  renderer.setPbrNormalEnabled(true);
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(canvas._stats.drawCalls, classicOff);
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T22: 04 Subsurface Scattering rib/spar thinness mask, self-shadow offset config, SSS_ENABLED toggle & clean GL disposal', () => {
+  assert.ok(DEFAULT_SSS_CONFIG.intensity > 0 && DEFAULT_SSS_CONFIG.intensity <= 1.5);
+  assert.ok(DEFAULT_SSS_CONFIG.offsetM >= 0.08 && DEFAULT_SSS_CONFIG.offsetM <= 0.16);
+
+  // 1) Wing thinness mask: leading-edge D-box, main spar (cNorm=0.34 -> z=-0.025) & root are 0.0; ribs ~0.30-0.35; bay center ~1.0
+  assert.equal(computeWingThinness(0.30, -0.105, false), 0.0, 'Leading edge must be opaque');
+  assert.ok(computeWingThinness(0.30, -0.025, false) < 0.02, 'Main carbon spar must be opaque');
+  assert.equal(computeWingThinness(0.03, 0.04, false), 0.0, 'Fuselage root must be opaque');
+  const bayCenter = computeWingThinness(0.3325, 0.04, false); // 3.5 * 0.095 -> mid-bay
+  const ribLine = computeWingThinness(0.285, 0.04, false);    // 3.0 * 0.095 -> on rib
+  assert.ok(bayCenter >= 0.90 && bayCenter <= 1.0, `Expected bay center thinness ~1.0, got ${bayCenter}`);
+  assert.ok(ribLine >= 0.25 && ribLine <= 0.40, `Expected rib thinness 0.25..0.40, got ${ribLine}`);
+
+  // 2) V-tail thinness mask
+  assert.equal(computeWingThinness(0.13, -0.062, true), 0.0, 'V-tail leading edge must be opaque');
+  const tailBay = computeWingThinness(0.1625, -0.015, true); // 2.5 * 0.065 -> mid-bay
+  const tailRib = computeWingThinness(0.13, -0.015, true);   // 2.0 * 0.065 -> on rib
+  assert.ok(tailBay >= 0.90 && tailBay <= 1.0, `Expected tail bay ~1.0, got ${tailBay}`);
+  assert.ok(tailRib >= 0.25 && tailRib <= 0.40, `Expected tail rib 0.25..0.40, got ${tailRib}`);
+
+  // 3) Shader contains exact SSS backlit/two-sided logic & self-shadow offset
+  assert.ok(FRAGMENT_SHADER_SRC.includes('uSssEnabled'));
+  assert.ok(FRAGMENT_SHADER_SRC.includes('uSssOffsetM'));
+  assert.ok(FRAGMENT_SHADER_SRC.includes('gl_FrontFacing'));
+  assert.ok(FRAGMENT_SHADER_SRC.includes('pow(karsi, 6.0)'));
+
+  // 4) Runtime toggle, config clamping, classic invariance & full GL disposal
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.equal(renderer.getSssEnabled(), true);
+  assert.equal(renderer.getMetrics().sssEnabled, true);
+  assert.equal(renderer.setSssConfig({ intensity: 99, offsetM: 0.001 }).intensity, 2.5);
+  assert.equal(renderer.getSssConfig().offsetM, 0.04);
+  renderer.setSssConfig({ intensity: DEFAULT_SSS_CONFIG.intensity, offsetM: DEFAULT_SSS_CONFIG.offsetM });
+
+  renderer.setMap('modern');
+  renderer.setSssEnabled(false);
+  assert.equal(renderer.getSssEnabled(), false);
+  assert.equal(renderer.getMetrics().sssEnabled, false);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  renderer.setSssEnabled(true);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  renderer.setMap('classic');
+  renderer.setSssEnabled(false);
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  const classicOff = canvas._stats.drawCalls;
+  renderer.setSssEnabled(true);
+  canvas._stats.drawCalls = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(canvas._stats.drawCalls, classicOff);
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+
+test('T23: 05 Planar Reflection pond clearance, mirrored camera, Beer-Lambert absorption, RGBA16F FBO lifecycle & toggle', () => {
+  // 1) Pond stays well clear of runway (|x|<=9, |z|<=120) and AIRFIELD_BUILDINGS (x=69.5..105.5, z=-46..-34)
+  assert.ok(WATER_POND_SPEC.centerX - WATER_POND_SPEC.radiusX * 1.15 > 9.0, 'Pond west bank must clear runway');
+  assert.ok(WATER_POND_SPEC.centerX + WATER_POND_SPEC.radiusX * 1.15 < 69.5, 'Pond east bank must clear buildings');
+  assert.ok(WATER_POND_SPEC.centerZ - WATER_POND_SPEC.radiusZ * 1.15 > -34.0, 'Pond north bank must clear buildings');
+  assert.equal(computePondDepthM(WATER_POND_SPEC.centerX, WATER_POND_SPEC.centerZ), WATER_POND_SPEC.maxDepthM);
+  assert.equal(computePondDepthM(0, 0), 0.0);
+  assert.ok(computePondNormRadius(WATER_POND_SPEC.centerX, WATER_POND_SPEC.centerZ) < 0.01);
+
+  // 2) Mirrored reflection camera flips Y around waterHeight and inverts pitch
+  const refl = computePlanarReflectionCamera([35, 3.0, 28], [43, 1.0, 12], [0, 1, 0], 0.0);
+  assert.deepEqual(refl.eye, [35, -3.0, 28]);
+  assert.deepEqual(refl.target, [43, -1.0, 12]);
+  assert.deepEqual(refl.up, [0, 1, 0]);
+  const mainView = mat4LookAt([35, 3.0, 28], [43, 1.0, 12], [0, 1, 0]);
+  const reflView = mat4LookAt(refl.eye, refl.target, refl.up);
+  assert.ok(Math.abs(mat4Det3(reflView) - 1) < 1e-4, 'Reflection view matrix must preserve det=+1');
+  const proj = mat4Perspective((54 * Math.PI) / 180, 16 / 9, 0.15, 2500);
+  const mainP = transformPointMat4(mat4Multiply(proj, mainView), [43, 0, 16]);
+  const reflP = transformPointMat4(mat4Multiply(proj, reflView), [43, 0, 16]);
+  assert.ok(Math.abs(mainP[0] - reflP[0]) < 1e-4, 'Water-plane point X NDC must match');
+  assert.ok(Math.abs(mainP[1] + reflP[1]) < 1e-4, 'Water-plane point Y NDC must mirror across horizon');
+
+  // 3) Depth linearization & Beer-Lambert absorption (red absorbed fastest)
+  assert.ok(Math.abs(linearizeDepthJs(0.0, 0.15, 2500) - 0.15) < 1e-4);
+  assert.ok(Math.abs(linearizeDepthJs(1.0, 0.15, 2500) - 2500) < 1.0);
+  const [tr, tg, tb] = computeWaterAbsorption(2.0);
+  assert.ok(tr < tg && tg < tb, `Expected red < green < blue transmission, got ${[tr, tg, tb]}`);
+
+  // 4) Shader contract checks
+  assert.ok(WATER_SHADER_SRC.includes('0.018') && WATER_SHADER_SRC.includes('0.038'));
+  assert.ok(WATER_SHADER_SRC.includes('0.62') && WATER_SHADER_SRC.includes('0.21') && WATER_SHADER_SRC.includes('0.20'));
+  assert.ok(WATER_SHADER_SRC.includes('0.14 + 0.86'));
+  assert.ok(VERTEX_SHADER_SRC.includes('uClipPlane') && GROUND_VERTEX_SHADER_SRC.includes('uClipPlane'));
+  assert.ok(SCENE_BLIT_FRAGMENT_SHADER_SRC.includes('gl_FragDepth'));
+
+  // 5) Full RGBA16F WebGL2 FBO mock lifecycle, resize rebuild, toggle & clean disposal
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  const clipPlanesSeen = [];
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.COLOR_ATTACHMENT0 = 0x8CE0;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
+  gl.RGBA16F = 0x881A;
+  gl.RGBA8 = 0x8058;
+  gl.HALF_FLOAT = 0x140B;
+  gl.NEAREST = 0x2600;
+  gl.LINEAR = 0x2601;
+  gl.ALWAYS = 0x0207;
+  gl.LEQUAL = 0x0203;
+  gl.getExtension = (ext) => (ext === 'EXT_color_buffer_float' ? {} : null);
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.framebufferTexture2D = () => {};
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+  const origUniform4fv = gl.uniform4fv.bind(gl);
+  gl.uniform4fv = (loc, val) => {
+    if (loc?.name === 'uClipPlane' && val) clipPlanesSeen.push(Array.from(val));
+    return origUniform4fv(loc, val);
+  };
+
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.equal(renderer._hasWaterFbos, true);
+  assert.equal(renderer.getMetrics().reflectionFormat, 'RGBA16F');
+  assert.equal(renderer.getPlanarReflectionEnabled(), true);
+  assert.equal(renderer.getPondEnabled(), true);
+
+  // Modern map with camera above water runs reflection pass (uClipPlane.y === 1)
+  renderer.setMap('modern');
+  renderer.setDebugCamera({ eye: [34.5, 2.0, 29.0], target: [43.5, 0.35, 10.5], fovDeg: 54 });
+  clipPlanesSeen.length = 0;
+  renderer.render(makeSampleSimState({ pose: { north: -12, east: 43, up: 1.65, webglPos: [43, 1.65, 12] } }), 1 / 60);
+  assert.ok(clipPlanesSeen.some(p => p[1] === 1), 'Reflection pass must set upward clip plane');
+
+  // Turning PLANAR_REFLECTION_ENABLED OFF skips reflection pass
+  renderer.setPlanarReflectionEnabled(false);
+  clipPlanesSeen.length = 0;
+  renderer.render(makeSampleSimState({ pose: { north: -12, east: 43, up: 1.65, webglPos: [43, 1.65, 12] } }), 1 / 60);
+  assert.equal(clipPlanesSeen.some(p => p[1] === 1), false, 'OFF mode must not run reflection clip pass');
+
+  // Changing resolutionScale rebuilds FBOs cleanly
+  renderer.setPlanarReflectionEnabled(true);
+  const cfg = renderer.setPlanarReflectionConfig({ resolutionScale: 0.5 });
+  assert.equal(cfg.resolutionScale, 0.5);
+  assert.deepEqual(renderer.getMetrics().reflectionResolution, [512, 320]);
+
+  // Classic map ignores planar reflection
+  renderer.setMap('classic');
+  clipPlanesSeen.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(clipPlanesSeen.some(p => p[1] === 1), false);
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(fbosDeleted, fbosCreated, 'All water FBOs must be deleted on dispose');
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T24: 06 Water Caustics Voronoi web, Snell /1.33 projection, upward/depth/energy rules, auto-disable & toggle', () => {
+  assert.equal(DEFAULT_CAUSTICS_CONFIG.ior, 1.33);
+  assert.equal(DEFAULT_CAUSTICS_CONFIG.depthAtten, 0.35);
+  assert.equal(DEFAULT_CAUSTICS_CONFIG.directDimFactor, 0.75);
+
+  // 1) Animated dual-layer Voronoi edge web: bright thin filaments, dark troughs, evolves over time
+  let maxVal = -Infinity;
+  let minVal = Infinity;
+  let diffSum = 0;
+  let count = 0;
+  for (let gz = 0; gz < 20; gz++) {
+    for (let gx = 0; gx < 20; gx++) {
+      const wx = 38.0 + gx * 0.23;
+      const wz = 12.0 + gz * 0.23;
+      const p1 = computeCausticsPattern(wx, wz, 1.2);
+      const p2 = computeCausticsPattern(wx, wz, 3.5);
+      if (p1 > maxVal) maxVal = p1;
+      if (p1 < minVal) minVal = p1;
+      diffSum += Math.abs(p2 - p1);
+      count++;
+    }
+  }
+  assert.ok(maxVal > 0.45, `Expected bright caustic filament peak > 0.45, got ${maxVal}`);
+  assert.ok(minVal < 0.05, `Expected dark caustic trough < 0.05, got ${minVal}`);
+  assert.ok(diffSum / count > 0.02, 'Caustic web must animate over time');
+
+  // 2) Refracted sun projection (horizontal component / 1.33)
+  const sunDir = [0.46, 0.58, -0.67];
+  const p0 = computeRefractedCausticProjection([43, 0.0, 16], sunDir, 0.0);
+  const p2 = computeRefractedCausticProjection([43, -2.0, 16], sunDir, 0.0);
+  assert.equal(p0.depth, 0.0);
+  assert.equal(p0.projX, 43.0);
+  assert.equal(p0.projZ, 16.0);
+  assert.ok(p2.projX > 43.0 && p2.projZ < 16.0, 'Refracted projection must shift along sunDir.xz / 1.33');
+  const lenS = Math.hypot(...sunDir);
+  const expectedRx = (sunDir[0] / lenS) / 1.33;
+  const expectedRz = (sunDir[2] / lenS) / 1.33;
+  const expectedRy = Math.sqrt(Math.max(1 - expectedRx * expectedRx - expectedRz * expectedRz, 0.16));
+  assert.ok(Math.abs((p2.projX - 43.0) - expectedRx * (2.0 / expectedRy)) < 1e-6);
+  assert.ok(Math.abs((p2.projZ - 16.0) - expectedRz * (2.0 / expectedRy)) < 1e-6);
+
+  // 3) Upward mask, depth attenuation exp(-d*0.35), shadow extinguishing & 25% energy conservation
+  const above = computeUnderwaterCausticFactor([43, 0.2, 16], [0, 1, 0], sunDir, 1.5, 0.0, 1.0);
+  assert.equal(above.factor, 0);
+  assert.equal(above.directScale, 1.0);
+
+  const downFace = computeUnderwaterCausticFactor([43, -0.8, 16], [0, -1, 0], sunDir, 1.5, 0.0, 1.0);
+  assert.equal(downFace.factor, 0);
+
+  const shadowed = computeUnderwaterCausticFactor([43, -0.8, 16], [0, 1, 0], sunDir, 1.5, 0.0, 0.0);
+  assert.equal(shadowed.factor, 0);
+
+  const d05 = computeUnderwaterCausticFactor([43, -0.5, 16], [0, 1, 0], sunDir, 1.5, 0.0, 1.0);
+  const d20 = computeUnderwaterCausticFactor([43, -2.0, 16], [0, 1, 0], sunDir, 1.5, 0.0, 1.0);
+  assert.ok(Math.abs(d05.directScale - 0.75) < 1e-6, 'Underwater direct sun must dim by 25%');
+  assert.ok(Math.abs(d20.depthFade / d05.depthFade - Math.exp(-1.5 * 0.35)) < 1e-6);
+
+  // 4) GLSL shader source contract verification
+  for (const [label, src] of [['FRAGMENT', FRAGMENT_SHADER_SRC], ['GROUND', GROUND_SHADER_SRC]]) {
+    assert.ok(src.includes('uCausticsEnabled'), `${label} shader must declare uCausticsEnabled`);
+    assert.ok(src.includes('(d2 - d1) * 1.35'), `${label} shader must use Voronoi d2-d1 * 1.35 edge formula`);
+    assert.ok(src.includes('7.0'), `${label} shader must use pow(..., 7.0) sharpness`);
+    assert.ok(src.includes('/ 1.33'), `${label} shader must refract horizontal sun direction by 1.33`);
+    assert.ok(src.includes('* 0.35'), `${label} shader must attenuate with exp(-depth * 0.35)`);
+    assert.ok(src.includes('0.75'), `${label} shader must dim direct underwater sun by 25%`);
+    assert.ok(src.includes('2.2'), `${label} shader must include a * b * 2.2 cross-term`);
+  }
+
+  // 5) Runtime toggle, pond-disabled auto-disable, classic/simple auto-disable & clean GL disposal
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const gl = canvas.getContext('webgl2');
+  const causticUniforms = [];
+  const origUniform1f = gl.uniform1f.bind(gl);
+  gl.uniform1f = (loc, val) => {
+    if (loc?.name === 'uCausticsEnabled') causticUniforms.push(val);
+    return origUniform1f(loc, val);
+  };
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+
+  assert.equal(renderer.getCausticsEnabled(), true);
+  assert.equal(renderer.setCausticsConfig({ intensity: 99 }).intensity, 4.0);
+  assert.equal(renderer.setCausticsConfig({ intensity: DEFAULT_CAUSTICS_CONFIG.intensity }).intensity, DEFAULT_CAUSTICS_CONFIG.intensity);
+
+  // Modern with pond ON -> caustics active
+  renderer.setMap('modern');
+  renderer.setPondEnabled(true);
+  assert.equal(renderer.getMetrics().causticsActive, true);
+  causticUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(causticUniforms.length > 0 && causticUniforms.every(v => v === 1.0));
+
+  // Modern with pond OFF -> automatically disabled
+  renderer.setPondEnabled(false);
+  assert.equal(renderer.getMetrics().causticsActive, false);
+  causticUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(causticUniforms.length > 0 && causticUniforms.every(v => v === 0.0));
+
+  // Explicit toggle OFF while pond ON -> disabled
+  renderer.setPondEnabled(true);
+  renderer.setCausticsEnabled(false);
+  assert.equal(renderer.getMetrics().causticsActive, false);
+  causticUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(causticUniforms.length > 0 && causticUniforms.every(v => v === 0.0));
+
+  // Simple graphics -> automatically disabled
+  renderer.setCausticsEnabled(true);
+  renderer.setGraphicsQuality('simple');
+  assert.equal(renderer.getMetrics().causticsActive, false);
+  causticUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(causticUniforms.length > 0 && causticUniforms.every(v => v === 0.0));
+
+  // Classic map -> automatically disabled
+  renderer.setGraphicsQuality('advanced');
+  renderer.setMap('classic');
+  assert.equal(renderer.getMetrics().causticsActive, false);
+  causticUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(causticUniforms.length > 0 && causticUniforms.every(v => v === 0.0));
+
+  // Marmara map -> active
+  renderer.setMap('marmara_kulliye');
+  assert.equal(renderer.getMetrics().causticsActive, true);
+  causticUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(causticUniforms.length > 0 && causticUniforms.every(v => v === 1.0));
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T25: 07 Volumetric Fog shared GLSL chunk, height/zone/phase/IGN/wake/reflection math, step/halfRes config & toggle', () => {
+  // 1) Shared GLSL include chunk is interpolated into ALL FOUR shaders
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('InterleavedGradientNoise'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('0.32 + 1.5'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('7.0'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('vec3(0.15, 0.17, 0.23)'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('uFogMaxDist'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('uFogBaseY'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('uVolFogIsReflection'));
+  assert.ok(VOLUMETRIC_FOG_GLSL_CHUNK.includes('uFogWakePts'));
+  for (const [name, src] of [
+    ['FRAGMENT', FRAGMENT_SHADER_SRC],
+    ['GROUND', GROUND_SHADER_SRC],
+    ['WATER', WATER_SHADER_SRC],
+    ['SKY', SKY_SHADER_SRC],
+  ]) {
+    assert.ok(src.includes('evalVolumetricFog('), `${name} shader must call evalVolumetricFog`);
+    assert.ok(src.includes('InterleavedGradientNoise('), `${name} shader must include shared IGN chunk`);
+  }
+
+  // 2) Phase function (forward scatter, sun color only)
+  const pBack = computeVolumetricFogPhase([0, 0, 1], [0, 0, -1]);
+  const pMid = computeVolumetricFogPhase([1, 0, 0], [0, 0, -1]);
+  const pFwd = computeVolumetricFogPhase([0, 0, -1], [0, 0, -1]);
+  assert.ok(Math.abs(pBack - 0.32) < 1e-6);
+  assert.ok(Math.abs(pMid - 0.32) < 1e-6);
+  assert.ok(Math.abs(pFwd - 1.82) < 1e-6);
+
+  // 3) InterleavedGradientNoise dithering
+  const ignSamples = new Set();
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) {
+      const v = interleavedGradientNoiseJs(x, y);
+      assert.ok(v >= 0 && v < 1);
+      ignSamples.add(v.toFixed(4));
+    }
+  }
+  assert.ok(ignSamples.size >= 12, 'IGN must vary across pixels to suppress banding');
+
+  // 4) Reflection ray start at water-plane intersection
+  assert.equal(computeReflectionRayStartT([35, -3.0, 28], [0, 0.5, -0.866], 0.0), 6.0);
+  assert.equal(computeReflectionRayStartT([35, 3.0, 28], [0, -0.5, -0.866], 0.0), 0.0);
+  assert.equal(computeReflectionRayStartT([35, -3.0, 28], [0, -0.2, -0.9], 0.0), Infinity);
+
+  // 5) Height decay, regional density ratio (~10x zone vs runway head), wake clearing
+  const dLow = computeVolumetricFogDensity([48, 0.0, -14], DEFAULT_VOLUMETRIC_FOG_CONFIG, [], 2.0, 'modern');
+  const dHigh = computeVolumetricFogDensity([48, 35.0, -14], DEFAULT_VOLUMETRIC_FOG_CONFIG, [], 2.0, 'modern');
+  const dRunwayHead = computeVolumetricFogDensity([0, 0.0, 110], DEFAULT_VOLUMETRIC_FOG_CONFIG, [], 2.0, 'modern');
+  assert.ok(dLow > 0.008, `Expected dense fog in valley/pond zone, got ${dLow}`);
+  assert.ok(dHigh < dLow * 0.01, 'High-altitude fog must fade out for clear flight visibility');
+  assert.ok(dRunwayHead < dLow * 0.25, `Runway head must stay near 0.1x outside scale (${dRunwayHead} vs ${dLow})`);
+
+  const wakePts = [[43, 1.5, 12], [43, 1.5, 13.5], [43, 1.5, 15.0], [43, 1.5, 16.5], [43, 1.5, 18.0], [43, 1.5, 19.5]];
+  assert.ok(computeWakeClearFactor([43, 1.5, 12.2], wakePts) < 0.35, 'Wake center must clear fog');
+  assert.equal(computeWakeClearFactor([60, 1.5, 12.2], wakePts), 1.0, 'Far from wake must be unchanged');
+
+  // 6) Discrete step snapping (16 / 24 / 30)
+  assert.equal(snapVolumetricFogSteps(18), 16);
+  assert.equal(snapVolumetricFogSteps(22), 24);
+  assert.equal(snapVolumetricFogSteps(29), 30);
+
+  // 7) Runtime renderer toggle, step config, halfRes (HUD stays full-DPR), classic/simple auto-disable & clean GL disposal
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const gl = canvas.getContext('webgl2');
+  const fogUniforms = [];
+  const origUniform1f = gl.uniform1f.bind(gl);
+  gl.uniform1f = (loc, val) => {
+    if (loc?.name === 'uVolFogEnabled') fogUniforms.push(val);
+    return origUniform1f(loc, val);
+  };
+  gl.uniform1i = () => {};
+  gl.uniform2f = () => {};
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+
+  assert.equal(renderer.getVolumetricFogEnabled(), true);
+  assert.equal(renderer.getVolumetricFogConfig().steps, 30);
+  assert.equal(renderer.getVolumetricFogConfig().maxDist, 170.0);
+  assert.equal(renderer.setVolumetricFogConfig({ steps: 18 }).steps, 16);
+  assert.equal(renderer.setVolumetricFogConfig({ steps: 24 }).steps, 24);
+  assert.equal(renderer.setVolumetricFogConfig({ steps: 30 }).steps, 30);
+
+  // halfRes halves WebGL buffer while HUD stays full resolution
+  renderer.setVolumetricFogConfig({ halfRes: true });
+  assert.equal(renderer.getMetrics().glWidth, 512);
+  assert.equal(renderer.getMetrics().glHeight, 320);
+  assert.equal(renderer.getMetrics().hudWidth, 1024);
+  assert.equal(renderer.getMetrics().hudHeight, 640);
+  renderer.setVolumetricFogConfig({ halfRes: false });
+  assert.equal(renderer.getMetrics().glWidth, 1024);
+  assert.equal(renderer.getMetrics().glHeight, 640);
+
+  // Modern ON -> uploaded 1.0
+  renderer.setMap('modern');
+  assert.equal(renderer.getMetrics().volumetricFogActive, true);
+  fogUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(fogUniforms.length > 0 && fogUniforms.every(v => v === 1.0));
+
+  // Modern OFF -> uploaded 0.0
+  renderer.setVolumetricFogEnabled(false);
+  assert.equal(renderer.getMetrics().volumetricFogActive, false);
+  fogUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(fogUniforms.length > 0 && fogUniforms.every(v => v === 0.0));
+
+  // Classic & simple auto-disable
+  renderer.setVolumetricFogEnabled(true);
+  renderer.setMap('classic');
+  assert.equal(renderer.getMetrics().volumetricFogActive, false);
+  fogUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(fogUniforms.length > 0 && fogUniforms.every(v => v === 0.0));
+
+  renderer.setMap('modern');
+  renderer.setGraphicsQuality('simple');
+  assert.equal(renderer.getMetrics().volumetricFogActive, false);
+  fogUniforms.length = 0;
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(fogUniforms.length > 0 && fogUniforms.every(v => v === 0.0));
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T26: 08 Emissive Bloom RGBA16F HDR pipeline, soft-knee bright-pass, color-preserving ACES, flare HDR colors & toggles', () => {
+  assert.equal(DEFAULT_BLOOM_CONFIG.threshold, 1.1);
+  assert.equal(DEFAULT_BLOOM_CONFIG.intensity, 1.4);
+  assert.equal(DEFAULT_BLOOM_CONFIG.spread, 0.7);
+  assert.equal(FLARE_HDR_COLORS.particleCount, 76);
+
+  // 1) Soft-knee bright-pass: sky/asphalt/stone (<= 0.99) strictly zero; HDR (>1.1) preserved with hue
+  assert.deepEqual(evalBloomBrightPassJs([0.85, 0.88, 0.95]), [0, 0, 0]);
+  assert.deepEqual(evalBloomBrightPassJs([0.99, 0.99, 0.99]), [0, 0, 0]);
+  const knee = evalBloomBrightPassJs([1.1, 0.2, 0.1]);
+  assert.ok(knee[0] > 0 && knee[0] < 0.1, `Expected gentle soft-knee onset, got ${knee[0]}`);
+  const hot = evalBloomBrightPassJs([5.2, 0.28, 0.16]);
+  assert.ok(hot[0] > 3.8 && hot[0] > hot[1] * 10);
+
+  // 2) Color-preserving ACES Filmic: flame core stays golden-yellow; red/green stay vivid (not flat white)
+  const coreSrgb = linearToSrgbJs(toneMapHdrColorPreservingJs(FLARE_HDR_COLORS.core));
+  assert.ok(coreSrgb[0] > coreSrgb[1] && coreSrgb[1] > coreSrgb[2] && coreSrgb[2] < 0.72, `Flame core must stay golden-yellow, got ${coreSrgb}`);
+  const redSrgb = linearToSrgbJs(toneMapHdrColorPreservingJs([5.2, 0.28, 0.16]));
+  assert.ok(redSrgb[0] > 0.90 && redSrgb[1] < 0.50, `Red nav light must stay vivid red, got ${redSrgb}`);
+  const greenSrgb = linearToSrgbJs(toneMapHdrColorPreservingJs([0.22, 4.8, 0.55]));
+  assert.ok(greenSrgb[1] > 0.90 && greenSrgb[0] < 0.45, `Green nav light must stay vivid green, got ${greenSrgb}`);
+
+  // 3) Double-flash strobe & flickering orange flare point light
+  assert.equal(computeAircraftStrobeIntensity(4.20), 1.0);
+  assert.equal(computeAircraftStrobeIntensity(4.60), 0.0);
+  assert.equal(computeFlarePointLight([0, 1, 0], [0, 1, 0], 1.0, false).active, false);
+  const pl = computeFlarePointLight([0, 1, 0], [0, 1, 0], 1.0, true);
+  assert.ok(pl.active && pl.color[0] > pl.color[1] && pl.color[1] > pl.color[2]);
+
+  // 4) Flare shader contract: exact HDR colors + gl_FragDepth heat-front sorting
+  assert.ok(FLARE_FRAGMENT_SHADER_SRC.includes('gl_FragDepth'));
+  assert.ok(FLARE_FRAGMENT_SHADER_SRC.includes('vec3(0.85, 0.075, 0.012)'));
+  assert.ok(FLARE_FRAGMENT_SHADER_SRC.includes('vec3(3.6, 0.95, 0.09)'));
+  assert.ok(FLARE_FRAGMENT_SHADER_SRC.includes('vec3(7.0, 3.1, 0.45)'));
+  assert.ok(HDR_COMPOSITE_FRAGMENT_SHADER_SRC.includes('pow(mapped, vec3(1.0 / 2.2))'));
+
+  // 5) Full RGBA16F mock WebGL2 HDR + 5-mip bloom lifecycle, defaults, toggles & 100% disposal
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.COLOR_ATTACHMENT0 = 0x8CE0;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
+  gl.RGBA16F = 0x881A;
+  gl.RGBA8 = 0x8058;
+  gl.HALF_FLOAT = 0x140B;
+  gl.NEAREST = 0x2600;
+  gl.LINEAR = 0x2601;
+  gl.ALWAYS = 0x0207;
+  gl.LEQUAL = 0x0203;
+  gl.uniform1i = () => {};
+  gl.uniform2f = () => {};
+  gl.getExtension = (ext) => (ext === 'EXT_color_buffer_float' ? {} : null);
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.framebufferTexture2D = () => {};
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  const m = renderer.getMetrics();
+  assert.equal(m.hasHdrFbos, true);
+  assert.equal(m.hdrFormat, 'RGBA16F');
+  assert.equal(m.bloomMipFormat, 'RGBA16F');
+  assert.equal(m.bloomMipCount, 5);
+  assert.equal(renderer.getBloomEnabled(), true);
+  assert.equal(renderer.getFlareTestEnabled(), false, 'Flare test must default OFF for realistic electric UAV');
+
+  renderer.setMap('modern');
+  renderer.setBloomEnabled(true);
+  renderer.setFlareTestEnabled(true);
+  renderer.render(makeSampleSimState({ pose: { north: 12, east: -7.5, up: 0.4, webglPos: [-7.5, 0.4, -12] } }), 1 / 60);
+
+  renderer.setBloomEnabled(false);
+  assert.equal(renderer.getMetrics().bloomActive, false);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  renderer.setFlareTestEnabled(false);
+  renderer.setBloomEnabled(true);
+  renderer.setMap('classic');
+  assert.equal(renderer.getMetrics().bloomActive, false);
+  renderer.render(makeSampleSimState(), 1 / 60);
+
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(fbosDeleted, fbosCreated, 'All HDR/Bloom/Water FBOs must be deleted on dispose');
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T27: 09-11 RTE Külliyesi MapRegistry, bilinear terrain, spatial-hash courtyard collision, modular facade GLSL & toggles', () => {
+  assert.equal(resolveMapId('DEFAULT'), 'modern');
+  assert.equal(resolveMapId('RTE_KULLIYESI'), 'rte_kulliyesi');
+  assert.equal(resolveMapId('rte_kulliyesi'), 'rte_kulliyesi');
+  assert.equal(resolveMapId('unknown_map'), null);
+  assert.equal(MapRegistry.DEFAULT, 'modern');
+  assert.equal(MapRegistry.RTE_KULLIYESI, 'rte_kulliyesi');
+  assert.equal(AIRFIELD_MAPS.rte_kulliyesi.mapStyle, 4);
+  assert.ok(RTE_TIME_OF_DAY_PRESETS.noon && RTE_TIME_OF_DAY_PRESETS.golden && RTE_TIME_OF_DAY_PRESETS.dusk);
+
+  // Zero forbidden GL4/DXSL tokens in RTE shaders
+  for (const s of [RTE_VERTEX_SHADER_SRC, RTE_FRAGMENT_SHADER_SRC]) {
+    assert.ok(s.startsWith('#version 300 es'));
+    assert.ok(!/layout\s*\(\s*binding|image2D|glMultiDraw|saturate\s*\(|lerp\s*\(/.test(s));
+  }
+
+  // Exact bilinear height sampling
+  const meta = {
+    gridWidth: 2,
+    gridHeight: 2,
+    boundsLocalM: { xMin: 0, xMax: 10, zMin: 0, zMax: 10 },
+  };
+  const hm = new Float32Array([0, 10, 20, 30]);
+  assert.ok(Math.abs(sampleRteTerrainHeight(meta, hm, 5, 5) - 15) < 1e-6);
+  assert.ok(Math.abs(sampleRteTerrainHeight(meta, hm, 2.5, 7.5) - 17.5) < 1e-6);
+
+  // Spatial-hash courtyard hole miss vs wing hit vs above-roof miss
+  const colliders = {
+    cellSizeM: 32,
+    buildings: [{
+      id: 'b1',
+      minX: -20, maxX: 20, minZ: -20, maxZ: 20, skirtY: -2, roofY: 18,
+      outer: [[-20, -20], [20, -20], [20, 20], [-20, 20]],
+      inners: [[[-8, -8], [-8, 8], [8, 8], [8, -8]]],
+    }],
+    grid: { '-1,-1': [0], '0,-1': [0], '-1,0': [0], '0,0': [0] },
+  };
+  assert.equal(checkRtePointCollision(colliders, 0, 5, 0), null, 'Courtyard hole must not collide');
+  assert.ok(checkRtePointCollision(colliders, 15, 5, 0) !== null, 'Solid wing must collide');
+  assert.equal(checkRtePointCollision(colliders, 15, 22, 0), null, 'Above roof must not collide');
+
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  assert.equal(renderer.setMap('RTE_KULLIYESI'), true);
+  assert.equal(renderer.getMap(), 'rte_kulliyesi');
+  assert.equal(renderer.getCampusPropsEnabled(), true);
+  assert.equal(renderer.getCampusLabelsEnabled(), false);
+  renderer.setCampusPropsEnabled(false);
+  renderer.setCampusLabelsEnabled(true);
+  assert.equal(renderer.setRteTimeOfDay('dusk'), true);
+  assert.equal(renderer.getRteTimeOfDay(), 'dusk');
+  assert.equal(renderer.setRteTimeOfDay('midnight_invalid'), false);
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.equal(canvas._stats.nonFiniteUniforms.length, 0);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T28: 12 RTE scale profile (near/far, CSM 520m lambda 0.80, fog 900m, planar skip, AABB frustum cull & perf overlay)', () => {
+  const defDepth = computeCameraDepthProfile('modern', 0.15, 2500);
+  assert.equal(defDepth.near, 0.15);
+  assert.equal(defDepth.far, 2500);
+  const rteDepth = computeCameraDepthProfile('RTE_KULLIYESI', 0.15, 2500);
+  assert.ok(rteDepth.near >= 0.25 && rteDepth.near <= 0.5);
+  assert.ok(rteDepth.far >= 5000 && rteDepth.far <= 8000);
+  assert.ok(RTE_SCALE_PROFILE.shadowMaxDistance >= 400 && RTE_SCALE_PROFILE.shadowMaxDistance <= 600);
+  assert.ok(Math.abs(RTE_SCALE_PROFILE.shadowSplitLambda - 0.80) < 1e-6);
+  assert.ok(RTE_SCALE_PROFILE.fogMaxDist >= 600 && RTE_SCALE_PROFILE.fogMaxDist <= 1200);
+
+  // Unit identity frustum (NDC [-1..1]^3)
+  const idVp = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  const planes = extractFrustumPlanes(idVp);
+  assert.equal(aabbIntersectsFrustum([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5], planes), true);
+  assert.equal(aabbIntersectsFrustum([2.0, 2.0, 0.0], [3.0, 3.0, 0.5], planes), false);
+
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  renderer.setMap('RTE_KULLIYESI');
+  renderer.setPerfOverlayEnabled(true);
+  assert.equal(renderer.getPerfOverlayEnabled(), true);
+  const mRte = renderer.getMetrics();
+  assert.equal(mRte.planarReflectionActive, false);
+  assert.equal(mRte.nearPlane, RTE_SCALE_PROFILE.near);
+  assert.equal(mRte.farPlane, RTE_SCALE_PROFILE.far);
+  assert.equal(mRte.activeShadowMaxDistance, RTE_SCALE_PROFILE.shadowMaxDistance);
+  assert.equal(mRte.activeFogMaxDist, RTE_SCALE_PROFILE.fogMaxDist);
+  renderer.render(makeSampleSimState(), 1 / 60);
+  assert.ok(hud._calls.some(c => c[0] === 'fillText' && String(c[1]).startsWith('PERF ·')));
+
+  // Presets A..E all return true
+  for (const p of ['A', 'B', 'C', 'D', 'E']) {
+    assert.equal(renderer.setRteCameraPreset(p), true, `Preset ${p}`);
+  }
+  // DEFAULT map remains completely unchanged
+  renderer.setMap('DEFAULT');
+  const mDef = renderer.getMetrics();
+  assert.equal(mDef.nearPlane, 0.15);
+  assert.equal(mDef.farPlane, 2500);
+  assert.equal(mDef.activeShadowMaxDistance, 180);
+  renderer.dispose();
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T29: Step 13 P0 fixes — single-pass effects, toggleable FXAA & removal of _resolveRteDrawState hack', async () => {
+  assert.equal(typeof VTailRenderer.prototype._resolveRteDrawState, 'undefined', 'Temporary _resolveRteDrawState shift hack must be removed');
+  assert.ok(FXAA_FRAGMENT_SHADER_SRC.startsWith('#version 300 es'));
+  assert.ok(!/layout\s*\(\s*binding|image2D|glMultiDraw|saturate\s*\(|lerp\s*\(/.test(FXAA_FRAGMENT_SHADER_SRC));
+
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.COLOR_ATTACHMENT0 = 0x8CE0;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
+  gl.RGBA16F = 0x881A;
+  gl.RGBA8 = 0x8058;
+  gl.HALF_FLOAT = 0x140B;
+  gl.NEAREST = 0x2600;
+  gl.LINEAR = 0x2601;
+  gl.ALWAYS = 0x0207;
+  gl.LEQUAL = 0x0203;
+  gl.uniform1i = () => {};
+  gl.uniform2f = () => {};
+  gl.getExtension = (ext) => (ext === 'EXT_color_buffer_float' ? {} : null);
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.framebufferTexture2D = () => {};
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+
+  let effectCalls = 0;
+  let scenarioCalls = 0;
+  let crashCalls = 0;
+  const origEffects = renderer._stepAndRenderEffects.bind(renderer);
+  const origScenario = renderer._renderScenarioObjects.bind(renderer);
+  const origCrash = renderer._drawCrashEffect.bind(renderer);
+  renderer._stepAndRenderEffects = (...args) => { effectCalls++; return origEffects(...args); };
+  renderer._renderScenarioObjects = (...args) => { scenarioCalls++; return origScenario(...args); };
+  renderer._drawCrashEffect = (...args) => { crashCalls++; return origCrash(...args); };
+
+  const crashedState = makeSampleSimState({
+    status: { crashed: true, impact: { kind: 'ground', north: 0, east: 0, up: 0 } },
+  });
+  renderer.setMap('modern');
+  renderer.setFxaaEnabled(true);
+  assert.equal(renderer.getFxaaEnabled(), true);
+  assert.equal(renderer.getMetrics().fxaaActive, true);
+  renderer.render(crashedState, 1 / 60);
+  assert.equal(effectCalls, 1, '_stepAndRenderEffects must run exactly once per frame');
+  assert.equal(scenarioCalls, 1, '_renderScenarioObjects must run exactly once per frame');
+  assert.equal(crashCalls, 1, '_drawCrashEffect must run exactly once per frame');
+
+  renderer.setFxaaEnabled(false);
+  assert.equal(renderer.getFxaaEnabled(), false);
+  assert.equal(renderer.getMetrics().fxaaActive, false);
+  effectCalls = 0; scenarioCalls = 0; crashCalls = 0;
+  renderer.render(crashedState, 1 / 60);
+  assert.equal(effectCalls, 1);
+  assert.equal(scenarioCalls, 1);
+  assert.equal(crashCalls, 1);
+
+  // Verify resize() recreates _tonemappedFbo / _tonemappedTex at the new dimensions cleanly
+  const tmFboBefore = renderer._tonemappedFbo;
+  const rgba8Sizes = [];
+  const origTexImage2D = gl.texImage2D?.bind(gl);
+  gl.texImage2D = (...args) => {
+    if (args[2] === gl.RGBA8) rgba8Sizes.push([args[3], args[4]]);
+    return origTexImage2D ? origTexImage2D(...args) : undefined;
+  };
+  canvas.width = 1280;
+  canvas.height = 720;
+  canvas.clientWidth = 1280;
+  canvas.clientHeight = 720;
+  canvas.getBoundingClientRect = () => ({ width: 1280, height: 720 });
+  renderer.resize();
+  assert.notEqual(renderer._tonemappedFbo, tmFboBefore, 'resize() must recreate _tonemappedFbo');
+  assert.ok(rgba8Sizes.some(([w, h]) => w === 1280 && h === 720), `Expected RGBA8 _tonemappedTex resized to 1280x720, got ${JSON.stringify(rgba8Sizes)}`);
+
+  // Verify missing RTE data reverts cleanly to DEFAULT ('modern') with command warning
+  const origFetch = globalThis.fetch;
+  const origWarn = console.warn;
+  let warnMsg = '';
+  let errCallbackMsg = '';
+  try {
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    console.warn = (m) => { warnMsg = String(m); };
+    renderer.setOnRteDataError((m) => { errCallbackMsg = String(m); });
+    renderer.mapId = 'rte_kulliyesi';
+    const ok = await renderer.loadRteCampusData('/maps/rte_kulliyesi');
+    assert.equal(ok, false);
+    assert.equal(renderer.getMap(), 'modern', 'Missing RTE data must revert to DEFAULT (modern)');
+    assert.ok(errCallbackMsg.includes('fetch_rte_kulliyesi.py'), `Expected setup cmd in error callback: ${errCallbackMsg}`);
+    assert.ok(warnMsg.includes('build_rte_details.py'), `Expected setup cmd in console.warn: ${warnMsg}`);
+    // Subsequent setMap('RTE_KULLIYESI') resets 'error' -> retries loading and reverts to modern on 404 without throwing
+    assert.equal(renderer.setMap('RTE_KULLIYESI'), true);
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(renderer.getMap(), 'modern');
+    assert.equal(renderer.getMetrics().rteLoadState, 'error');
+  } finally {
+    globalThis.fetch = origFetch;
+    console.warn = origWarn;
+  }
+
+  renderer.dispose();
+  assert.equal(fbosDeleted, fbosCreated, 'All FBOs including FXAA tonemapped buffer must be deleted');
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+
+test('T30: Visual glitch guards — periodic albedo wrap, sky far-plane clamp, NaN/INF sanitization & dry runway caustic exclusion', () => {
+  // 1) All procedural albedo textures wrap seamlessly with zero X/Y boundary discontinuities
+  const kinds = ['soil', 'dryGrass', 'gravel', 'drainStone', 'rock', 'concrete', 'roof', 'woodDoor', 'uavComposite'];
+  const size = 64;
+  for (const kind of kinds) {
+    const px = generateTileableAlbedoPixels(kind, size);
+    let xSeamSum = 0;
+    let xIntSum = 0;
+    let xIntMax = 0;
+    let ySeamSum = 0;
+    let yIntSum = 0;
+    let yIntMax = 0;
+    for (let y = 0; y < size; y++) {
+      const i0 = (y * size + 0) * 4;
+      const iLast = (y * size + (size - 1)) * 4;
+      xSeamSum += (Math.abs(px[i0] - px[iLast]) + Math.abs(px[i0 + 1] - px[iLast + 1]) + Math.abs(px[i0 + 2] - px[iLast + 2])) / 3;
+    }
+    for (let x = 1; x < size; x++) {
+      let colDiff = 0;
+      for (let y = 0; y < size; y++) {
+        const ia = (y * size + x) * 4;
+        const ib = (y * size + (x - 1)) * 4;
+        colDiff += (Math.abs(px[ia] - px[ib]) + Math.abs(px[ia + 1] - px[ib + 1]) + Math.abs(px[ia + 2] - px[ib + 2])) / 3;
+      }
+      colDiff /= size;
+      xIntSum += colDiff;
+      if (colDiff > xIntMax) xIntMax = colDiff;
+    }
+    for (let x = 0; x < size; x++) {
+      const i0 = x * 4;
+      const iLast = ((size - 1) * size + x) * 4;
+      ySeamSum += (Math.abs(px[i0] - px[iLast]) + Math.abs(px[i0 + 1] - px[iLast + 1]) + Math.abs(px[i0 + 2] - px[iLast + 2])) / 3;
+    }
+    for (let y = 1; y < size; y++) {
+      let rowDiff = 0;
+      for (let x = 0; x < size; x++) {
+        const ia = (y * size + x) * 4;
+        const ib = ((y - 1) * size + x) * 4;
+        rowDiff += (Math.abs(px[ia] - px[ib]) + Math.abs(px[ia + 1] - px[ib + 1]) + Math.abs(px[ia + 2] - px[ib + 2])) / 3;
+      }
+      rowDiff /= size;
+      yIntSum += rowDiff;
+      if (rowDiff > yIntMax) yIntMax = rowDiff;
+    }
+    const xSeam = xSeamSum / size;
+    const xInt = Math.max(xIntSum / (size - 1), 1.0);
+    const ySeam = ySeamSum / size;
+    const yInt = Math.max(yIntSum / (size - 1), 1.0);
+    const xLimit = Math.max(xInt * 2.5, xIntMax * 1.15);
+    const yLimit = Math.max(yInt * 2.5, yIntMax * 1.15);
+    assert.ok(xSeam <= xLimit, `${kind} X seam too sharp: ${xSeam.toFixed(2)} vs avg=${xInt.toFixed(2)} max=${xIntMax.toFixed(2)}`);
+    assert.ok(ySeam <= yLimit, `${kind} Y seam too sharp: ${ySeam.toFixed(2)} vs avg=${yInt.toFixed(2)} max=${yIntMax.toFixed(2)}`);
+  }
+
+  // 2) Sky vertex shader clamps slightly inside far plane (no D3D11 clip.xyww clipping)
+  assert.ok(SKY_VERTEX_SHADER_SRC.includes('0.999998'), 'SKY_VERTEX_SHADER_SRC must clamp z inside far plane');
+  assert.equal(SKY_VERTEX_SHADER_SRC.includes('gl_Position = clip.xyww;'), false, 'Bare clip.xyww must be replaced');
+
+  // 3) All HDR bloom/composite shaders guard against NaN and INF propagation
+  for (const [name, src] of [
+    ['BLOOM_BRIGHT', BLOOM_BRIGHT_FRAGMENT_SHADER_SRC],
+    ['BLOOM_DOWN', BLOOM_DOWN_FRAGMENT_SHADER_SRC],
+    ['BLOOM_UP', BLOOM_UP_FRAGMENT_SHADER_SRC],
+    ['HDR_COMPOSITE', HDR_COMPOSITE_FRAGMENT_SHADER_SRC],
+  ]) {
+    assert.ok(src.includes('isnan(') && src.includes('isinf('), `${name} must sanitize NaN/INF`);
+    assert.equal(/bvec[234]\s+\w+\s*=\s*isnan\([^)]+\)\s*\|\|/.test(src), false, `${name} must not apply scalar || directly to bvec3`);
+  }
+
+  // 4) RTE GGX guards half-vector normalization and clamps specular peak
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('length(LV)'), 'RTE_FRAGMENT_SHADER_SRC must guard normalize(L + V)');
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('vec3(16.0)'), 'RTE_FRAGMENT_SHADER_SRC must clamp GGX spec peak');
+
+  // 5) Main fragment shader excludes dry runway from underwater caustics and underwater fog skip
+  assert.ok(FRAGMENT_SHADER_SRC.includes('waterBoundsMaskMain'), 'FRAGMENT_SHADER_SRC must define waterBoundsMaskMain');
+  assert.ok(FRAGMENT_SHADER_SRC.includes('causticsActive && uRunwayMaterial < 0.5 && vWorldPos.y < uWaterHeight && uwBoundsMain > 0.001'));
+  assert.ok(FRAGMENT_SHADER_SRC.includes('uHasWater > 0.5 && uRunwayMaterial < 0.5 && vWorldPos.y < uWaterHeight - 0.005 && waterBoundsMaskMain(vWorldPos.xz) > 0.5'));
+
+  // 6) Exact integer-lattice hashing (zero D3D11 FMA hash-wrap cuts) + distance-faded mountain triplanar normals
+  for (const [name, src] of [
+    ['SKY', SKY_SHADER_SRC],
+    ['GROUND', GROUND_SHADER_SRC],
+    ['FRAGMENT', FRAGMENT_SHADER_SRC],
+    ['VOL_FOG', VOLUMETRIC_FOG_GLSL_CHUNK],
+  ]) {
+    assert.ok(src.includes('ivec2(floor(') && src.includes('uvec2('), `${name} must use exact integer-lattice hashing`);
+  }
+  assert.ok(FRAGMENT_SHADER_SRC.includes('rockNormFade'), 'FRAGMENT_SHADER_SRC must distance-fade mountain triplanar normals');
+});
+
+test('T31: Performance guards — CSM cascade round-robin caching & planar reflection frustum culling', () => {
+  // 1) CSM cascade round-robin caching: full [0,1,2,3] on init/dirty/jump, [0,1]/[0,2]/[0,3] when steady
+  const canvas = makeMockWebGL2Canvas(1280, 720);
+  const gl = canvas.getContext('webgl2');
+  let fbosCreated = 0;
+  let fbosDeleted = 0;
+  const layersAttached = [];
+  const clipPlanesSeen = [];
+  gl.FRAMEBUFFER = 0x8D40;
+  gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+  gl.COLOR_ATTACHMENT0 = 0x8CE0;
+  gl.DEPTH_ATTACHMENT = 0x8D00;
+  gl.DEPTH_COMPONENT24 = 0x81A6;
+  gl.DEPTH_COMPONENT = 0x1902;
+  gl.UNSIGNED_INT = 0x1405;
+  gl.RGBA16F = 0x881A;
+  gl.RGBA8 = 0x8058;
+  gl.HALF_FLOAT = 0x140B;
+  gl.NEAREST = 0x2600;
+  gl.LINEAR = 0x2601;
+  gl.ALWAYS = 0x0207;
+  gl.LEQUAL = 0x0203;
+  gl.TEXTURE_2D_ARRAY = 0x8C1A;
+  gl.POLYGON_OFFSET_FILL = 0x8037;
+  gl.MAX_TEXTURE_SIZE = 0x0D33;
+  gl.DYNAMIC_DRAW = 0x88E8;
+  gl.getExtension = (ext) => (ext === 'EXT_color_buffer_float' ? {} : null);
+  gl.getParameter = (p) => (p === gl.MAX_TEXTURE_SIZE ? 4096 : null);
+  gl.createFramebuffer = () => ({ id: ++fbosCreated });
+  gl.bindFramebuffer = () => {};
+  gl.texImage3D = () => {};
+  gl.framebufferTexture2D = () => {};
+  gl.framebufferTextureLayer = (_target, _att, _tex, _level, layer) => { layersAttached.push(layer); };
+  gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+  gl.deleteFramebuffer = () => { fbosDeleted++; };
+  gl.colorMask = () => {};
+  gl.polygonOffset = () => {};
+  gl.bufferSubData = () => {};
+  const origUniform4fv = gl.uniform4fv.bind(gl);
+  gl.uniform4fv = (loc, val) => {
+    if (loc?.name === 'uClipPlane' && val) clipPlanesSeen.push(Array.from(val));
+    return origUniform4fv(loc, val);
+  };
+
+  const hud = makeHudCanvasSpy(1280, 720);
+  const renderer = new VTailRenderer(canvas, hud);
+  renderer.setMap('modern');
+  renderer.setGraphicsQuality('advanced');
+
+  // Frame 1: full refresh
+  renderer.setDebugCamera({ eye: [0, 5, -50], target: [0, 5, -150], fovDeg: 54 });
+  layersAttached.length = 0;
+  clipPlanesSeen.length = 0;
+  renderer.render(makeSampleSimState({ pose: { north: 60, east: 0, up: 5, webglPos: [0, 5, -60] } }), 1 / 60);
+  assert.deepEqual(layersAttached, [0, 1, 2, 3], 'Initial frame must render all 4 CSM cascades');
+  assert.equal(clipPlanesSeen.some(p => p[1] === 1), false, 'Pond behind camera must skip planar reflection pass');
+
+  // Steady frames 2, 3, 4: tiny 0.05m movement rotates far cascade 1 -> 2 -> 3
+  const expected = [[0, 1], [0, 2], [0, 3]];
+  for (let i = 0; i < 3; i++) {
+    const zOff = (i + 1) * 0.05;
+    renderer._debugCamera = { eye: [0, 5, -50 + zOff], target: [0, 5, -150 + zOff], fovDeg: 54 };
+    layersAttached.length = 0;
+    renderer.render(makeSampleSimState({ pose: { north: 60, east: 0, up: 5, webglPos: [0, 5, -60] } }), 1 / 60);
+    assert.deepEqual(layersAttached, expected[i], `Steady frame ${i + 2} should update cascades ${JSON.stringify(expected[i])}`);
+  }
+
+  // Camera jump (> 10 m) pointing directly at pond forces full CSM refresh AND enables planar reflection
+  renderer._debugCamera = { eye: [34.5, 2.0, 29.0], target: [43.5, 0.35, 10.5], fovDeg: 54 };
+  layersAttached.length = 0;
+  clipPlanesSeen.length = 0;
+  renderer.render(makeSampleSimState({ pose: { north: -12, east: 43, up: 1.65, webglPos: [43, 1.65, 12] } }), 1 / 60);
+  assert.deepEqual(layersAttached, [0, 1, 2, 3], 'Large camera jump must force all 4 CSM cascades');
+  assert.ok(clipPlanesSeen.some(p => p[1] === 1), 'Pond inside frustum must run planar reflection pass');
+
+  renderer.dispose();
+  assert.equal(fbosDeleted, fbosCreated);
+  assert.equal(canvas._stats.shadersDeleted, canvas._stats.shadersCreated);
+  assert.equal(canvas._stats.programsDeleted, canvas._stats.programsCreated);
+  assert.equal(canvas._stats.vaosDeleted, canvas._stats.vaosCreated);
+  assert.equal(canvas._stats.buffersDeleted, canvas._stats.buffersCreated);
+  assert.equal(canvas._stats.texturesDeleted, canvas._stats.texturesCreated);
+});
+
+test('T32: RTE sloped-terrain camera/LOS, AGL telemetry, integer runway grain hash, dead GLSL removal & blob shadow groundY', () => {
+  // 1) computeCameraPose CHASE/ORBIT/FREE follow negative valley (-30 m) and clamp above hillside (+60 m)
+  const valleyOpts = { getTerrainHeight: () => -30 };
+  const valleyLowState = makeSampleSimState({
+    pose: { north: -180, east: 20, up: -29.8, webglPos: [20, -29.8, 180], pitchDeg: 18, rollDeg: 0, yawDeg: 0 },
+  });
+  const chaseValley = computeCameraPose(CAMERA_MODES.CHASE, valleyLowState, null, 1 / 60, null, 1.4, 20, null, valleyOpts);
+  assert.ok(chaseValley.eye[1] < 0, `CHASE must descend into negative valley, got y=${chaseValley.eye[1]}`);
+  assert.ok(chaseValley.eye[1] >= -30 + 0.45 - 1e-9, `CHASE must stay >= valley ground + 0.45, got ${chaseValley.eye[1]}`);
+
+  const orbitValley = computeCameraPose(
+    CAMERA_MODES.ORBIT,
+    valleyLowState,
+    null,
+    1 / 60,
+    null,
+    1.4,
+    20,
+    { reviewMode: true, yawDeg: 30, pitchDeg: -5, distanceM: 8 },
+    valleyOpts
+  );
+  assert.ok(orbitValley.eye[1] < 0, `ORBIT must descend into negative valley, got y=${orbitValley.eye[1]}`);
+  assert.ok(Math.abs(orbitValley.eye[1] - (-30 + 0.35)) < 1e-6, `ORBIT must clamp to valley ground + 0.35, got ${orbitValley.eye[1]}`);
+
+  const freeValley = computeCameraPose(
+    CAMERA_MODES.FREE,
+    valleyLowState,
+    null,
+    1 / 60,
+    null,
+    1.4,
+    20,
+    { reviewMode: true, offsetEast: 6, offsetUp: -2, offsetNorth: -6 },
+    valleyOpts
+  );
+  assert.ok(freeValley.eye[1] < 0, `FREE must descend into negative valley, got y=${freeValley.eye[1]}`);
+  assert.ok(Math.abs(freeValley.eye[1] - (-30 + 0.4)) < 1e-6, `FREE must clamp to valley ground + 0.4, got ${freeValley.eye[1]}`);
+
+  // Spatially sloped hillside (+60 m base + 0.25 m/m east) verifies eye X/Z is queried
+  const hillHeight = (x) => 60 + 0.25 * (x - 100);
+  const hillOpts = { getTerrainHeight: (x) => hillHeight(x) };
+  const hillState = makeSampleSimState({
+    pose: { north: 0, east: 100, up: 60.2, webglPos: [100, 60.2, 0], pitchDeg: 15, rollDeg: 0, yawDeg: 270 },
+  });
+  const chaseHill = computeCameraPose(CAMERA_MODES.CHASE, hillState, null, 1 / 60, null, 1.4, 20, null, hillOpts);
+  const expectedChaseFloor = hillHeight(chaseHill.eye[0]) + 0.45;
+  assert.ok(chaseHill.eye[1] >= expectedChaseFloor - 1e-9, `CHASE must clamp above sloped hillside (${expectedChaseFloor}), got ${chaseHill.eye[1]}`);
+  // Damped step also clamps at interpolated eye X/Z
+  const prevBelowHill = {
+    ...chaseHill,
+    eye: [chaseHill.eye[0], 10, chaseHill.eye[2]],
+    target: [...chaseHill.target],
+    up: [...chaseHill.up],
+    lastAircraftPos: [100, 60.2, 0],
+  };
+  const chaseHillDamped = computeCameraPose(CAMERA_MODES.CHASE, hillState, prevBelowHill, 1 / 60, null, 1.4, 20, null, hillOpts);
+  assert.ok(chaseHillDamped.eye[1] >= hillHeight(chaseHillDamped.eye[0]) + 0.45 - 1e-9);
+
+  const orbitHill = computeCameraPose(
+    CAMERA_MODES.ORBIT,
+    hillState,
+    null,
+    1 / 60,
+    null,
+    1.4,
+    20,
+    { reviewMode: true, yawDeg: 90, pitchDeg: -5, distanceM: 12 },
+    hillOpts
+  );
+  assert.ok(Math.abs(orbitHill.eye[1] - (hillHeight(orbitHill.eye[0]) + 0.35)) < 1e-6);
+
+  const freeHill = computeCameraPose(
+    CAMERA_MODES.FREE,
+    hillState,
+    null,
+    1 / 60,
+    null,
+    1.4,
+    20,
+    { reviewMode: true, offsetEast: 12, offsetUp: -2, offsetNorth: 0 },
+    hillOpts
+  );
+  assert.ok(Math.abs(freeHill.eye[1] - (hillHeight(112) + 0.4)) < 1e-6, `FREE must query hillHeight at eye.x=112 (${hillHeight(112) + 0.4}), got ${freeHill.eye[1]}`);
+
+  // RTE LOS pilot stands beside takeoffPad above ground; null terrainOpts keeps LOS_PILOT_POS unchanged
+  const pad = { x: 107.3, y: 6.3, z: 190.3 };
+  const rteLosOpts = {
+    getTerrainHeight: (x, z) => (Math.hypot(x - (pad.x + 14), z - pad.z) < 0.01 ? 8.5 : 6.3),
+    takeoffPad: pad,
+  };
+  const losRte = computeCameraPose(CAMERA_MODES.LOS, valleyLowState, null, 1 / 60, null, 1.4, 20, null, rteLosOpts);
+  assert.ok(Math.abs(losRte.eye[0] - (pad.x + 14)) < 1e-6);
+  assert.ok(Math.abs(losRte.eye[1] - (8.5 + 1.7)) < 1e-6);
+  assert.ok(Math.abs(losRte.eye[2] - pad.z) < 1e-6);
+
+  const losDefault = computeCameraPose(CAMERA_MODES.LOS, valleyLowState, null, 1 / 60);
+  assert.deepEqual(losDefault.eye, Array.from(LOS_PILOT_POS.webglPos));
+
+  // 2) computeHudTelemetryModel reads pose.agl when present and falls back to pose.up when absent
+  const hudWithAgl = computeHudTelemetryModel(makeSampleSimState({
+    pose: { north: -180, east: 20, up: -18.5, agl: 14.2, webglPos: [20, -18.5, 180] },
+  }));
+  assert.equal(hudWithAgl.altitudeAglM, 14.2);
+
+  const hudNegAgl = computeHudTelemetryModel(makeSampleSimState({
+    pose: { north: 0, east: 0, up: 10, agl: -0.5, webglPos: [0, 10, 0] },
+  }));
+  assert.equal(hudNegAgl.altitudeAglM, 0);
+
+  const hudNoAgl = computeHudTelemetryModel(makeSampleSimState({
+    pose: { north: 0, east: 0, up: 27.5, webglPos: [0, 27.5, 0] },
+  }));
+  assert.equal(hudNoAgl.altitudeAglM, 27.5);
+
+  const hudNullAgl = computeHudTelemetryModel(makeSampleSimState({
+    pose: { north: 0, east: 0, up: 22.0, agl: null, webglPos: [0, 22.0, 0] },
+  }));
+  assert.equal(hudNullAgl.altitudeAglM, 22.0);
+
+  // 3) FRAGMENT_SHADER_SRC uses mainHashInt for rwyGrain; dead GLSL hashes removed
+  assert.ok(FRAGMENT_SHADER_SRC.startsWith('#version 300 es'));
+  assert.ok(SKY_SHADER_SRC.startsWith('#version 300 es'));
+  assert.ok(FRAGMENT_SHADER_SRC.includes('ivec2 iuvI = ivec2(floor(rwyTexel));'), 'rwyGrain must quantize with ivec2(floor(rwyTexel))');
+  assert.ok(FRAGMENT_SHADER_SRC.includes('mainHashInt(iuvI)'), 'rwyGrain must use exact integer mainHashInt');
+  assert.equal(FRAGMENT_SHADER_SRC.includes('hash21Safe(iuv)'), false, 'rwyGrain must not use float hash21Safe(iuv)');
+  assert.equal(VOLUMETRIC_FOG_GLSL_CHUNK.includes('volFogHash21'), false, 'Dead volFogHash21 must be removed');
+  assert.equal(SKY_SHADER_SRC.includes('skyHashSafe'), false, 'Dead skyHashSafe must be removed');
+  assert.equal(SKY_SHADER_SRC.includes('float hash21('), false, 'Dead sky hash21 must be removed');
+
+  // 4) computeGroundShadowParams & computeGroundShadowMatrix respect groundY
+  const hillPose = { webglPos: [100, 65, 180], forward: [0, 0, -1], yawDeg: 0 };
+  const sHill = computeGroundShadowParams(hillPose, null, 60);
+  assert.equal(sHill.altAGL, 5);
+  assert.deepEqual(sHill.positionWebgl, [100, 60.03, 180]);
+  const sFlatRef = computeGroundShadowParams({ webglPos: [100, 5, 180], forward: [0, 0, -1], yawDeg: 0 });
+  assert.equal(sHill.alpha, sFlatRef.alpha);
+  assert.equal(sHill.blur, sFlatRef.blur);
+  assert.equal(sHill.scaleX, sFlatRef.scaleX);
+
+  const valleyPose = { webglPos: [20, -28, 180], forward: [0, 0, -1], yawDeg: 0 };
+  const sValley = computeGroundShadowParams(valleyPose, null, -30);
+  assert.equal(sValley.altAGL, 2);
+  assert.ok(Math.abs(sValley.positionWebgl[1] - (-29.97)) < 1e-9);
+
+  const matHill = computeGroundShadowMatrix(hillPose, null, new Float32Array(16), 60);
+  assert.ok(Math.abs(matHill[13] - 60.03) < 1e-5, `Shadow matrix Y translation should be 60.03, got ${matHill[13]}`);
+  const matDefault = computeGroundShadowMatrix(hillPose);
+  assert.ok(Math.abs(matDefault[13] - 0.03) < 1e-5, 'Default groundY=0 must remain backwards-compatible');
+});
+
+test('T33: Deep audit renderer/GLSL/UI invariants (#1, #2, #5, #6, #7, #8, #10, #11, #14)', async () => {
+  // Helper: full-feature WebGL2 mock with FBO/CSM/HDR/program-use spies
+  const makeFullMockEnv = (w = 1024, h = 640) => {
+    const listeners = new Map();
+    const canvas = makeMockWebGL2Canvas(w, h);
+    canvas.addEventListener = (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    };
+    canvas.removeEventListener = (type, fn) => { listeners.get(type)?.delete(fn); };
+    const gl = canvas.getContext('webgl2');
+    const state = { fbosCreated: 0, fbosDeleted: 0, layersAttached: [], usedPrograms: [] };
+    gl.FRAMEBUFFER = 0x8D40;
+    gl.FRAMEBUFFER_COMPLETE = 0x8CD5;
+    gl.COLOR_ATTACHMENT0 = 0x8CE0;
+    gl.DEPTH_ATTACHMENT = 0x8D00;
+    gl.DEPTH_COMPONENT24 = 0x81A6;
+    gl.DEPTH_COMPONENT = 0x1902;
+    gl.UNSIGNED_INT = 0x1405;
+    gl.RGBA16F = 0x881A;
+    gl.RGBA8 = 0x8058;
+    gl.HALF_FLOAT = 0x140B;
+    gl.NEAREST = 0x2600;
+    gl.LINEAR = 0x2601;
+    gl.ALWAYS = 0x0207;
+    gl.LEQUAL = 0x0203;
+    gl.TEXTURE_2D_ARRAY = 0x8C1A;
+    gl.POLYGON_OFFSET_FILL = 0x8037;
+    gl.MAX_TEXTURE_SIZE = 0x0D33;
+    gl.DYNAMIC_DRAW = 0x88E8;
+    gl.getExtension = (ext) => (ext === 'EXT_color_buffer_float' ? {} : null);
+    gl.getParameter = (p) => (p === gl.MAX_TEXTURE_SIZE ? 4096 : null);
+    gl.createFramebuffer = () => ({ id: ++state.fbosCreated });
+    gl.bindFramebuffer = () => {};
+    gl.texImage3D = () => {};
+    gl.framebufferTexture2D = () => {};
+    gl.framebufferTextureLayer = (_t, _a, _tex, _l, layer) => { state.layersAttached.push(layer); };
+    gl.checkFramebufferStatus = () => gl.FRAMEBUFFER_COMPLETE;
+    gl.deleteFramebuffer = () => { state.fbosDeleted++; };
+    gl.colorMask = () => {};
+    gl.polygonOffset = () => {};
+    gl.bufferSubData = () => {};
+    gl.uniform1i = () => {};
+    gl.uniform2f = () => {};
+    const origUseProgram = gl.useProgram.bind(gl);
+    gl.useProgram = (prog) => {
+      state.usedPrograms.push(prog);
+      return origUseProgram(prog);
+    };
+    const hud = makeHudCanvasSpy(w, h);
+    const renderer = new VTailRenderer(canvas, hud);
+    return { canvas, gl, hud, renderer, listeners, state };
+  };
+
+  // (#1) WebGL2 context-loss recovery rebuilds _progDepth, Water/HDR/Bloom/VolFog FBOs & clears/reloads RTE GPU state
+  {
+    const { renderer, listeners } = makeFullMockEnv(1024, 640);
+    assert.equal(renderer.getMetrics().hasCsm, true);
+    assert.equal(renderer.getMetrics().hasWaterFbos, true);
+    assert.equal(renderer.getMetrics().hasHdrFbos, true);
+    const prevProgDepth = renderer._progDepth;
+    const prevHdrFbo = renderer._hdrSceneFbo;
+    assert.ok(prevProgDepth, '_progDepth must exist before context loss');
+
+    // Simulate active RTE map with GPU handles before loss
+    renderer.mapId = 'rte_kulliyesi';
+    renderer._rteLoadState = 'ready';
+    renderer._rteLoadedGl = true;
+    renderer._rteTerrainChunks = [{ vao: { stale: true } }];
+    renderer._rteBatches = [{ vao: { stale: true } }];
+    renderer._rteSplatTex = { stale: true };
+
+    const origFetch = globalThis.fetch;
+    const origWarn = console.warn;
+    let fetchCalls = 0;
+    try {
+      globalThis.fetch = async () => { fetchCalls++; return { ok: false, status: 404 }; };
+      console.warn = () => {};
+      for (const fn of listeners.get('webglcontextlost')) fn({ preventDefault() {} });
+      assert.equal(renderer.glAvailable, false);
+      for (const fn of listeners.get('webglcontextrestored')) fn({});
+      assert.equal(renderer.glAvailable, true);
+      assert.ok(renderer._progDepth && renderer._progDepth !== prevProgDepth, '_progDepth must be recreated on context restore');
+      assert.equal(renderer.getMetrics().hasCsm, true, 'CSM FBO must recover on context restore');
+      assert.equal(renderer.getMetrics().hasWaterFbos, true, 'Water FBOs must recover on context restore');
+      assert.equal(renderer.getMetrics().hasHdrFbos, true, 'HDR/Bloom/VolFog FBOs must recover on context restore');
+      assert.notEqual(renderer._hdrSceneFbo, prevHdrFbo, 'HDR FBO must be newly created after restore');
+      assert.equal(renderer._rteLoadedGl, false, 'Stale RTE GPU flag must clear on restore');
+      assert.equal(renderer._rteTerrainChunks.length, 0, 'Stale RTE terrain VAOs must clear on restore');
+      assert.equal(renderer._rteBatches.length, 0, 'Stale RTE building VAOs must clear on restore');
+      assert.equal(renderer._rteSplatTex, null, 'Stale RTE splatmap texture must clear on restore');
+      assert.ok(fetchCalls > 0, 'Restore on rte_kulliyesi must re-trigger loadRteCampusData');
+      await new Promise(r => setTimeout(r, 0));
+    } finally {
+      globalThis.fetch = origFetch;
+      console.warn = origWarn;
+    }
+    renderer.dispose();
+  }
+
+  // (#2) Zero inverted smoothstep(hi, lo, x) and zero negative-base rain pow() / unclamped Fresnel pow() across ALL shaders
+  const allShaders = [
+    ['VERTEX', VERTEX_SHADER_SRC],
+    ['FRAGMENT', FRAGMENT_SHADER_SRC],
+    ['GROUND_VERTEX', GROUND_VERTEX_SHADER_SRC],
+    ['GROUND', GROUND_SHADER_SRC],
+    ['RTE_VERTEX', RTE_VERTEX_SHADER_SRC],
+    ['RTE_FRAGMENT', RTE_FRAGMENT_SHADER_SRC],
+    ['SKY_VERTEX', SKY_VERTEX_SHADER_SRC],
+    ['SKY', SKY_SHADER_SRC],
+    ['SHADOW_VERTEX', SHADOW_VERTEX_SHADER_SRC],
+    ['SHADOW', SHADOW_SHADER_SRC],
+    ['WATER_VERTEX', WATER_VERTEX_SHADER_SRC],
+    ['WATER', WATER_SHADER_SRC],
+    ['BLOOM_BRIGHT', BLOOM_BRIGHT_FRAGMENT_SHADER_SRC],
+    ['BLOOM_DOWN', BLOOM_DOWN_FRAGMENT_SHADER_SRC],
+    ['BLOOM_UP', BLOOM_UP_FRAGMENT_SHADER_SRC],
+    ['HDR_COMPOSITE', HDR_COMPOSITE_FRAGMENT_SHADER_SRC],
+    ['FXAA', FXAA_FRAGMENT_SHADER_SRC],
+    ['FLARE_VERTEX', FLARE_VERTEX_SHADER_SRC],
+    ['FLARE_FRAGMENT', FLARE_FRAGMENT_SHADER_SRC],
+    ['SCENE_BLIT_VERTEX', SCENE_BLIT_VERTEX_SHADER_SRC],
+    ['SCENE_BLIT_FRAGMENT', SCENE_BLIT_FRAGMENT_SHADER_SRC],
+  ];
+  for (const [name, src] of allShaders) {
+    assert.ok(src.startsWith('#version 300 es'), `${name} must remain GLSL ES 3.00`);
+    for (const m of src.matchAll(/smoothstep\s*\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,/g)) {
+      const e0 = parseFloat(m[1]), e1 = parseFloat(m[2]);
+      assert.ok(e0 < e1, `${name} contains inverted smoothstep(${m[1]}, ${m[2]}, ...)`);
+    }
+  }
+  assert.equal(FRAGMENT_SHADER_SRC.includes('exp(-pow((rDist'), false, 'Rain ripple must not pass negative base to pow()');
+  assert.ok(FRAGMENT_SHADER_SRC.includes('exp(-(rArg * rArg))'), 'Rain ripple must square rArg directly');
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0)'), 'RTE window Fresnel must clamp pow base');
+  assert.ok(WATER_SHADER_SRC.includes('pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 2.3)'), 'Water Fresnel must clamp pow base');
+
+  // (#5) CSM invalidations (setReviewCamera, setRteCameraPreset, temporal seek, FOV), per-cascade drift & LOS aircraft cascade
+  {
+    const { renderer, state } = makeFullMockEnv(1280, 720);
+    renderer.setMap('modern');
+    renderer.setGraphicsQuality('advanced');
+    const baseState = makeSampleSimState({ pose: { north: 60, east: 0, up: 5, webglPos: [0, 5, -60] } });
+
+    // Initial frame -> [0,1,2,3]
+    renderer.setDebugCamera({ eye: [0, 5, -50], target: [0, 5, -150], fovDeg: 54 });
+    state.layersAttached.length = 0;
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 1.0 });
+    assert.deepEqual(state.layersAttached, [0, 1, 2, 3]);
+
+    // setReviewCamera invalidates CSM
+    renderer.setReviewCamera({ yawDeg: 45 });
+    state.layersAttached.length = 0;
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 1.016 });
+    assert.deepEqual(state.layersAttached, [0, 1, 2, 3], 'setReviewCamera must force full CSM refresh');
+
+    // setRteCameraPreset invalidates CSM
+    renderer.setRteCameraPreset('A');
+    state.layersAttached.length = 0;
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 1.032 });
+    assert.deepEqual(state.layersAttached, [0, 1, 2, 3], 'setRteCameraPreset must force full CSM refresh');
+
+    // Temporal seek (>0.25 s jump) invalidates CSM
+    state.layersAttached.length = 0;
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 5.0 });
+    assert.deepEqual(state.layersAttached, [0, 1, 2, 3], 'sceneTimeS seek jump must force full CSM refresh');
+
+    // FOV change invalidates CSM
+    renderer._debugCamera = { eye: [0, 5, -50], target: [0, 5, -150], fovDeg: 54 };
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 5.016 });
+    renderer._debugCamera = { eye: [0, 5, -50], target: [0, 5, -150], fovDeg: 66 };
+    state.layersAttached.length = 0;
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 5.032 });
+    assert.deepEqual(state.layersAttached, [0, 1, 2, 3], 'FOV change must force full CSM refresh');
+
+    // Per-cascade baseline prevents cumulative drift: 3 steps x 2.5 m = 7.5 m (> 6.0 m) refreshes stale cascade 3
+    renderer.setDebugCamera({ eye: [0, 5, -50], target: [0, 5, -150], fovDeg: 54 });
+    renderer.render(baseState, 1 / 60, { sceneTimeS: 5.048 });
+    renderer._csmFrameCounter = 0;
+    for (let step = 1; step <= 3; step++) {
+      const z = -50 - step * 2.5;
+      renderer._debugCamera = { eye: [0, 5, z], target: [0, 5, z - 100], fovDeg: 54 };
+      state.layersAttached.length = 0;
+      renderer.render(makeSampleSimState({ pose: { north: -(z - 10), east: 0, up: 5, webglPos: [0, 5, z - 10] } }), 1 / 60, { sceneTimeS: 5.048 + step * 0.016 });
+      if (step === 3) {
+        assert.ok(state.layersAttached.includes(3), `Drifted cascade 3 (7.5 m) must refresh, got ${JSON.stringify(state.layersAttached)}`);
+      }
+    }
+
+    // LOS aircraft at 22 m (inside cascade 1 [13.3..29.0 m]) refreshes cascade 1 every steady frame
+    renderer.setDebugCamera({ eye: [0, 5, 0], target: [0, 5, -100], fovDeg: 54 });
+    const losPlane1 = makeSampleSimState({ pose: { north: 22, east: 0, up: 5, webglPos: [0, 5, -22] } });
+    renderer.render(losPlane1, 1 / 60, { sceneTimeS: 6.0 });
+    for (let f = 0; f < 3; f++) {
+      state.layersAttached.length = 0;
+      renderer.render(losPlane1, 1 / 60, { sceneTimeS: 6.0 + (f + 1) * 0.016 });
+      assert.ok(state.layersAttached.includes(1), `Aircraft cascade 1 must refresh on LOS frame ${f}, got ${JSON.stringify(state.layersAttached)}`);
+    }
+    // LOS aircraft at 40 m (inside cascade 2 [29.0..59.8 m]) refreshes cascade 2 every steady frame
+    const losPlane2 = makeSampleSimState({ pose: { north: 40, east: 0, up: 5, webglPos: [0, 5, -40] } });
+    for (let f = 0; f < 3; f++) {
+      state.layersAttached.length = 0;
+      renderer.render(losPlane2, 1 / 60, { sceneTimeS: 6.1 + (f + 1) * 0.016 });
+      assert.ok(state.layersAttached.includes(2), `Aircraft cascade 2 must refresh on LOS frame ${f}, got ${JSON.stringify(state.layersAttached)}`);
+    }
+    renderer.dispose();
+  }
+
+  // (#6) Diagnostic modes gate VolFog (effDiag===0) & HDR composite (effDiag<=1) + RTE uDiagMode
+  {
+    assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('uniform float uDiagMode;'), 'RTE shader must declare uDiagMode');
+    assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('uDiagMode > 1.5 && uDiagMode < 2.5'), 'RTE shader must support albedo diag mode');
+    assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('uDiagMode > 2.5 && uDiagMode < 3.5'), 'RTE shader must support normal diag mode');
+    assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('uDiagMode > 3.5'), 'RTE shader must support shadow diag mode');
+
+    const { renderer, state } = makeFullMockEnv(1024, 640);
+    renderer.setMap('modern');
+    renderer.setGraphicsQuality('advanced');
+    renderer.setVolumetricFogEnabled(true);
+    renderer.setBloomEnabled(true);
+    const st = makeSampleSimState();
+
+    state.usedPrograms.length = 0;
+    renderer.setDiagnosticMode('final');
+    renderer.render(st, 1 / 60);
+    assert.ok(state.usedPrograms.includes(renderer._progHdrComposite), 'final mode must run HDR composite');
+    assert.ok(state.usedPrograms.includes(renderer._progVolFog), 'final mode must run post VolFog');
+
+    state.usedPrograms.length = 0;
+    renderer.setDiagnosticMode('clay');
+    renderer.render(st, 1 / 60);
+    assert.ok(state.usedPrograms.includes(renderer._progHdrComposite), 'clay mode may run HDR composite');
+    assert.equal(state.usedPrograms.includes(renderer._progVolFog), false, 'clay mode must skip post VolFog');
+
+    for (const dm of ['albedo', 'normal', 'shadow']) {
+      state.usedPrograms.length = 0;
+      renderer.setDiagnosticMode(dm);
+      renderer.render(st, 1 / 60);
+      assert.equal(state.usedPrograms.includes(renderer._progHdrComposite), false, `${dm} diag mode must bypass HDR tone-map/bloom`);
+      assert.equal(state.usedPrograms.includes(renderer._progVolFog), false, `${dm} diag mode must bypass post VolFog`);
+    }
+    renderer.dispose();
+  }
+
+  // (#7) RTE rteSampleCsm uses view-Z depth, surface normal offset & 4-branch rteProjectCsmLayer; GROUND uses vWorldNormal on RTE
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('vec4 rteProjectCsmLayer(int layer, vec3 p)'), 'RTE shader must use 4-branch rteProjectCsmLayer');
+  assert.equal(RTE_FRAGMENT_SHADER_SRC.includes('uLightViewProj[casc]'), false, 'RTE shader must not dynamically index uLightViewProj[casc]');
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('float viewDepth = dot(wp - uShadowCamPos, normalize(uCamForward));'), 'rteSampleCsm must use view-Z depth');
+  assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('normalize(worldN)'), 'rteSampleCsm must offset along surface normal');
+  assert.ok(GROUND_SHADER_SRC.includes('(uMapStyle > 3.5) ? normalize(vWorldNormal) : vec3(0.0, 1.0, 0.0)'), 'GROUND CSM must use vWorldNormal on RTE');
+
+  // (#8) Both uBuildings analytic shadow loops in GROUND_SHADER_SRC are guarded by uMapStyle < 3.5
+  const uBuildMatches = [...GROUND_SHADER_SRC.matchAll(/uBuildings\[2\*i\]/g)];
+  assert.equal(uBuildMatches.length, 2, 'Expected 2 analytic uBuildings shadow loops in GROUND_SHADER_SRC');
+  for (const m of uBuildMatches) {
+    const before = GROUND_SHADER_SRC.slice(Math.max(0, m.index - 220), m.index);
+    assert.ok(before.includes('uMapStyle < 3.5'), 'Each uBuildings shadow loop must be guarded by uMapStyle < 3.5');
+  }
+
+  // (#10) RTE missing-data race does not stomp a newly selected map, and setMap retries after error
+  {
+    const { renderer } = makeFullMockEnv(800, 500);
+    const origFetch = globalThis.fetch;
+    const origWarn = console.warn;
+    let errFired = 0;
+    let fetchCount = 0;
+    try {
+      let resolvePending;
+      globalThis.fetch = () => {
+        fetchCount++;
+        return new Promise(r => { resolvePending = () => r({ ok: false, status: 404 }); });
+      };
+      console.warn = () => {};
+      renderer.setOnRteDataError(() => { errFired++; });
+      assert.equal(renderer.setMap('rte_kulliyesi'), true);
+      // User immediately switches to valley before 404 resolves
+      assert.equal(renderer.setMap('valley'), true);
+      resolvePending();
+      await new Promise(r => setTimeout(r, 0));
+      assert.equal(renderer.getMap(), 'valley', 'Stale RTE 404 must not overwrite newly selected valley map');
+      assert.equal(errFired, 0, 'Stale RTE 404 must not fire UI error callback after map switch');
+
+      // Retry after error state must re-invoke fetch
+      const beforeRetry = fetchCount;
+      globalThis.fetch = async () => { fetchCount++; return { ok: false, status: 404 }; };
+      assert.equal(renderer.setMap('rte_kulliyesi'), true);
+      await new Promise(r => setTimeout(r, 0));
+      assert.ok(fetchCount > beforeRetry, 'setMap(rte_kulliyesi) after error must retry fetch');
+      assert.equal(renderer.getMap(), 'modern');
+      assert.equal(errFired, 1);
+    } finally {
+      globalThis.fetch = origFetch;
+      console.warn = origWarn;
+    }
+    renderer.dispose();
+  }
+
+  // (#11) sim/sim_ui.js runs handleCaptureKey before Alt+* toggles and guards AltGr (!e.ctrlKey && !e.shiftKey)
+  {
+    const uiSrc = fs.readFileSync(path.join(__dirname, 'sim_ui.js'), 'utf8');
+    const captureIdx = uiSrc.indexOf('controlsUi.handleCaptureKey(e)');
+    const altKeyTIdx = uiSrc.indexOf("e.code === 'KeyT'");
+    assert.ok(captureIdx > 0 && altKeyTIdx > captureIdx, 'controlsUi.handleCaptureKey(e) must run before Alt+T visual hotkeys');
+    assert.ok(uiSrc.includes('if (e.altKey && !e.ctrlKey && !e.shiftKey)'), 'Alt+* visual hotkeys must exclude Ctrl+Alt (AltGr) and Shift+Alt');
+  }
+
+  // (#14) RTE takeoffPad default PİST target in computeHudTelemetryModel & computeFlarePointLight groundY
+  {
+    const pad = { x: 107.3, y: 6.3, z: 190.3 };
+    const atPadState = makeSampleSimState({
+      pose: { north: -190.3, east: 107.3, up: 6.3, agl: 0, webglPos: [107.3, 6.3, 190.3] },
+    });
+    const hudRte = computeHudTelemetryModel(atPadState, null, null, { takeoffPad: pad });
+    assert.equal(hudRte.targetLabel, 'PİST');
+    assert.ok(hudRte.targetDistanceM < 1e-6, `Expected 0 m to RTE takeoffPad, got ${hudRte.targetDistanceM}`);
+
+    const hudFlat = computeHudTelemetryModel(atPadState, null, null, null);
+    assert.equal(hudFlat.targetLabel, 'PİST');
+    assert.ok(hudFlat.targetDistanceM > 100, 'Without takeoffPad, default PİST remains flat runway threshold');
+
+    const hudWp = computeHudTelemetryModel(atPadState, { targetPoint: { north: 0, east: 0, up: 20 } }, null, { takeoffPad: pad });
+    assert.equal(hudWp.targetLabel, 'HEDEF');
+    assert.ok(hudWp.targetDistanceM > 100, 'Explicit scenario targetPoint must override takeoffPad');
+
+    const plValley = computeFlarePointLight([20, -29.9, 180], [0, 0, 1], 1.0, true, -30);
+    assert.ok(plValley.active && Math.abs(plValley.pos[1] - (-29.72)) < 1e-6, `Valley flare light must clamp to groundY+0.28 (-29.72), got ${plValley.pos[1]}`);
+    const plDefault = computeFlarePointLight([20, 0.1, 180], [0, 0, 1], 1.0, true);
+    assert.ok(plDefault.active && Math.abs(plDefault.pos[1] - 0.28) < 1e-6, `Flat default flare light must clamp to 0.28, got ${plDefault.pos[1]}`);
+  }
 });

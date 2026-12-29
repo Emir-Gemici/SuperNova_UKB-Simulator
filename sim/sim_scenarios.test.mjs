@@ -452,3 +452,112 @@ test('R3: DISARMED and WAITING_TO_DISARM airborne stall warnings never say GAZ V
     }
   }
 });
+
+test('RTE Külliyesi pad anchoring: short_field_rto, landing, hand_launch_drill, and takeoff work from angled elevated takeoffPad', () => {
+  const pad = { x: 107.288, y: 6.313, z: 190.31, headingDeg: 135 };
+  const makeRteCtx = (groundY = pad.y) => ({
+    mapId: 'rte_kulliyesi',
+    ignoreDefaultBuildings: true,
+    takeoffPad: { ...pad, y: groundY },
+    getTerrainHeight: () => groundY,
+    checkBuildingCollision: (x, y, z, padM) => {
+      // Building w684465696 sitting on flat-map short_field_rto default (north=40 -> z=-40, x=0)
+      if (x + padM >= -15 && x - padM <= 15 && z + padM >= -55 && z - padM <= -25 && y >= 0 && y <= 40) {
+        return { id: 'w684465696', name: 'Rektörlük' };
+      }
+      return null;
+    },
+  });
+
+  // 1) short_field_rto spawns on RTE takeoffPad (clear of w684465696 at north=40), does not fail, and scores 100 on RTO abort
+  const rtoSpec = SCENARIOS.find(s => s.id === 'short_field_rto');
+  const rtoSim = new VTailFlightSim('runway');
+  rtoSim.setTerrainContext(makeRteCtx());
+  rtoSim.reset(rtoSpec.preset);
+  const rto0 = rtoSim.getState();
+  assert.equal(rto0.status.crashed, false);
+  assert.equal(rto0.status.onRunway, true);
+  assert.ok(Math.abs(rto0.pose.east - pad.x) < 1e-4);
+  assert.ok(Math.abs(rto0.pose.north - (-pad.z)) < 1e-4);
+  const rtoLesson = new FlightLesson('short_field_rto', rto0);
+  let braking = false;
+  for (let i = 0; i < 600 && !rtoLesson.summary; i++) {
+    const s = rtoSim.getState();
+    braking ||= s.velocity.groundspeedMs >= 7.5;
+    rtoSim.setInput({ armedSwitch: true, modePos: 2, throttle: i < 15 || braking ? 0 : 1, brake: Number(braking) });
+    rtoSim.step(1 / 60);
+    rtoLesson.step(rtoSim.getState(), 1 / 60);
+  }
+  assert.equal(rtoSim.getState().status.crashed, false);
+  assert.equal(rtoLesson.score, 100, `RTE short_field_rto RTO failed: ${rtoLesson.summary || rtoLesson.coach}`);
+
+  // 2) Dead-center RTE pad landing scores >= 80/100 with ~0 m centerline offset (not 107.3 m -> 0/100)
+  const landSim = new VTailFlightSim('runway');
+  landSim.setTerrainContext(makeRteCtx());
+  landSim.reset({ north: -pad.z, east: pad.x, up: pad.y + 0.55, airspeedMs: 16, yawDeg: pad.headingDeg, pitchDeg: 2, armed: true, modePos: 2 });
+  const landLesson = new FlightLesson('landing', landSim.getState());
+  landSim.setInput({ armedSwitch: true, modePos: 2, throttle: 0, pitch: -0.05 });
+  for (let i = 0; i < 180 && !landLesson.summary; i++) {
+    landSim.step(1 / 60);
+    landLesson.step(landSim.getState(), 1 / 60);
+  }
+  assert.ok(landLesson.score >= 80, `Expected RTE pad landing >= 80, got ${landLesson.score} (${landLesson.summary})`);
+  assert.match(landLesson.summary, /YUMUŞAK İNİŞ.*Merkez sapması 0\.[0-5] m/);
+
+  // 3) hand_launch_drill anchored to RTE pad heading (135 deg) & groundUp (6.313 m)
+  const hlSim = new VTailFlightSim('runway');
+  hlSim.setTerrainContext(makeRteCtx());
+  hlSim.reset('hand_launch_drill');
+  const hl0 = hlSim.getState();
+  const hlLesson = new FlightLesson('hand_launch_drill', hl0);
+  const hdgRad = (pad.headingDeg * Math.PI) / 180;
+  const climbState = {
+    ...hl0,
+    pose: {
+      ...hl0.pose,
+      north: -pad.z + 40 * Math.cos(hdgRad),
+      east: pad.x + 40 * Math.sin(hdgRad),
+      up: pad.y + 22,
+      agl: 22,
+      rollDeg: 0,
+      yawDeg: pad.headingDeg,
+    },
+    velocity: { ...hl0.velocity, groundTrackDeg: pad.headingDeg, verticalSpeedMs: 1.5 },
+    performance: { ...hl0.performance, stallMarginMs: 6.0 },
+    status: { ...hl0.status, onGround: false, stalled: false, landingEvent: null },
+  };
+  for (let i = 0; i < 3; i++) hlLesson.step(climbState, 1.0);
+  assert.equal(hlLesson.score, 100, `RTE hand_launch_drill failed: ${hlLesson.summary || hlLesson.coach}`);
+
+  // 4) takeoff on elevated +40 m RTE pad does not instant-complete at spawn and scores 100/100 along 135 deg heading
+  const toSim = new VTailFlightSim('runway');
+  toSim.setTerrainContext(makeRteCtx(40.0));
+  toSim.reset('runway');
+  const to0 = toSim.getState();
+  const toLesson = new FlightLesson('takeoff', to0);
+  // 5 m above +40 m pad (MSL 45 m) must NOT finish takeoff (needs >= 30 m above pad!)
+  toLesson.step({
+    ...to0,
+    pose: { ...to0.pose, up: 45, agl: 5, rollDeg: 0 },
+    velocity: { ...to0.velocity, verticalSpeedMs: 2.0 },
+    performance: { ...to0.performance, stallMarginMs: 6.0 },
+    status: { ...to0.status, onGround: false },
+  }, 0.1);
+  assert.equal(toLesson.summary, '', 'takeoff on +40 m hill must not complete at 5 m AGL');
+  // Climbing 32 m above +40 m pad along 135 deg heading -> 100/100 (zero lateral east penalty)
+  toLesson.step({
+    ...to0,
+    pose: {
+      ...to0.pose,
+      north: -pad.z + 80 * Math.cos(hdgRad),
+      east: pad.x + 80 * Math.sin(hdgRad),
+      up: 72,
+      agl: 32,
+      rollDeg: 0,
+    },
+    velocity: { ...to0.velocity, verticalSpeedMs: 2.5 },
+    performance: { ...to0.performance, stallMarginMs: 6.0 },
+    status: { ...to0.status, onGround: false },
+  }, 0.1);
+  assert.equal(toLesson.score, 100, `Expected 100/100 on RTE takeoff along pad heading, got ${toLesson.score} (${toLesson.summary})`);
+});

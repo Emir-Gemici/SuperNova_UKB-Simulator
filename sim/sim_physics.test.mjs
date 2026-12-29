@@ -891,3 +891,383 @@ describe('Suite 13: Teknofest E-M Performance Metrics & combat_lock Preset', () 
     assert.ok(Math.abs(sim.getState().velocity.airspeedMs - 32.0) < 0.05);
   });
 });
+
+describe('Suite: RTE Külliyesi Sloped Terrain & Building Collision', () => {
+  it('(a) sloped terrain ground contact settles at real getTerrainHeight (not y=0)', () => {
+    const slope = (x, z) => 12.0 + 0.04 * x - 0.03 * z;
+    const sim = new VTailFlightSim('runway');
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: { x: 100, y: slope(100, 150), z: 150, headingDeg: 135 },
+      getTerrainHeight: slope,
+      checkBuildingCollision: () => null,
+    });
+    sim.reset('runway');
+    const padGroundY = slope(100, 150);
+    const s0 = sim.getState();
+    assert.equal(s0.pose.east, 100);
+    assert.equal(s0.pose.north, -150);
+    assert.ok(Math.abs(s0.pose.up - (padGroundY + DEFAULT_AIRCRAFT_PARAMS.gearHeightM)) < 1e-4);
+    assert.equal(s0.status.onGround, true);
+
+    stepFrames(sim, 60);
+    const s1 = sim.getState();
+    assert.equal(s1.status.crashed, false);
+    assert.equal(s1.status.onGround, true);
+    assert.ok(s1.pose.up > padGroundY && s1.pose.up < padGroundY + 0.35, `Expected resting on slope ${padGroundY}, got ${s1.pose.up}`);
+    assert.ok(Math.abs(s1.pose.up - (slope(s1.pose.east, -s1.pose.north) + DEFAULT_AIRCRAFT_PARAMS.gearHeightM)) < 0.12);
+
+    // Dropping from 1.2 m AGL on a steeper spot settles onto that spot's slope height, not 0
+    const dropX = 40;
+    const dropZ = -20;
+    const dropGround = slope(dropX, dropZ);
+    sim.reset({ north: -dropZ, east: dropX, up: dropGround + 1.2, airspeedMs: 0, armed: false });
+    stepFrames(sim, 120);
+    const sDrop = sim.getState();
+    assert.ok(sDrop.pose.up > dropGround - 0.05 && sDrop.pose.up < dropGround + 0.5, `drop up=${sDrop.pose.up}, ground=${dropGround}`);
+    assert.ok(sDrop.pose.up > 5.0, 'Must never fall through to y=0');
+  });
+
+  it('(b) aircraft entering an RTE building collider triggers building crash impact', () => {
+    const bldg = { id: 'w_test_faculty', name: 'M1' };
+    const sim = new VTailFlightSim('runway');
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: () => 10.0,
+      checkBuildingCollision: (x, y, z, padM) => {
+        if (x + padM >= -10 && x - padM <= 10 && z + padM >= -30 && z - padM <= -10 && y >= 7.5 && y <= 25.0) {
+          return bldg;
+        }
+        return null;
+      },
+    });
+    // Spawn 4 m south of building (z = -6, north = +6) flying north toward -Z at 20 m/s
+    sim.reset({ north: 6, east: 0, up: 16.0, airspeedMs: 20.0, yawDeg: 0, armed: true, modePos: 2 });
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65 });
+    for (let i = 0; i < 60 && !sim.getState().status.crashed; i++) sim.step(DT);
+    const s = sim.getState();
+    assert.equal(s.status.crashed, true, 'Entering RTE building collider must crash');
+    assert.equal(s.status.impact?.kind, 'building');
+    assert.equal(s.status.impact?.buildingId, 'w_test_faculty');
+  });
+
+  it('(c) clearing terrain context restores flat y=0 ground behavior', () => {
+    const sim = new VTailFlightSim('runway');
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: { x: 100, y: 15, z: 150, headingDeg: 90 },
+      getTerrainHeight: () => 15.0,
+      checkBuildingCollision: () => null,
+    });
+    sim.reset('runway');
+    assert.ok(sim.getState().pose.up > 15.0);
+    sim.setTerrainContext(null);
+    sim.reset('runway');
+    const s = sim.getState();
+    assert.equal(s.pose.north, -100);
+    assert.equal(s.pose.east, 0);
+    assert.ok(Math.abs(s.pose.up - DEFAULT_AIRCRAFT_PARAMS.gearHeightM) < 1e-4);
+  });
+
+  it('(d) hand_launch and hand_launch_drill spawn at takeoffPad at groundUp + 1.8 m clear of buildings at (0, 100..110)', () => {
+    const slope = (x, z) => 14.0 + 0.03 * x - 0.02 * z;
+    const pad = { x: 100, y: slope(100, 150), z: 150, headingDeg: 135 };
+    const padGroundY = slope(pad.x, pad.z);
+    const sim = new VTailFlightSim('runway');
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: pad,
+      getTerrainHeight: slope,
+      checkBuildingCollision: (x, y, z, padM) => {
+        if (x + padM >= -15 && x - padM <= 15 && z + padM >= 90 && z - padM <= 120 && y >= 0 && y <= 40) {
+          return { id: 'w684465694', name: 'w684465694' };
+        }
+        return null;
+      },
+    });
+
+    // Runway still spawns at takeoffPad at groundUp + gearHeightM
+    sim.reset('runway');
+    const sRwy = sim.getState();
+    assert.equal(sRwy.pose.east, pad.x);
+    assert.equal(sRwy.pose.north, -pad.z);
+    assert.ok(Math.abs(sRwy.pose.up - (padGroundY + DEFAULT_AIRCRAFT_PARAMS.gearHeightM)) < 1e-4);
+    assert.ok(Math.abs(sRwy.pose.agl - DEFAULT_AIRCRAFT_PARAMS.gearHeightM) < 1e-4);
+
+    for (const preset of ['hand_launch', 'hand_launch_drill']) {
+      sim.reset(preset);
+      const s0 = sim.getState();
+      assert.equal(s0.pose.east, pad.x, `${preset} east`);
+      assert.equal(s0.pose.north, -pad.z, `${preset} north`);
+      assert.ok(Math.abs(s0.pose.yawDeg - pad.headingDeg) < 1e-4, `${preset} yaw=${s0.pose.yawDeg}`);
+      assert.ok(Math.abs(s0.pose.up - (padGroundY + 1.8)) < 1e-4, `${preset} up=${s0.pose.up}, expected=${padGroundY + 1.8}`);
+      assert.ok(Math.abs(s0.pose.agl - 1.8) < 1e-4, `${preset} agl=${s0.pose.agl}`);
+      assert.equal(s0.status.crashed, false, `${preset} must not crash on spawn`);
+      assert.equal(s0.status.onGround, false, `${preset} must spawn airborne above pad`);
+
+      sim.setInput({ armedSwitch: true, modePos: 2, throttle: 1.0, roll: 0, pitch: 0, yaw: 0 });
+      stepFrames(sim, 30);
+      const s1 = sim.getState();
+      assert.equal(s1.status.crashed, false, `${preset} must stay clear of buildings after launch (${s1.status.crashReason})`);
+    }
+  });
+
+  it('(e) pose.agl equals pose.up - groundUp on positive/negative sloped terrain and equals pose.up when terrain context is null', () => {
+    const sim = new VTailFlightSim('airborne');
+
+    // Positive hillside groundUp
+    const hill = (x, z) => 28.0 + 0.05 * x + 0.04 * z;
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: hill,
+      checkBuildingCollision: () => null,
+    });
+    const hillGround = hill(50, -40);
+    sim.reset({ north: 40, east: 50, up: hillGround + 12.5, airspeedMs: 22, armed: true, modePos: 2 });
+    const sHill0 = sim.getState();
+    assert.ok(Math.abs(sHill0.pose.agl - 12.5) < 1e-6);
+    assert.ok(Math.abs(sHill0.pose.agl - (sHill0.pose.up - hillGround)) < 1e-6);
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65 });
+    stepFrames(sim, 15);
+    const sHill1 = sim.getState();
+    const hillGround1 = hill(sHill1.pose.east, -sHill1.pose.north);
+    assert.ok(Math.abs(sHill1.pose.agl - (sHill1.pose.up - hillGround1)) < 1e-6);
+
+    // Negative valley groundUp (-25 m) with both negative and positive pose.up
+    const valley = (x, z) => -25.0 + 0.02 * x - 0.01 * z;
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: valley,
+      checkBuildingCollision: () => null,
+    });
+    sim.reset({ north: 0, east: 0, up: -10.0, airspeedMs: 22, armed: true, modePos: 2 });
+    const sValNeg = sim.getState();
+    assert.ok(sValNeg.pose.up < 0, `expected negative pose.up in valley, got ${sValNeg.pose.up}`);
+    assert.ok(Math.abs(sValNeg.pose.agl - 15.0) < 1e-6, `expected agl=15, got ${sValNeg.pose.agl}`);
+    assert.ok(Math.abs(sValNeg.pose.agl - (sValNeg.pose.up - valley(0, 0))) < 1e-6);
+
+    sim.reset({ north: 0, east: 0, up: 5.0, airspeedMs: 22, armed: true, modePos: 2 });
+    const sValPos = sim.getState();
+    assert.ok(Math.abs(sValPos.pose.agl - 30.0) < 1e-6, `expected agl=30, got ${sValPos.pose.agl}`);
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65 });
+    stepFrames(sim, 15);
+    const sValStep = sim.getState();
+    const valGroundStep = valley(sValStep.pose.east, -sValStep.pose.north);
+    assert.ok(Math.abs(sValStep.pose.agl - (sValStep.pose.up - valGroundStep)) < 1e-6);
+
+    // Null terrain context -> agl === up and default flat-map spawn preserved
+    sim.setTerrainContext(null);
+    for (const preset of ['runway', 'hand_launch', 'airborne']) {
+      sim.reset(preset);
+      const sFlat = sim.getState();
+      assert.equal(sFlat.pose.agl, sFlat.pose.up, `${preset} flat map agl must equal up`);
+    }
+    sim.reset('hand_launch');
+    const sFlatHl = sim.getState();
+    assert.equal(sFlatHl.pose.north, -100);
+    assert.equal(sFlatHl.pose.east, 0);
+    assert.equal(sFlatHl.pose.up, 1.8);
+    assert.equal(sFlatHl.pose.agl, 1.8);
+  });
+
+  it('(f) sloped-terrain impact closing speed crashes on 30 deg hillside; wingtips and prop hubs sample local terrain height', () => {
+    // 1) Flying 22 m/s level head-on into a 30 deg hillside MUST crash (never soft-land or teleport uphill)
+    const tan30 = Math.tan((30 * Math.PI) / 180);
+    const hill30 = (_x, z) => {
+      const north = -z;
+      return north > 20 ? (north - 20) * tan30 : 0;
+    };
+    const simHill = new VTailFlightSim('runway');
+    simHill.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: hill30,
+      checkBuildingCollision: () => null,
+    });
+    simHill.reset({ north: 10, east: 0, up: 4.5, airspeedMs: 22.0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: true, modePos: 2 });
+    simHill.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65, pitch: 0, roll: 0, yaw: 0 });
+    for (let i = 0; i < 120 && !simHill.getState().status.crashed; i++) simHill.step(DT);
+    const sHill = simHill.getState();
+    assert.equal(sHill.status.crashed, true, '22 m/s into 30 deg slope must crash');
+    assert.equal(sHill.status.landingEvent?.grade, 'crash', `expected crash grade, got ${sHill.status.landingEvent?.grade}`);
+    assert.ok(sHill.status.landingEvent.verticalSpeedMs > 8.0, `expected steep closing speed > 8 m/s, got ${sHill.status.landingEvent.verticalSpeedMs}`);
+
+    // 2) Wingtip sampling local side-slope terrain height (CG stays clear while right wingtip clips side embankment)
+    // Both crossing into a rising side-slope and already-embedded side-slope tip must trigger contact/crash
+    const sideBank = (x, z) => (-z > 1.0 && x > 0.25 ? (x - 0.25) * 1.5 : 0);
+    const simWing = new VTailFlightSim('runway', { failuresEnabled: true });
+    simWing.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: sideBank,
+      checkBuildingCollision: () => null,
+    });
+    simWing.reset({ north: 0, east: 0, up: 0.50, airspeedMs: 18.0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: true, modePos: 1 });
+    simWing.setInput({ armedSwitch: true, modePos: 1, throttle: 0.5, roll: 0, pitch: 0, yaw: 0 });
+    stepFrames(simWing, 10);
+    const sWing = simWing.getState();
+    assert.ok(
+      sWing.status.crashed || sWing.damage.wingR !== 'ok',
+      `expected right wingtip side-slope contact/crash, got crashed=${sWing.status.crashed}, wingR=${sWing.damage.wingR}`
+    );
+
+    const staticSideBank = (x, _z) => (x > 0.25 ? (x - 0.25) * 1.5 : 0);
+    simWing.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: staticSideBank,
+      checkBuildingCollision: () => null,
+    });
+    simWing.reset({ north: 0, east: 0, up: 0.50, airspeedMs: 18.0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: true, modePos: 1 });
+    simWing.setInput({ armedSwitch: true, modePos: 1, throttle: 0.5, roll: 0, pitch: 0, yaw: 0 });
+    simWing.step(DT);
+    const sWingEmb = simWing.getState();
+    assert.ok(
+      sWingEmb.status.crashed || sWingEmb.damage.wingR !== 'ok',
+      `expected embedded right wingtip side-slope contact/crash, got crashed=${sWingEmb.status.crashed}, wingR=${sWingEmb.damage.wingR}`
+    );
+
+    // 3) Prop hub sampling local terrain height directly under spinning propeller (CG clear, right prop hits mound)
+    const rightPropMound = (x, _z) => (x > 0.20 ? 0.35 : 0);
+    const simProp = new VTailFlightSim('runway', { failuresEnabled: true, motorLayout: 'twin_wing' });
+    simProp.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: rightPropMound,
+      checkBuildingCollision: () => null,
+    });
+    simProp.reset({ north: 0, east: 0, up: 0.35, airspeedMs: 12.0, yawDeg: 0, pitchDeg: 0, rollDeg: 0, armed: true, modePos: 1 });
+    simProp.setInput({ armedSwitch: true, modePos: 1, throttle: 0.7 });
+    stepFrames(simProp, 5);
+    const sProp = simProp.getState();
+    assert.equal(sProp.damage.motorR, 'prop_strike', `expected right prop_strike on local mound, got ${sProp.damage.motorR}`);
+    assert.equal(sProp.damage.motorL, 'ok', 'left prop over flat terrain must remain intact');
+  });
+
+  it('(g) RTE pad centerlineOffsetM, AGL wind shear/thermal, RTE pilot position, building crash name, and valley specificEnergyM', () => {
+    const pad = { x: 107.288, y: 6.313, z: 190.31, headingDeg: 135 };
+    const flatAtPad = () => pad.y;
+    const sim = new VTailFlightSim('runway');
+    sim.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: pad,
+      getTerrainHeight: flatAtPad,
+      checkBuildingCollision: () => null,
+    });
+
+    // 1) Dead-center touchdown on RTE pad -> onRunway=true and centerlineOffsetM near 0 (not 107.3 m)
+    sim.reset({ north: -pad.z, east: pad.x, up: pad.y + 0.55, airspeedMs: 16, yawDeg: pad.headingDeg, pitchDeg: 2, armed: true, modePos: 2 });
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0, pitch: -0.05 });
+    for (let i = 0; i < 180 && !sim.getState().status.landingEvent; i++) sim.step(DT);
+    const sLand = sim.getState();
+    assert.ok(sLand.status.landingEvent, 'expected touchdown event on RTE pad');
+    assert.equal(sLand.status.landingEvent.onRunway, true);
+    assert.ok(sLand.status.landingEvent.centerlineOffsetM < 1.0, `expected centerlineOffsetM < 1 m, got ${sLand.status.landingEvent.centerlineOffsetM}`);
+
+    // Touchdown 5 m perpendicular to pad heading -> centerlineOffsetM ~ 5 m
+    const hdgRad = (pad.headingDeg * Math.PI) / 180;
+    const offN = -pad.z + (-5 * Math.sin(hdgRad));
+    const offE = pad.x + (5 * Math.cos(hdgRad));
+    sim.reset({ north: offN, east: offE, up: pad.y + 0.55, airspeedMs: 16, yawDeg: pad.headingDeg, pitchDeg: 2, armed: true, modePos: 2 });
+    sim.setInput({ armedSwitch: true, modePos: 2, throttle: 0, pitch: -0.05 });
+    for (let i = 0; i < 180 && !sim.getState().status.landingEvent; i++) sim.step(DT);
+    const sOff = sim.getState();
+    assert.ok(sOff.status.landingEvent, 'expected offset touchdown event');
+    assert.ok(Math.abs(sOff.status.landingEvent.centerlineOffsetM - 5.0) < 0.8, `expected ~5 m offset, got ${sOff.status.landingEvent.centerlineOffsetM}`);
+
+    // 2) RTE pilot position matches takeoffPad (north: -pad.z, east: pad.x + 14, up: ground + 1.7)
+    const pilotN = -pad.z;
+    const pilotE = pad.x + 14;
+    const pilotU = pad.y + 1.7;
+    sim.reset({ north: pilotN + 40, east: pilotE, up: pilotU, airspeedMs: 20, yawDeg: 180, armed: true, modePos: 2 });
+    const sToward = sim.getState();
+    assert.ok(Math.abs(sToward.status.distanceFromPilotM - 40) < 0.5, `distanceFromPilotM=${sToward.status.distanceFromPilotM}`);
+    assert.equal(sToward.status.headingTowardPilot, true);
+    sim.reset({ north: pilotN + 40, east: pilotE, up: pilotU, airspeedMs: 20, yawDeg: 0, armed: true, modePos: 2 });
+    assert.equal(sim.getState().status.headingTowardPilot, false);
+
+    // 3) AGL wind shear & thermal on valley (-35 m) and hilltop (+80 m)
+    const simValley = new VTailFlightSim('airborne');
+    simValley.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: () => -35.0,
+      checkBuildingCollision: () => null,
+    });
+    // At up = 0 m over -35 m valley -> agl = 35 m -> full shear (100%) & full thermal
+    simValley.reset({ north: 0, east: 45, up: 0.0, airspeedMs: 22, armed: true, modePos: 2 });
+    simValley.setWind({ speedMs: 10, dirDeg: 90, shear: true, thermal: true });
+    const wValley = simValley.getState().velocity.windVector;
+    assert.ok(Math.abs(wValley[1] - 10.0) < 0.1, `valley 35 m AGL must get full wind, got ${wValley[1]}`);
+    assert.ok(wValley[2] > 2.9, `valley 35 m AGL must get full thermal, got ${wValley[2]}`);
+
+    // Hilltop +80 m at up = 82 m -> agl = 2 m -> strong shear reduction (< 50% of 10 m/s)
+    simValley.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: () => 80.0,
+      checkBuildingCollision: () => null,
+    });
+    simValley.reset({ north: 0, east: 45, up: 82.0, airspeedMs: 22, armed: true, modePos: 2 });
+    simValley.setWind({ speedMs: 10, dirDeg: 90, shear: true, thermal: true });
+    const wHill = simValley.getState().velocity.windVector;
+    assert.ok(wHill[1] < 5.0, `hilltop 2 m AGL must apply surface shear (<5 m/s), got ${wHill[1]}`);
+    assert.ok(wHill[2] < 0.3, `hilltop 2 m AGL must damp thermal near ground, got ${wHill[2]}`);
+
+    // 4) Negative valley specificEnergyM does not clamp potential energy to 0
+    simValley.setTerrainContext({
+      mapId: 'rte_kulliyesi',
+      ignoreDefaultBuildings: true,
+      takeoffPad: null,
+      getTerrainHeight: () => -40.0,
+      checkBuildingCollision: () => null,
+    });
+    simValley.setWind('calm');
+    simValley.reset({ north: 0, east: 0, up: -25.0, airspeedMs: 20.0, armed: true, modePos: 2 });
+    const eLow = simValley.getState().performance.specificEnergyM;
+    simValley.reset({ north: 0, east: 0, up: -10.0, airspeedMs: 20.0, armed: true, modePos: 2 });
+    const eHigh = simValley.getState().performance.specificEnergyM;
+    assert.ok(Math.abs((eHigh - eLow) - 15.0) < 0.05, `expected +15 m specificEnergyM in valley, got ${eHigh - eLow}`);
+
+    // 5) Building crash reason prefers building.name and avoids leaking raw OSM IDs
+    for (const [bldg, expectPat, forbidPat] of [
+      [{ id: 'w684465694', name: 'M1 Mühendislik' }, /M1 Mühendislik binasına çarpıldı/, /w684465694/],
+      [{ id: 'w684465694', name: '' }, /Kampüs binasına çarpıldı/, /w684465694/],
+    ]) {
+      const simB = new VTailFlightSim('runway');
+      simB.setTerrainContext({
+        mapId: 'rte_kulliyesi',
+        ignoreDefaultBuildings: true,
+        takeoffPad: null,
+        getTerrainHeight: () => 10.0,
+        checkBuildingCollision: (x, y, z, padM) => (
+          x + padM >= -10 && x - padM <= 10 && z + padM >= -30 && z - padM <= -10 && y >= 7.5 && y <= 25.0 ? bldg : null
+        ),
+      });
+      simB.reset({ north: 6, east: 0, up: 16.0, airspeedMs: 20.0, yawDeg: 0, armed: true, modePos: 2 });
+      simB.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65 });
+      for (let i = 0; i < 60 && !simB.getState().status.crashed; i++) simB.step(DT);
+      const sb = simB.getState();
+      assert.equal(sb.status.crashed, true);
+      assert.equal(sb.status.impact?.buildingId, 'w684465694');
+      assert.match(sb.status.crashReason, expectPat);
+      assert.doesNotMatch(sb.status.crashReason, forbidPat);
+    }
+  });
+});

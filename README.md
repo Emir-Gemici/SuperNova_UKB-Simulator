@@ -228,6 +228,13 @@ python -B -m unittest discover -s tests -p "test_server_api.py" -v
 
 # 5) Çıkarılmış sivil arşiv üzerinde donanım sınıfı + çift-istemci WebGL2 kıyaslaması
 python -B tests\bench_hardware_classes.py
+
+# 6) Opsiyonel: RTE Külliyesi çevrimdışı harita verilerini tek seferlik üret (.gitignore kapsamındadır)
+# Önkoşul (yalnızca scripts/ üretim araçları için; sim_server.py saf Python stdlib ile çalışır):
+pip install numpy pillow
+python scripts/fetch_rte_kulliyesi.py
+python scripts/build_rte_campus.py
+python scripts/build_rte_details.py
 ```
 
 Ayrıntılı ortam kurulumu, sandbox sınırları ve tam test akışı için bkz. [TEST_INFRA.md](TEST_INFRA.md).

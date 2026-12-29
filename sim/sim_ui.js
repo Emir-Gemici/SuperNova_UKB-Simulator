@@ -14,7 +14,7 @@ import {
   computeAirframeSummary,
 } from './sim_airframe_calc.js';
 import { mountDebrief } from './sim_debrief.js';
-import { AIRFIELD_MAPS, GRAPHICS_QUALITIES, VISUAL_WEATHER_PRESETS, VTailRenderer, hangarAvailable } from './sim_renderer.js';
+import { AIRFIELD_MAPS, GRAPHICS_QUALITIES, VISUAL_WEATHER_PRESETS, RTE_TIME_OF_DAY_PRESETS, resolveMapId, VTailRenderer, hangarAvailable } from './sim_renderer.js';
 import { GamepadSource } from './sim_gamepad.js';
 import { FlightAudio } from './sim_audio.js';
 import { SCENARIOS, getScenariosForScope, FlightLesson, lessonAircraftOverrides } from './sim_scenarios.js';
@@ -116,7 +116,7 @@ const comparison = [
 ];
 
 const primaryGauges = [
-  ['alt', 'İrtifa', 'm', s => s.pose.up],
+  ['alt', 'İrtifa', 'm', s => Number.isFinite(s.pose.agl) ? s.pose.agl : s.pose.up],
   ['vz', 'Dikey hız', 'm/s', s => s.velocity.verticalSpeedMs],
   ['heading', 'İstikamet', '°', s => s.pose.yawDeg],
 ];
@@ -133,7 +133,7 @@ const secondaryGauges = [
   ['simPowerW', 'Güç', 'W', s => s.propulsion?.powerW ?? 0],
   ['simCurrentA', 'Paket Akım', 'A', s => s.propulsion?.currentA ?? 0],
   ['simEscCurrentA', 'ESC/Motor', 'A', s => s.propulsion?.escCurrentMaxA ?? 0],
-  ['simVoltV', 'Batarya V', 'V', s => s.propulsion?.packVoltageV ?? (sim.getAircraftParams().batteryCellsS * 3.85)],
+  ['simVoltV', 'Batarya V', 'V', s => s.propulsion?.packVoltageV ?? ((cachedAircraftParams?.batteryCellsS || 3) * 3.85)],
   ['simBattPct', 'Batarya %', '%', s => s.propulsion?.batteryRemainingPct ?? 100],
   ['simEscTemp', 'ESC Sıc.', '°C', s => Math.max(s.damage?.escTempL ?? 15, s.propulsion?.motorCount === 2 ? (s.damage?.escTempR ?? 15) : -99)],
   ['simStallPct', 'Stall', '%', s => Math.round(Math.max(s.aero?.leftStallFrac ?? 0, s.aero?.rightStallFrac ?? 0) * 100)],
@@ -168,6 +168,7 @@ root.innerHTML = `
         <button type="button" id="simOpenReview">Kayıt İncele</button>
         <button type="button" id="simFullscreen" title="Tam ekran">Tam Ekran</button>
       </div>
+      <p id="simMapNotice" class="sim-status" role="status" hidden></p>
       <div class="sim-row sim-cam-bar" aria-label="Kamera">${Object.entries(cameras).map(([id, label], i) => {
         const short = id === 'los' ? 'LOS' : id === 'chase' ? 'Takip' : id === 'fpv' ? 'FPV' : 'Hangar';
         return `<button data-camera="${id}" title="${label}">${i + 1}·${short}</button>`;
@@ -204,6 +205,23 @@ root.innerHTML = `
         <label class="sim-inline-field">Islak Pist <output id="simWetnessOut">0%</output><input id="simWetness" type="range" min="0" max="100" value="0" style="width:90px"></label>
         <label class="sim-inline-field">3B Ölçek<select id="simRenderScale"><option value="1" selected>100% (Tam)</option><option value="0.85">85%</option><option value="0.75">75%</option></select></label>
         <label class="sim-check"><input id="simReducedMotion" type="checkbox">Hareketi Azalt</label>
+        <label class="sim-check"><input id="simTextureEnabled" type="checkbox" checked>Yüzey Dokuları (01 Texture · Alt+T)</label>
+        <label class="sim-check"><input id="simShadowsEnabled" type="checkbox" checked>Güneş Gölgeleri (02 Shadow · Alt+S)</label>
+        <label class="sim-check"><input id="simPbrNormalEnabled" type="checkbox" checked>Normal Map &amp; PBR (03 PBR · Alt+P)</label>
+        <label class="sim-check"><input id="simSssEnabled" type="checkbox" checked>Işık Geçirgenliği (04 SSS · Alt+B)</label>
+        <label class="sim-check"><input id="simPlanarReflectionEnabled" type="checkbox" checked>Düzlemsel Yansıma (05 Water · Alt+R)</label>
+        <label class="sim-check"><input id="simCausticsEnabled" type="checkbox" checked>Su Kaustikleri (06 Caustics · Alt+C)</label>
+        <label class="sim-check"><input id="simVolumetricFogEnabled" type="checkbox" checked>Hacimsel Sis (07 VolFog · Alt+F)</label>
+        <label class="sim-inline-field">Sis Adımı<select id="simVolFogSteps"><option value="16" selected>16 (Hızlı)</option><option value="24">24 (Dengeli)</option><option value="30">30 (Yüksek)</option></select></label>
+        <label class="sim-inline-field">Gölge<select id="simShadowRes"><option value="2048" selected>2048 (Dengeli)</option><option value="4096">4096 (Ultra)</option></select></label>
+        <label class="sim-inline-field">FPS Limiti<select id="simFpsLimit"><option value="120" selected>120 FPS</option><option value="60">60 FPS</option><option value="0">Sınırsız</option></select></label>
+        <label class="sim-check"><input id="simBloomEnabled" type="checkbox" checked>HDR Parlama (08 Bloom · Alt+E)</label>
+        <label class="sim-check"><input id="simFxaaEnabled" type="checkbox" checked>FXAA Kenar Yumuşatma (Alt+X)</label>
+        <label class="sim-check"><input id="simFlareTestEnabled" type="checkbox">Alev / Flare Testi (08 Flare · Alt+L)</label>
+        <label class="sim-check"><input id="simCampusPropsEnabled" type="checkbox" checked>Kampüs Çevre Detayları (Alt+K)</label>
+        <label class="sim-check"><input id="simCampusLabelsEnabled" type="checkbox">Kampüs Etiketleri (Alt+N)</label>
+        <label class="sim-check"><input id="simPerfOverlayEnabled" type="checkbox">Performans Göstergesi (Alt+V)</label>
+        <label class="sim-inline-field">RTE Işık<select id="simRteTimeOfDay">${options(Object.values(RTE_TIME_OF_DAY_PRESETS).map(t => [t.id, t.label]))}</select></label>
       </div>
       <div id="simReviewCamControls" class="sim-row sim-compact-row" hidden>
         <label class="sim-inline-field">Yörünge Yön<input id="simOrbitYaw" type="range" min="-180" max="180" value="35" style="width:80px"></label>
@@ -304,9 +322,19 @@ const show = (id, value) => {
   if (el && el.textContent !== value) el.textContent = value;
 };
 const sim = new VTailFlightSim();
+let cachedAircraftParams = sim.getAircraftParams();
+const alertTileCache = new Map();
+let lastRenderAtMs = 0;
+let renderDtAcc = 0;
+const refreshCachedAircraftParams = (p = null) => {
+  cachedAircraftParams = p || sim.getAircraftParams();
+  return cachedAircraftParams;
+};
 let lastReviewActive = false;
 let preReviewLiveCamera = 'chase';
 let reviewRafPrevNow = null;
+let lastReviewRenderKey = '';
+let reviewPendingResetTemporal = false;
 const reviewCamButtons = Array.from(root.querySelectorAll('[data-review-cam]'));
 const syncReviewUiChrome = (rvState) => {
   const inReview = Boolean(rvState?.reviewMode);
@@ -323,6 +351,9 @@ const syncReviewUiChrome = (rvState) => {
     audio.silence();
     renderer?.resetTemporalState();
     reviewRafPrevNow = null;
+    lastReviewRenderKey = '';
+    reviewPendingResetTemporal = true;
+    lastRenderAtMs = 0;
   } else if (!inReview && lastReviewActive) {
     simClock.pause();
     held.clear();
@@ -332,6 +363,9 @@ const syncReviewUiChrome = (rvState) => {
     }
     renderer?.resetTemporalState();
     reviewRafPrevNow = null;
+    lastReviewRenderKey = '';
+    reviewPendingResetTemporal = false;
+    lastRenderAtMs = 0;
     lastDisplay = -Infinity;
   }
   lastReviewActive = inReview;
@@ -374,11 +408,99 @@ if (elements.simWetness) elements.simWetness.oninput = syncVisualEnv;
 if (elements.simRenderScale) {
   elements.simRenderScale.onchange = () => {
     renderer?.setRenderScale(Number(elements.simRenderScale.value) || 1.0);
+    lastRenderAtMs = 0;
   };
 }
 if (elements.simReducedMotion) {
   elements.simReducedMotion.onchange = () => {
     renderer?.setReducedMotion(elements.simReducedMotion.checked);
+  };
+}
+if (elements.simTextureEnabled) {
+  elements.simTextureEnabled.onchange = () => {
+    renderer?.setTextureEnabled(elements.simTextureEnabled.checked);
+  };
+}
+if (elements.simShadowsEnabled) {
+  elements.simShadowsEnabled.onchange = () => {
+    renderer?.setShadowsEnabled(elements.simShadowsEnabled.checked);
+  };
+}
+if (elements.simPbrNormalEnabled) {
+  elements.simPbrNormalEnabled.onchange = () => {
+    renderer?.setPbrNormalEnabled(elements.simPbrNormalEnabled.checked);
+  };
+}
+if (elements.simSssEnabled) {
+  elements.simSssEnabled.onchange = () => {
+    renderer?.setSssEnabled(elements.simSssEnabled.checked);
+  };
+}
+if (elements.simPlanarReflectionEnabled) {
+  elements.simPlanarReflectionEnabled.onchange = () => {
+    renderer?.setPlanarReflectionEnabled(elements.simPlanarReflectionEnabled.checked);
+  };
+}
+if (elements.simCausticsEnabled) {
+  elements.simCausticsEnabled.onchange = () => {
+    renderer?.setCausticsEnabled(elements.simCausticsEnabled.checked);
+  };
+}
+if (elements.simVolumetricFogEnabled) {
+  elements.simVolumetricFogEnabled.onchange = () => {
+    renderer?.setVolumetricFogEnabled(elements.simVolumetricFogEnabled.checked);
+  };
+}
+if (elements.simVolFogSteps) {
+  elements.simVolFogSteps.onchange = () => {
+    renderer?.setVolumetricFogConfig({ steps: Number(elements.simVolFogSteps.value) || 16 });
+    lastRenderAtMs = 0;
+  };
+}
+if (elements.simShadowRes) {
+  elements.simShadowRes.onchange = () => {
+    renderer?.setShadowConfig({ resolution: Number(elements.simShadowRes.value) || 2048 });
+    lastRenderAtMs = 0;
+  };
+}
+if (elements.simFpsLimit) {
+  elements.simFpsLimit.onchange = () => {
+    lastRenderAtMs = 0;
+  };
+}
+if (elements.simBloomEnabled) {
+  elements.simBloomEnabled.onchange = () => {
+    renderer?.setBloomEnabled(elements.simBloomEnabled.checked);
+  };
+}
+if (elements.simFxaaEnabled) {
+  elements.simFxaaEnabled.onchange = () => {
+    renderer?.setFxaaEnabled(elements.simFxaaEnabled.checked);
+  };
+}
+if (elements.simFlareTestEnabled) {
+  elements.simFlareTestEnabled.onchange = () => {
+    renderer?.setFlareTestEnabled(elements.simFlareTestEnabled.checked);
+  };
+}
+if (elements.simCampusPropsEnabled) {
+  elements.simCampusPropsEnabled.onchange = () => {
+    renderer?.setCampusPropsEnabled(elements.simCampusPropsEnabled.checked);
+  };
+}
+if (elements.simCampusLabelsEnabled) {
+  elements.simCampusLabelsEnabled.onchange = () => {
+    renderer?.setCampusLabelsEnabled(elements.simCampusLabelsEnabled.checked);
+  };
+}
+if (elements.simPerfOverlayEnabled) {
+  elements.simPerfOverlayEnabled.onchange = () => {
+    renderer?.setPerfOverlayEnabled(elements.simPerfOverlayEnabled.checked);
+  };
+}
+if (elements.simRteTimeOfDay) {
+  elements.simRteTimeOfDay.onchange = () => {
+    renderer?.setRteTimeOfDay(elements.simRteTimeOfDay.value);
   };
 }
 const syncReviewCamSliders = () => {
@@ -722,6 +844,7 @@ function apply(params) {
   const realismMode = elements.simRealism?.checked ? 'pilot' : 'standard';
   const failuresEnabled = Boolean(elements.simFailures?.checked);
   const applied = sim.setAircraftParams({ ...params, realismMode, failuresEnabled });
+  refreshCachedAircraftParams(applied);
   renderer?.setAircraftGeometry(applied);
   syncMotorFaultOptions(applied.motorCount);
   syncFlapUi(applied.hasFlaps);
@@ -967,6 +1090,7 @@ elements.simRealism.onchange = () => {
   const mode = elements.simRealism.checked ? 'pilot' : 'standard';
   try { localStorage.setItem(realismKey, mode); } catch {}
   const applied = sim.setRealismMode(mode);
+  refreshCachedAircraftParams(applied);
   sessionRecorder.recordRealismChange(simClock.tickIndex, mode);
   if (originalTrainingParams) {
     originalTrainingParams = buildAircraftParams({realismMode: mode, cruiseSpeedMs: originalTrainingParams.cruiseSpeedMs}, originalTrainingParams);
@@ -987,7 +1111,8 @@ try {
 elements.simFailures.onchange = () => {
   const enabled = Boolean(elements.simFailures.checked);
   try { localStorage.setItem(failuresKey, enabled ? '1' : '0'); } catch {}
-  sim.setFailuresEnabled(enabled);
+  const applied = sim.setFailuresEnabled(enabled);
+  refreshCachedAircraftParams(applied);
   sessionRecorder.recordFailuresChange(simClock.tickIndex, enabled);
   if (originalTrainingParams) {
     originalTrainingParams = buildAircraftParams({ failuresEnabled: enabled, cruiseSpeedMs: originalTrainingParams.cruiseSpeedMs }, originalTrainingParams);
@@ -1031,6 +1156,9 @@ function clearVirtual() {
   syncFlapUi(sim.getAircraftParams().hasFlaps);
 }
 function resetFlight() {
+  if (displayDebrief.getState().reviewMode) {
+    displayDebrief.exitReview();
+  }
   audio.reset();
   if (originalTrainingParams) {
     sim.setAircraftParams(originalTrainingParams);
@@ -1045,7 +1173,9 @@ function resetFlight() {
     originalTrainingParams = params;
     sim.setAircraftParams(overrides);
   }
-  const trainingParams = sim.getAircraftParams();
+  const trainingParams = refreshCachedAircraftParams();
+  lastRenderAtMs = 0;
+  renderDtAcc = 0;
   elements.simTrainingConfig.hidden = !changed;
   if (changed) {
     const note = spec.weather ? `Saha ${trainingParams.fieldElevationM} m · ${trainingParams.airTempC} °C · Yoğunluk irtifası ${Math.round(computeAirframeSummary(trainingParams).densityAltitudeM)} m` :
@@ -1096,6 +1226,7 @@ function resetFlight() {
     seeds: sim.getSeeds(),
     source: elements.simSource.value,
     fixedDt: simClock.fixedDt,
+    mapId: renderer?.getMap?.() || elements.simMap?.value || 'modern',
   });
   lastDisplay = -Infinity;
 }
@@ -1109,11 +1240,43 @@ try {
   const savedMap = localStorage.getItem(mapKey);
   if (savedMap && Object.hasOwn(AIRFIELD_MAPS, savedMap)) initialMapId = savedMap;
 } catch {}
+function setMapNotice(msg = '') {
+  if (!elements.simMapNotice) return;
+  elements.simMapNotice.textContent = msg;
+  elements.simMapNotice.hidden = !msg;
+}
+function syncTerrainContextForMap(mapId, { resetToPad = false } = {}) {
+  if (mapId === 'rte_kulliyesi') {
+    if (renderer?.getRteMeta?.()) {
+      setMapNotice('');
+      sim.setTerrainContext({
+        mapId: 'rte_kulliyesi',
+        ignoreDefaultBuildings: true,
+        takeoffPad: renderer.getRteTakeoffPad(),
+        getTerrainHeight: (x, z) => renderer.getTerrainHeight(x, z),
+        checkBuildingCollision: (x, y, z, padM) => renderer.checkRteBuildingCollision(x, y, z, padM),
+      });
+      if (resetToPad) resetFlight();
+      return true;
+    }
+    return false;
+  }
+  const hadTerrain = Boolean(sim.getTerrainContext());
+  sim.setTerrainContext(null);
+  if (resetToPad && hadTerrain) resetFlight();
+  return true;
+}
 elements.simMap.value = initialMapId;
 elements.simMap.onchange = () => {
   const nextMap = Object.hasOwn(AIRFIELD_MAPS, elements.simMap.value) ? elements.simMap.value : 'modern';
+  if (nextMap !== 'rte_kulliyesi') setMapNotice('');
   try { localStorage.setItem(mapKey, nextMap); } catch {}
-  renderer?.setMap(nextMap);
+  const ok = renderer ? renderer.setMap(nextMap) : true;
+  if (!ok) {
+    elements.simMap.value = 'modern';
+    try { localStorage.setItem(mapKey, 'modern'); } catch {}
+  }
+  syncTerrainContextForMap(ok ? nextMap : 'modern', { resetToPad: true });
   stage.focus({ preventScroll: true });
 };
 const graphicsKey = 'supernova_graphics_mode_v1';
@@ -1229,8 +1392,105 @@ function isFlightKey(code) {
     code === kb.brake;
 }
 window.addEventListener('keydown', e => {
-  if (!active || document.hidden || e.metaKey || e.altKey) return;
+  if (!active || document.hidden || e.metaKey) return;
   if (controlsUi.handleCaptureKey(e)) return;
+  if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+    if (!e.repeat && !e.target.closest?.('input[type=text], input[type=number], textarea, select, [contenteditable=true]')) {
+      if (e.code === 'KeyT') {
+        e.preventDefault();
+        const next = !(elements.simTextureEnabled ? elements.simTextureEnabled.checked : renderer?.getTextureEnabled?.());
+        if (elements.simTextureEnabled) elements.simTextureEnabled.checked = next;
+        renderer?.setTextureEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyS') {
+        e.preventDefault();
+        const next = !(elements.simShadowsEnabled ? elements.simShadowsEnabled.checked : renderer?.getShadowsEnabled?.());
+        if (elements.simShadowsEnabled) elements.simShadowsEnabled.checked = next;
+        renderer?.setShadowsEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyP') {
+        e.preventDefault();
+        const next = !(elements.simPbrNormalEnabled ? elements.simPbrNormalEnabled.checked : renderer?.getPbrNormalEnabled?.());
+        if (elements.simPbrNormalEnabled) elements.simPbrNormalEnabled.checked = next;
+        renderer?.setPbrNormalEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyB') {
+        e.preventDefault();
+        const next = !(elements.simSssEnabled ? elements.simSssEnabled.checked : renderer?.getSssEnabled?.());
+        if (elements.simSssEnabled) elements.simSssEnabled.checked = next;
+        renderer?.setSssEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyR') {
+        e.preventDefault();
+        const next = !(elements.simPlanarReflectionEnabled ? elements.simPlanarReflectionEnabled.checked : renderer?.getPlanarReflectionEnabled?.());
+        if (elements.simPlanarReflectionEnabled) elements.simPlanarReflectionEnabled.checked = next;
+        renderer?.setPlanarReflectionEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyC') {
+        e.preventDefault();
+        const next = !(elements.simCausticsEnabled ? elements.simCausticsEnabled.checked : renderer?.getCausticsEnabled?.());
+        if (elements.simCausticsEnabled) elements.simCausticsEnabled.checked = next;
+        renderer?.setCausticsEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyF') {
+        e.preventDefault();
+        const next = !(elements.simVolumetricFogEnabled ? elements.simVolumetricFogEnabled.checked : renderer?.getVolumetricFogEnabled?.());
+        if (elements.simVolumetricFogEnabled) elements.simVolumetricFogEnabled.checked = next;
+        renderer?.setVolumetricFogEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyE') {
+        e.preventDefault();
+        const next = !(elements.simBloomEnabled ? elements.simBloomEnabled.checked : renderer?.getBloomEnabled?.());
+        if (elements.simBloomEnabled) elements.simBloomEnabled.checked = next;
+        renderer?.setBloomEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyX') {
+        e.preventDefault();
+        const next = !(elements.simFxaaEnabled ? elements.simFxaaEnabled.checked : renderer?.getFxaaEnabled?.());
+        if (elements.simFxaaEnabled) elements.simFxaaEnabled.checked = next;
+        renderer?.setFxaaEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyL') {
+        e.preventDefault();
+        const next = !(elements.simFlareTestEnabled ? elements.simFlareTestEnabled.checked : renderer?.getFlareTestEnabled?.());
+        if (elements.simFlareTestEnabled) elements.simFlareTestEnabled.checked = next;
+        renderer?.setFlareTestEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyK') {
+        e.preventDefault();
+        const next = !(elements.simCampusPropsEnabled ? elements.simCampusPropsEnabled.checked : renderer?.getCampusPropsEnabled?.());
+        if (elements.simCampusPropsEnabled) elements.simCampusPropsEnabled.checked = next;
+        renderer?.setCampusPropsEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyN') {
+        e.preventDefault();
+        const next = !(elements.simCampusLabelsEnabled ? elements.simCampusLabelsEnabled.checked : renderer?.getCampusLabelsEnabled?.());
+        if (elements.simCampusLabelsEnabled) elements.simCampusLabelsEnabled.checked = next;
+        renderer?.setCampusLabelsEnabled?.(next);
+        return;
+      }
+      if (e.code === 'KeyV') {
+        e.preventDefault();
+        const next = !(elements.simPerfOverlayEnabled ? elements.simPerfOverlayEnabled.checked : renderer?.getPerfOverlayEnabled?.());
+        if (elements.simPerfOverlayEnabled) elements.simPerfOverlayEnabled.checked = next;
+        renderer?.setPerfOverlayEnabled?.(next);
+        return;
+      }
+    }
+    return;
+  }
+  if (e.altKey) return;
   if (e.target.closest?.('input[type=text], input[type=number], textarea, select, [contenteditable=true]')) return;
   if (e.target === elements.simYawTrim && e.key.startsWith('Arrow')) return;
   const kb = simControls.keyboard;
@@ -1354,10 +1614,16 @@ function buildTickInput(frameSource, tickDt) {
   };
 }
 function setTileAlert(id, level) {
-  const tile = elements[id]?.closest('div');
-  if (!tile) return;
-  tile.classList.toggle('sim-tile-warn', level === 'warn');
-  tile.classList.toggle('sim-tile-crit', level === 'crit');
+  let entry = alertTileCache.get(id);
+  if (entry === undefined) {
+    const tile = elements[id]?.closest('div') || null;
+    entry = tile ? { tile, level: '' } : null;
+    alertTileCache.set(id, entry);
+  }
+  if (!entry || entry.level === level) return;
+  entry.level = level;
+  entry.tile.classList.toggle('sim-tile-warn', level === 'warn');
+  entry.tile.classList.toggle('sim-tile-crit', level === 'crit');
 }
 function drawFlightMetrics(s) {
   show('speed', s.velocity.airspeedMs.toFixed(1));
@@ -1370,14 +1636,13 @@ function drawFlightMetrics(s) {
   }
   const battPct = s.propulsion?.batteryRemainingPct ?? 100;
   setTileAlert('simBattPct', battPct <= 5 ? 'crit' : battPct <= 15 ? 'warn' : '');
-  const pLive = sim.getAircraftParams();
   const cellV = s.propulsion?.cellVoltageV ?? 3.85;
   setTileAlert('simVoltV', cellV < 3.45 ? 'crit' : cellV < 3.65 ? 'warn' : '');
   const maxEscT = s.propulsion?.escTempMaxC ?? 15;
   const escBurst = s.damage?.escStateL === 'burst' || s.damage?.escStateR === 'burst';
   setTileAlert('simEscTemp', maxEscT >= 105 ? 'crit' : maxEscT >= 90 || escBurst ? 'warn' : '');
   const escMaxI = s.propulsion?.escCurrentMaxA ?? 0;
-  const escRated = pLive.escMaxCurrentA || 60;
+  const escRated = cachedAircraftParams?.escMaxCurrentA || 60;
   setTileAlert('simEscCurrentA', escMaxI > escRated * 1.2 ? 'crit' : escMaxI > escRated ? 'warn' : '');
   const stallFrac = Math.max(s.aero?.leftStallFrac ?? 0, s.aero?.rightStallFrac ?? 0);
   setTileAlert('simStallPct', s.status.stalled || stallFrac >= 0.85 ? 'crit' : stallFrac >= 0.6 ? 'warn' : '');
@@ -1445,6 +1710,8 @@ function buildReviewPresentationSnapshot(sample) {
   const north = Number.isFinite(sample.northM) ? sample.northM : 0;
   const east = Number.isFinite(sample.eastM) ? sample.eastM : 0;
   const up = Number.isFinite(sample.altitudeM) ? sample.altitudeM : 0;
+  const groundY = renderer?.getTerrainHeight ? renderer.getTerrainHeight(east, -north) : 0;
+  const agl = Number.isFinite(groundY) ? (up - groundY) : up;
   const tas = Number.isFinite(sample.tasMs) ? sample.tasMs : 0;
   const throttle = Number.isFinite(sample.throttle) ? sample.throttle : 0;
   return {
@@ -1453,6 +1720,7 @@ function buildReviewPresentationSnapshot(sample) {
       north,
       east,
       up,
+      agl,
       webglPos: [east, up, -north],
       rollDeg: Number.isFinite(sample.rollDeg) ? sample.rollDeg : 0,
       pitchDeg: Number.isFinite(sample.pitchDeg) ? sample.pitchDeg : 0,
@@ -1499,13 +1767,19 @@ function buildReviewPresentationSnapshot(sample) {
       stallSpeed1gMs: params.stallSpeed1gMs || 11,
     },
     fc: { stateName: 'KAYIT İNCELEME', modeName: 'TEKRAR', armed: false, failsafe: false },
-    status: { onGround: up <= 0.35, onRunway: up <= 0.35, crashed: false, stalled: false },
+    status: { onGround: agl <= 0.35, onRunway: agl <= 0.35, crashed: false, stalled: false },
   };
 }
 function drawReviewReadouts(sample) {
   show('speed', Number.isFinite(sample.tasMs) ? sample.tasMs.toFixed(1) : '—');
   show('simSpeedKmh', Number.isFinite(sample.tasMs) ? (sample.tasMs * 3.6).toFixed(1) : '—');
-  show('alt', Number.isFinite(sample.altitudeM) ? sample.altitudeM.toFixed(1) : '—');
+  const northRv = Number.isFinite(sample.northM) ? sample.northM : 0;
+  const eastRv = Number.isFinite(sample.eastM) ? sample.eastM : 0;
+  const gndRv = renderer?.getTerrainHeight ? renderer.getTerrainHeight(eastRv, -northRv) : 0;
+  const altDisplayRv = Number.isFinite(sample.altitudeM)
+    ? (Number.isFinite(gndRv) ? sample.altitudeM - gndRv : sample.altitudeM)
+    : NaN;
+  show('alt', Number.isFinite(altDisplayRv) ? altDisplayRv.toFixed(1) : '—');
   show('heading', Number.isFinite(sample.yawDeg) ? sample.yawDeg.toFixed(1) : '—');
   show('bank', Number.isFinite(sample.rollDeg) ? sample.rollDeg.toFixed(1) : '—');
   show('nose', Number.isFinite(sample.pitchDeg) ? sample.pitchDeg.toFixed(1) : '—');
@@ -1536,17 +1810,27 @@ function tick(now) {
     reviewRafPrevNow = now;
     if (rv.playing) displayDebrief.stepReview(dtRv);
     const rvCur = displayDebrief.getState();
-    const resetTemporal = displayDebrief.consumeResetTemporal();
+    if (displayDebrief.consumeResetTemporal()) reviewPendingResetTemporal = true;
     if (rvCur.sample) {
-      drawReviewReadouts(rvCur.sample);
-      if (rvCur.hasFullPose) {
-        const snapState = buildReviewPresentationSnapshot(rvCur.sample);
-        renderer.render(snapState, 0, {
-          reviewMode: true,
-          sceneTimeS: rvCur.reviewTimeS,
-          resetTemporal,
-          showStallOverlay: false,
-        });
+      const rvKey = `${rvCur.reviewTimeS}|${camera}|${renderer?.mapId}|${renderer?.graphicsQuality}|${renderer?.glWidth}x${renderer?.glHeight}|${renderer?._diagMode}|${renderer?._rteTimeOfDay}|${renderer?._visualEnv?.weather}|${renderer?._visualEnv?.wetness}|${renderer?._textureEnabled}|${renderer?._shadowsEnabled}|${renderer?._pbrNormalEnabled}|${renderer?._sssEnabled}|${renderer?._planarReflectionEnabled}|${renderer?._causticsEnabled}|${renderer?._volFogEnabled}|${renderer?._bloomEnabled}|${renderer?._fxaaEnabled}|${renderer?._flareTestEnabled}|${renderer?._campusPropsEnabled}|${renderer?._campusLabelsEnabled}|${renderer?._perfOverlayEnabled}|${JSON.stringify(renderer?._reviewCam)}|${JSON.stringify(renderer?._debugCamera)}`;
+      const fpsCapRv = Number(elements.simFpsLimit?.value ?? 120) || 0;
+      const minGapRvMs = fpsCapRv > 0 ? (1000 / fpsCapRv) - 0.65 : 0;
+      const stateChanged = rvKey !== lastReviewRenderKey || reviewPendingResetTemporal || lastRenderAtMs === 0;
+      const pacedDue = fpsCapRv <= 0 || lastRenderAtMs === 0 || (now - lastRenderAtMs) >= minGapRvMs;
+      if (stateChanged || (rvCur.playing && pacedDue)) {
+        drawReviewReadouts(rvCur.sample);
+        if (rvCur.hasFullPose) {
+          const snapState = buildReviewPresentationSnapshot(rvCur.sample);
+          renderer.render(snapState, 0, {
+            reviewMode: true,
+            sceneTimeS: rvCur.reviewTimeS,
+            resetTemporal: reviewPendingResetTemporal,
+            showStallOverlay: false,
+          });
+        }
+        reviewPendingResetTemporal = false;
+        lastReviewRenderKey = rvKey;
+        lastRenderAtMs = now;
       }
     }
     frame = requestAnimationFrame(tick);
@@ -1575,7 +1859,9 @@ function tick(now) {
   } else {
     displayInput = buildTickInput(frameSource, 0);
   }
-  renderer.setScenarioObjects(lesson.objects());
+  if (stepInfo.steps > 0 || frameSource.didReset) {
+    renderer.setScenarioObjects(lesson.objects());
+  }
   const available = hangarAvailable(s);
   hangarButton.disabled = !available;
   if (camera === 'hangar' && !available) setCamera('chase');
@@ -1586,8 +1872,16 @@ function tick(now) {
     drawReadouts(s, displayInput);
     lastDisplay = now;
   }
-  renderer.render(s, renderDt, { scenarioId: lesson.lesson.id, showStallOverlay: true });
-  audio.update(s, { cameraMode: camera });
+  renderDtAcc = Math.min(0.1, renderDtAcc + renderDt);
+  const fpsCap = Number(elements.simFpsLimit?.value ?? 120) || 0;
+  const minRenderGapMs = fpsCap > 0 ? (1000 / fpsCap) - 0.65 : 0;
+  const shouldRender = frameSource.didReset || stepInfo.steps > 0 || fpsCap <= 0 || lastRenderAtMs === 0 || (now - lastRenderAtMs) >= minRenderGapMs;
+  if (shouldRender) {
+    renderer.render(s, renderDtAcc, { scenarioId: lesson.lesson.id, showStallOverlay: true });
+    audio.update(s, { cameraMode: camera });
+    lastRenderAtMs = now;
+    renderDtAcc = 0;
+  }
   if (now - lastDisplay >= 80) { drawReadouts(s, displayInput); lastDisplay = now; }
   frame = requestAnimationFrame(tick);
 }
@@ -1596,19 +1890,49 @@ function syncLoop() {
   cancelAnimationFrame(frame);
   if (!active || document.hidden) sessionRecorder.recordPause(simClock.tickIndex, document.hidden ? 'hidden' : 'tab_inactive');
   simClock.pause(); held.clear();
+  lastRenderAtMs = 0; renderDtAcc = 0;
   if (!active || document.hidden) { gamepad.reset(); usbRc.reset(); return; }
   if (!renderer) {
     renderer = new VTailRenderer(elements.simGlCanvas, elements.simHudCanvas);
+    renderer.setOnRteDataReady(() => {
+      if (renderer?.getMap?.() === 'rte_kulliyesi') {
+        syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true });
+      }
+    });
+    renderer.setOnRteDataError((msg) => {
+      if (elements.simMap.value !== 'rte_kulliyesi') return;
+      elements.simMap.value = 'modern';
+      try { localStorage.setItem(mapKey, 'modern'); } catch {}
+      syncTerrainContextForMap('modern', { resetToPad: false });
+      setMapNotice(msg);
+    });
     show('simGpu', renderer.glAvailable ? renderer.gpuName : 'WebGL2 kullanılamıyor');
     renderer.setMap(elements.simMap.value);
+    syncTerrainContextForMap(elements.simMap.value, { resetToPad: false });
     renderer.setGraphicsQuality(elements.simGraphics.value);
+    renderer.setTextureEnabled(elements.simTextureEnabled ? elements.simTextureEnabled.checked : true);
+    renderer.setShadowsEnabled(elements.simShadowsEnabled ? elements.simShadowsEnabled.checked : true);
+    renderer.setPbrNormalEnabled(elements.simPbrNormalEnabled ? elements.simPbrNormalEnabled.checked : true);
+    renderer.setSssEnabled(elements.simSssEnabled ? elements.simSssEnabled.checked : true);
+    renderer.setPlanarReflectionEnabled(elements.simPlanarReflectionEnabled ? elements.simPlanarReflectionEnabled.checked : true);
+    renderer.setCausticsEnabled(elements.simCausticsEnabled ? elements.simCausticsEnabled.checked : true);
+    renderer.setVolumetricFogEnabled(elements.simVolumetricFogEnabled ? elements.simVolumetricFogEnabled.checked : true);
+    if (elements.simVolFogSteps) renderer.setVolumetricFogConfig({ steps: Number(elements.simVolFogSteps.value) || 16 });
+    if (elements.simShadowRes) renderer.setShadowConfig({ resolution: Number(elements.simShadowRes.value) || 2048 });
+    renderer.setBloomEnabled(elements.simBloomEnabled ? elements.simBloomEnabled.checked : true);
+    renderer.setFxaaEnabled(elements.simFxaaEnabled ? elements.simFxaaEnabled.checked : true);
+    renderer.setFlareTestEnabled(elements.simFlareTestEnabled ? elements.simFlareTestEnabled.checked : false);
+    renderer.setCampusPropsEnabled(elements.simCampusPropsEnabled ? elements.simCampusPropsEnabled.checked : true);
+    renderer.setCampusLabelsEnabled(elements.simCampusLabelsEnabled ? elements.simCampusLabelsEnabled.checked : false);
+    renderer.setPerfOverlayEnabled(elements.simPerfOverlayEnabled ? elements.simPerfOverlayEnabled.checked : false);
+    if (elements.simRteTimeOfDay) renderer.setRteTimeOfDay(elements.simRteTimeOfDay.value);
     renderer.setAircraftGeometry(sim.getAircraftParams());
     renderer.setCameraMode(camera);
   }
   renderer.resize();
   frame = requestAnimationFrame(tick);
 }
-new ResizeObserver(() => { if (active) renderer?.resize(); }).observe(stage);
+new ResizeObserver(() => { if (active) { renderer?.resize(); lastRenderAtMs = 0; } }).observe(stage);
 document.addEventListener('visibilitychange', syncLoop);
 window.addEventListener('pagehide', () => { cancelAnimationFrame(frame); displayDebrief.dispose?.(); audio.dispose?.(); renderer?.dispose(); });
 resetFlight();
@@ -1629,7 +1953,131 @@ window.__supernovaSim = {
     return renderer?.getVisualEnvironment?.();
   },
   setDiagnosticMode(mode) { return renderer?.setDiagnosticMode?.(mode); },
-  setRenderScale(scale) { return renderer?.setRenderScale?.(scale); },
+  setRenderScale(scale) { const r = renderer?.setRenderScale?.(scale); lastRenderAtMs = 0; return r; },
+  setTextureEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simTextureEnabled) elements.simTextureEnabled.checked = val;
+    return renderer?.setTextureEnabled?.(val);
+  },
+  getTextureEnabled() { return renderer?.getTextureEnabled?.() ?? true; },
+  setShadowsEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simShadowsEnabled) elements.simShadowsEnabled.checked = val;
+    return renderer?.setShadowsEnabled?.(val);
+  },
+  getShadowsEnabled() { return renderer?.getShadowsEnabled?.() ?? true; },
+  setPbrNormalEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simPbrNormalEnabled) elements.simPbrNormalEnabled.checked = val;
+    return renderer?.setPbrNormalEnabled?.(val);
+  },
+  getPbrNormalEnabled() { return renderer?.getPbrNormalEnabled?.() ?? true; },
+  setSssEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simSssEnabled) elements.simSssEnabled.checked = val;
+    return renderer?.setSssEnabled?.(val);
+  },
+  getSssEnabled() { return renderer?.getSssEnabled?.() ?? true; },
+  setSssConfig(cfg) { return renderer?.setSssConfig?.(cfg) ?? null; },
+  getSssConfig() { return renderer?.getSssConfig?.() ?? null; },
+  setPlanarReflectionEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simPlanarReflectionEnabled) elements.simPlanarReflectionEnabled.checked = val;
+    return renderer?.setPlanarReflectionEnabled?.(val);
+  },
+  getPlanarReflectionEnabled() { return renderer?.getPlanarReflectionEnabled?.() ?? true; },
+  setPlanarReflectionConfig(cfg) { return renderer?.setPlanarReflectionConfig?.(cfg) ?? null; },
+  getPlanarReflectionConfig() { return renderer?.getPlanarReflectionConfig?.() ?? null; },
+  setPondEnabled(enabled) { return renderer?.setPondEnabled?.(enabled); },
+  getPondEnabled() { return renderer?.getPondEnabled?.() ?? true; },
+  setCausticsEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simCausticsEnabled) elements.simCausticsEnabled.checked = val;
+    return renderer?.setCausticsEnabled?.(val);
+  },
+  getCausticsEnabled() { return renderer?.getCausticsEnabled?.() ?? true; },
+  setCausticsConfig(cfg) { return renderer?.setCausticsConfig?.(cfg) ?? null; },
+  getCausticsConfig() { return renderer?.getCausticsConfig?.() ?? null; },
+  setVolumetricFogEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simVolumetricFogEnabled) elements.simVolumetricFogEnabled.checked = val;
+    return renderer?.setVolumetricFogEnabled?.(val);
+  },
+  getVolumetricFogEnabled() { return renderer?.getVolumetricFogEnabled?.() ?? true; },
+  setVolumetricFogConfig(cfg) { return renderer?.setVolumetricFogConfig?.(cfg) ?? null; },
+  getVolumetricFogConfig() { return renderer?.getVolumetricFogConfig?.() ?? null; },
+  setBloomEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simBloomEnabled) elements.simBloomEnabled.checked = val;
+    return renderer?.setBloomEnabled?.(val);
+  },
+  getBloomEnabled() { return renderer?.getBloomEnabled?.() ?? true; },
+  setFxaaEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simFxaaEnabled) elements.simFxaaEnabled.checked = val;
+    return renderer?.setFxaaEnabled?.(val);
+  },
+  getFxaaEnabled() { return renderer?.getFxaaEnabled?.() ?? true; },
+  setBloomConfig(cfg) { return renderer?.setBloomConfig?.(cfg) ?? null; },
+  getBloomConfig() { return renderer?.getBloomConfig?.() ?? null; },
+  setFlareTestEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simFlareTestEnabled) elements.simFlareTestEnabled.checked = val;
+    return renderer?.setFlareTestEnabled?.(val);
+  },
+  setMap(id) {
+    const resolved = resolveMapId(id);
+    if (!resolved) return false;
+    if (resolved !== 'rte_kulliyesi') setMapNotice('');
+    if (elements.simMap) elements.simMap.value = resolved;
+    try { localStorage.setItem(mapKey, resolved); } catch {}
+    const ok = renderer?.setMap?.(resolved) ?? false;
+    if (!ok) {
+      if (elements.simMap) elements.simMap.value = 'modern';
+      try { localStorage.setItem(mapKey, 'modern'); } catch {}
+    }
+    syncTerrainContextForMap(ok ? resolved : 'modern', { resetToPad: true });
+    return ok;
+  },
+  getMap() { return renderer?.getMap?.() ?? elements.simMap?.value; },
+  loadRteCampusData(baseUrl) { return renderer?.loadRteCampusData?.(baseUrl); },
+  getTerrainHeight(x, z) { return renderer?.getTerrainHeight?.(x, z) ?? 0; },
+  getRteMeta() { return renderer?.getRteMeta?.() ?? null; },
+  getRteTakeoffPad() { return renderer?.getRteTakeoffPad?.() ?? null; },
+  checkRteBuildingCollision(x, y, z, padM = 0) { return renderer?.checkRteBuildingCollision?.(x, y, z, padM) ?? null; },
+  setCampusPropsEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simCampusPropsEnabled) elements.simCampusPropsEnabled.checked = val;
+    return renderer?.setCampusPropsEnabled?.(val);
+  },
+  getCampusPropsEnabled() { return renderer?.getCampusPropsEnabled?.() ?? true; },
+  setCampusLabelsEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simCampusLabelsEnabled) elements.simCampusLabelsEnabled.checked = val;
+    return renderer?.setCampusLabelsEnabled?.(val);
+  },
+  getCampusLabelsEnabled() { return renderer?.getCampusLabelsEnabled?.() ?? false; },
+  setPerfOverlayEnabled(enabled) {
+    const val = Boolean(enabled);
+    if (elements.simPerfOverlayEnabled) elements.simPerfOverlayEnabled.checked = val;
+    return renderer?.setPerfOverlayEnabled?.(val);
+  },
+  getPerfOverlayEnabled() { return renderer?.getPerfOverlayEnabled?.() ?? false; },
+  setRteTimeOfDay(preset) {
+    if (elements.simRteTimeOfDay && Object.hasOwn(RTE_TIME_OF_DAY_PRESETS, preset)) {
+      elements.simRteTimeOfDay.value = preset;
+    }
+    return renderer?.setRteTimeOfDay?.(preset) ?? false;
+  },
+  getRteTimeOfDay() { return renderer?.getRteTimeOfDay?.() ?? 'noon'; },
+  setRteCameraPreset(preset) { return renderer?.setRteCameraPreset?.(preset) ?? false; },
+  getFlareTestEnabled() { return renderer?.getFlareTestEnabled?.() ?? false; },
+  setLandingLightEnabled(enabled) { return renderer?.setLandingLightEnabled?.(enabled); },
+  getLandingLightEnabled() { return renderer?.getLandingLightEnabled?.() ?? true; },
+  setShadowConfig(cfg) { return renderer?.setShadowConfig?.(cfg) ?? null; },
+  getShadowConfig() { return renderer?.getShadowConfig?.() ?? null; },
+  setDebugCamera(cfg) { return renderer?.setDebugCamera?.(cfg) ?? null; },
+  captureDebugPng() { return renderer?.captureDebugPng?.() ?? null; },
   setCamera(mode) {
     if (displayDebrief.getState().reviewMode && (mode === 'orbit' || mode === 'free')) {
       camera = mode;

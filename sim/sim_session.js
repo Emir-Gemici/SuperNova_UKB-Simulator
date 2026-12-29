@@ -12,6 +12,8 @@ export const FLIGHT_SESSION_VERSION = 1;
 export const SUPPORTED_SESSION_VERSIONS = Object.freeze([1]);
 export const SUPPORTED_EVENT_TYPES = Object.freeze(['input', 'source', 'wind', 'pause', 'realism', 'failures', 'params']);
 export const ENGINE_VERSION = 'v2.0';
+const RTE_NON_RECOMPUTABLE_REASON =
+  'RTE Külliyesi 3B arazi/bina haritası harici ikili arazi verisi (maps/rte_kulliyesi) gerektirdiğinden bu oturum yalnızca oynatma (playback) modunda desteklenir; deterministik yeniden hesaplama devre dışıdır.';
 
 export const DETERMINISM_BOUNDARY = Object.freeze({
   level: 'same-engine-fixed-tick',
@@ -128,7 +130,9 @@ export function parseFlightRecord(rawInput) {
     const unsupportedTypes = events
       ? [...new Set(events.filter(e => e && typeof e === 'object' && !SUPPORTED_EVENT_TYPES.includes(e.type)).map(e => String(e.type)))]
       : [];
-    const explicitlyNonRecomputable = rawInput.recomputable === false;
+    const mapId = typeof initial?.mapId === 'string' && initial.mapId.trim() ? initial.mapId.trim() : null;
+    const isTerrainMap = mapId === 'rte_kulliyesi';
+    const explicitlyNonRecomputable = rawInput.recomputable === false || isTerrainMap;
     const hasRecipeFields = Boolean(
       initial &&
       initial.resolvedParams &&
@@ -149,7 +153,9 @@ export function parseFlightRecord(rawInput) {
       warnings.push(
         typeof rawInput.nonRecomputableReason === 'string' && rawInput.nonRecomputableReason
           ? rawInput.nonRecomputableReason
-          : 'Session v1 record is marked playback-only (recomputable=false).'
+          : isTerrainMap
+            ? RTE_NON_RECOMPUTABLE_REASON
+            : 'Session v1 record is marked playback-only (recomputable=false).'
       );
     }
     if (unsupportedTypes.length > 0) {
@@ -164,6 +170,7 @@ export function parseFlightRecord(rawInput) {
       schemaVersion: 1,
       engineVersion: typeof rawInput.engineVersion === 'string' ? rawInput.engineVersion : null,
       determinism: rawInput.determinism && typeof rawInput.determinism === 'object' ? rawInput.determinism : null,
+      mapId,
       playable: rawInput.samples.length > 0,
       recomputable,
       debrief,
@@ -405,12 +412,15 @@ export class SessionRecorder {
     seeds = { atmosphere: 0x5EED1234, imu: 0x51A79001 },
     source = 'virtual',
     fixedDt = FIXED_PHYSICS_DT,
+    mapId = null,
   } = {}) {
     this.fixedDt = Number.isFinite(fixedDt) && fixedDt > 0 ? fixedDt : FIXED_PHYSICS_DT;
+    const normalizedMapId = typeof mapId === 'string' && mapId.trim() ? mapId.trim() : null;
     this.initial = {
       preset: cloneJson(preset),
       lessonId: typeof lessonId === 'string' ? lessonId : 'free',
       profileName: typeof profileName === 'string' ? profileName : 'SuperNova',
+      mapId: normalizedMapId,
       resolvedParams: cloneJson(resolvedParams),
       resetOptions: cloneJson(resetOptions || {}),
       wind: cloneJson(wind),
@@ -479,7 +489,7 @@ export class SessionRecorder {
     if (Number.isInteger(ticks) && ticks >= 0) this.totalTicks = ticks;
   }
 
-  buildEnvelope({ debrief = null, samples = null, lesson = null } = {}) {
+  buildEnvelope({ debrief = null, samples = null, lesson = null, mapId = null } = {}) {
     const outSamples = Array.isArray(samples)
       ? samples.map(r => ({ ...r }))
       : Array.isArray(debrief?.samples)
@@ -495,12 +505,22 @@ export class SessionRecorder {
         }
       : null;
 
+    const initialClone = cloneJson(this.initial);
+    const effectiveMapId = (typeof mapId === 'string' && mapId.trim() ? mapId.trim() : null) ??
+      (typeof initialClone?.mapId === 'string' && initialClone.mapId.trim() ? initialClone.mapId.trim() : null);
+    if (initialClone && effectiveMapId && !initialClone.mapId) {
+      initialClone.mapId = effectiveMapId;
+    }
+    const isTerrainMap = effectiveMapId === 'rte_kulliyesi';
+
     const envelope = {
       schema: FLIGHT_SESSION_SCHEMA,
       schemaVersion: FLIGHT_SESSION_VERSION,
       engineVersion: ENGINE_VERSION,
       determinism: DETERMINISM_BOUNDARY,
-      initial: cloneJson(this.initial),
+      recomputable: Boolean(initialClone) && !isTerrainMap,
+      ...(isTerrainMap ? { nonRecomputableReason: RTE_NON_RECOMPUTABLE_REASON } : {}),
+      initial: initialClone,
       clock: {
         fixedDt: this.fixedDt,
         fixedHz: Math.round(1 / this.fixedDt),

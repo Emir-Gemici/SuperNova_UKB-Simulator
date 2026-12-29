@@ -41,7 +41,7 @@ jobs:
 
       - name: Run Python API, fixture isolation, civil entrypoint and GCS regression suites
         run: |
-          python -B -m py_compile imu_web.py ukb_config.py tests/*.py
+          python -B -m py_compile imu_web.py ukb_config.py scripts/*.py tests/*.py
           python -B -m unittest discover -s tests -p "test_field_launcher.py" -v
           python -B -m unittest discover -s tests -p "test_rc_freshness.py" -v
           python -B -m unittest discover -s tests -p "test_v11_lan_and_ukb.py" -v

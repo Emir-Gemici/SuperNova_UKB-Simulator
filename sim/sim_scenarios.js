@@ -18,7 +18,7 @@ export const SCENARIOS = [
     twin: true, tailType: 'v_tail', brokenLeftProp: true,
     brief: 'Sol pervane kırık. Yön trimini ayarlayıp tek motorla pist ekseninde alçalın.' },
   { id: 'short_field_rto', scope: 'civil', field: true, label: 'Yüksek İrtifa Kısa Pist Kalkışı & İptal (RTO)',
-    preset: { north: shortRunwayStart }, weather: { fieldElevationM: 1800, airTempC: 35 },
+    preset: { north: shortRunwayStart, padSpawn: true }, weather: { fieldElevationM: 1800, airTempC: 35 },
     brief: '80 m pist mevcut. Gaz sıfırken ARM edin. Hız yetersizse gazı kesip pistte durun.' },
 ];
 
@@ -254,6 +254,26 @@ function crossedGate(a, b, gate) {
   return Math.hypot(cross, a.up + t * (b.up - a.up) - gate.up) <= gate.radiusM;
 }
 
+function angleDiffDeg(a, b) {
+  let d = ((a - b + 540) % 360) - 180;
+  if (d < -180) d += 360;
+  return d;
+}
+
+function lateralOffsetFromSpawn(pose, startNorth, startEast, startYawDeg) {
+  const rad = (startYawDeg * Math.PI) / 180;
+  const dN = pose.north - startNorth;
+  const dE = pose.east - startEast;
+  return -dN * Math.sin(rad) + dE * Math.cos(rad);
+}
+
+function alongOffsetFromSpawn(pose, startNorth, startEast, startYawDeg) {
+  const rad = (startYawDeg * Math.PI) / 180;
+  const dN = pose.north - startNorth;
+  const dE = pose.east - startEast;
+  return dN * Math.cos(rad) + dE * Math.sin(rad);
+}
+
 export class FlightLesson {
   constructor(id, state, bestGlideMs = state.velocity.airspeedMs, refCruiseMs = state.velocity.airspeedMs || 24) {
     this.lesson = SCENARIOS.find(s => s.id === id) || SCENARIOS[0];
@@ -262,7 +282,11 @@ export class FlightLesson {
     if (id === 'level') {
       this.gates = [50, 100, 150].map((north, i) => ({north, east: 0, up: 60, yawDeg: 0, radiusM: 5, active: i === 0, passed: false}));
     }
+    this.startNorth = Number.isFinite(state.pose?.north) ? state.pose.north : 0;
+    this.startEast = Number.isFinite(state.pose?.east) ? state.pose.east : 0;
     this.startUp = state.pose.up;
+    this.startYawDeg = Number.isFinite(state.pose?.yawDeg) ? state.pose.yawDeg : 0;
+    this.startGroundUp = Number.isFinite(state.pose?.agl) ? (state.pose.up - state.pose.agl) : 0;
     this.stallMinUp = state.pose.up;
     this.outcome = '';
     this.passed = false;
@@ -349,11 +373,13 @@ export class FlightLesson {
         this.score + (event.grade === 'soft' ? 40 : 20) : 0, s);
     } else if (id === 'hand_launch_drill') {
       if (status.stalled || event) { this.finish('Güvenli tırmanış kesildi', 0, s); return; }
-      const track = Math.abs((velocity.groundTrackDeg + 540) % 360 - 180);
-      const stable = !status.onGround && pose.up >= 20 && Math.abs(pose.east) < 18 && track < 12 &&
+      const relAlt = pose.up - this.startGroundUp;
+      const lateral = lateralOffsetFromSpawn(pose, this.startNorth, this.startEast, this.startYawDeg);
+      const track = Math.abs(angleDiffDeg(velocity.groundTrackDeg, this.startYawDeg));
+      const stable = !status.onGround && relAlt >= 20 && Math.abs(lateral) < 18 && track < 12 &&
         Math.abs(pose.rollDeg) < 15 && velocity.verticalSpeedMs >= 0 && performance.stallMarginMs > 1;
       this.hold = stable ? this.hold + dt : 0;
-      this.score = Math.min(90, Math.floor(2 * pose.up + 15 * this.hold));
+      this.score = Math.min(90, Math.floor(2 * Math.max(0, relAlt) + 15 * this.hold));
       if (this.hold >= 3) this.finish('Kalkış ve kuzey rotası tamamlandı', 100, s);
     } else if (id === 'deep_stall_recovery') {
       if (s.aero.tailType !== 't_tail') { this.finish('Bu ders T-kuyruk gerektirir', 0, s); return; }
@@ -408,10 +434,13 @@ export class FlightLesson {
 
   stepShortField(s) {
     const { pose, velocity, status, surfaces } = s;
-    const remaining = RUNWAY_SPEC.departureNorth - pose.north;
+    const along = alongOffsetFromSpawn(pose, this.startNorth, this.startEast, this.startYawDeg);
+    const lateral = lateralOffsetFromSpawn(pose, this.startNorth, this.startEast, this.startYawDeg);
+    const remaining = 80 - along;
+    const relAlt = pose.up - this.startGroundUp;
     const rotation = 1.15 * status.stallSpeed1gMs;
     const airborne = !status.onGround && pose.up > this.startUp + 0.5;
-    if (this.takeoffPhase !== 'climb' && (!status.onRunway || pose.north < shortRunwayStart - 1)) {
+    if (this.takeoffPhase !== 'climb' && (!status.onRunway || along < -1)) {
       this.finish('Kısa pist sınırı aşıldı', 0, s);
       return;
     }
@@ -436,8 +465,8 @@ export class FlightLesson {
     } else if (this.takeoffPhase === 'climb') {
       this.coach = 'Pist doğrultusunu koruyup 15 metreye tırmanın.';
       if (status.onGround || status.landingEvent || status.stalled) this.finish('Güvenli tırmanış kesildi', 0, s);
-      else if (pose.up >= 15 && velocity.verticalSpeedMs > 0 && Math.abs(pose.rollDeg) < 15 &&
-        Math.abs(pose.east) < 18 && s.performance.stallMarginMs > 1) this.finish('Kısa pist kalkışı tamamlandı', 100, s);
+      else if (relAlt >= 15 && velocity.verticalSpeedMs > 0 && Math.abs(pose.rollDeg) < 15 &&
+        Math.abs(lateral) < 18 && s.performance.stallMarginMs > 1) this.finish('Kısa pist kalkışı tamamlandı', 100, s);
     } else if (!s.fc.armed && !this.rollStarted) {
       this.coach = this.lesson.brief;
     } else {
@@ -495,9 +524,11 @@ export class FlightLesson {
       }
       if (!this.summary) this.coach = 'Sıradaki kapı ' + (this.gate + 1) + ' / ' + this.gates.length;
     } else if (id === 'takeoff') {
+      const relAlt = pose.up - this.startGroundUp;
+      const lateralErr = Math.abs(lateralOffsetFromSpawn(pose, this.startNorth, this.startEast, this.startYawDeg));
       this.score = Math.min(95, Math.floor(Math.max(0, pose.up - this.startUp) * 3));
-      if (pose.up >= 30 && velocity.verticalSpeedMs > 0 && Math.abs(pose.rollDeg) < 15 && performance.stallMarginMs > 2) {
-        this.finish('Güvenli tırmanış tamamlandı', 100 - Math.min(25, Math.abs(pose.east)), s);
+      if (relAlt >= 30 && velocity.verticalSpeedMs > 0 && Math.abs(pose.rollDeg) < 15 && performance.stallMarginMs > 2) {
+        this.finish('Güvenli tırmanış tamamlandı', 100 - Math.min(25, lateralErr), s);
       }
     } else if (id === 'stall') {
       this.stallMinUp = Math.min(this.stallMinUp, pose.up);

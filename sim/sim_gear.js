@@ -66,7 +66,8 @@ export function evaluateLandingGear(ctx) {
     dtSub,
   } = ctx;
 
-  const up = -posNed[2];
+  const groundDown = Number.isFinite(ctx.groundDown) ? ctx.groundDown : 0;
+  const up = -posNed[2] + groundDown;
   const scale = clamp(params.wingspanM / 1.4, 0.4, 3.0);
   if (up > params.gearHeightM + 0.60 * scale) {
     return { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
@@ -137,7 +138,7 @@ export function evaluateLandingGear(ctx) {
 
   for (const w of wheels) {
     const rNed = bodyToNed(axes, w.posBody);
-    const penetration = posNed[2] + rNed[2];
+    const penetration = posNed[2] + rNed[2] - groundDown;
     if (penetration <= 0) continue;
 
     const vRotNed = bodyToNed(axes, cross(omegaBody, w.posBody));

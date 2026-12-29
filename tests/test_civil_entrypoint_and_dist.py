@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -386,6 +387,145 @@ class TestCivilEntrypointAndDistribution(unittest.TestCase):
             finally:
                 _stop_child(p_src)
                 _stop_child(p_ext)
+
+    def test_sim_server_rte_maps_allowlist_traversal_head_symlink_and_missing_dir(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="supernova_sim_maps_test_") as td:
+            tmp_dir = Path(td).resolve()
+            maps_dir = tmp_dir / "maps"
+            rte_dir = maps_dir / "rte_kulliyesi"
+            (rte_dir / "raw").mkdir(parents=True, exist_ok=True)
+            (maps_dir / "secret.json").write_bytes(b'{"secret":"outside_rte_dir"}')
+            (rte_dir / "campus_osm.json").write_bytes(b'{"osm":"not_allowlisted"}')
+            (rte_dir / "raw" / "nominatim.json").write_bytes(b'{"raw":"not_allowlisted"}')
+
+            fixture_payloads: dict[str, bytes] = {}
+            for idx, fname in enumerate(sorted(sim_server.RTE_MAP_ALLOWLIST)):
+                suffix = Path(fname).suffix
+                if suffix == ".json":
+                    data = json.dumps({"file": fname, "idx": idx}).encode("utf-8")
+                elif suffix == ".png":
+                    data = b"\x89PNG\r\n\x1a\n" + bytes([idx]) * 32
+                else:
+                    data = bytes([(idx + i) % 256 for i in range(96)])
+                (rte_dir / fname).write_bytes(data)
+                fixture_payloads[fname] = data
+
+            srv = sim_server.create_sim_server(host="127.0.0.1", port=0, maps_dir=maps_dir)
+            port = int(srv.server_address[1])
+            base = f"http://127.0.0.1:{port}"
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                # 1) Allowlist GET + MIME + nosniff
+                for fname, expected in fixture_payloads.items():
+                    st, hdrs, body = e2e_lib.http_request(base, f"/maps/rte_kulliyesi/{fname}")
+                    self.assertEqual(st, 200, f"GET /maps/rte_kulliyesi/{fname} returned {st}")
+                    self.assertEqual(body, expected)
+                    self.assertEqual(hdrs.get("content-type"), sim_server.RTE_MAP_TYPES[Path(fname).suffix])
+                    self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+
+                # 2) HEAD 200 uses stat().st_size instead of reading file body
+                with patch.object(Path, "read_bytes", side_effect=AssertionError("HEAD must not read file body")):
+                    for fname in ("meta.json", "campus_geometry.bin", "heightmap_16bit.png", "heightmap.raw"):
+                        st_h, hdrs_h, body_h = e2e_lib.http_request(
+                            base, f"/maps/rte_kulliyesi/{fname}", method="HEAD"
+                        )
+                        self.assertEqual(st_h, 200, f"HEAD /maps/rte_kulliyesi/{fname} returned {st_h}")
+                        self.assertEqual(body_h, b"")
+                        self.assertEqual(hdrs_h.get("content-length"), str(len(fixture_payloads[fname])))
+                        self.assertEqual(hdrs_h.get("content-type"), sim_server.RTE_MAP_TYPES[Path(fname).suffix])
+                        self.assertEqual(hdrs_h.get("x-content-type-options"), "nosniff")
+                    st_sim, hdrs_sim, body_sim = e2e_lib.http_request(base, "/sim/sim_clock.js", method="HEAD")
+                    self.assertEqual(st_sim, 200)
+                    self.assertEqual(body_sim, b"")
+                    self.assertEqual(
+                        hdrs_sim.get("content-length"),
+                        str((sim_server.SIM_DIR / "sim_clock.js").stat().st_size),
+                    )
+                    self.assertEqual(hdrs_sim.get("x-content-type-options"), "nosniff")
+
+                # 3) Non-allowlisted files rejected with 404
+                for blocked in (
+                    "/maps/rte_kulliyesi/campus_osm.json",
+                    "/maps/rte_kulliyesi/raw/nominatim.json",
+                    "/maps/rte_kulliyesi/META.JSON",
+                    "/maps/rte_kulliyesi/secret.txt",
+                ):
+                    st_b, _, _ = e2e_lib.http_request(base, blocked)
+                    self.assertEqual(st_b, 404, f"Expected 404 for {blocked}")
+
+                # 4) Traversal (.., %2e%2e, backslash) rejected with 404
+                for target in (
+                    "/maps/rte_kulliyesi/../secret.json",
+                    "/maps/rte_kulliyesi/%2e%2e/secret.json",
+                    "/maps/rte_kulliyesi/..%5csecret.json",
+                    "/maps/rte_kulliyesi/%2e%2e%2fmeta.json",
+                ):
+                    st_t, body_t = e2e_lib.raw_http_get("127.0.0.1", port, target)
+                    self.assertEqual(st_t, 404, f"Traversal {target} returned {st_t}")
+                    self.assertNotIn(b"outside_rte_dir", body_t)
+
+                # 5) Directory symlink escape rejected (rte_dir.parent == maps_dir)
+                outside_dir = tmp_dir / "outside_rte"
+                outside_dir.mkdir(parents=True, exist_ok=True)
+                (outside_dir / "meta.json").write_bytes(b'{"escaped":true}')
+                sym_maps = tmp_dir / "sym_maps"
+                sym_maps.mkdir(parents=True, exist_ok=True)
+                sym_rte = sym_maps / "rte_kulliyesi"
+                created_link = None
+                try:
+                    os.symlink(outside_dir, sym_rte, target_is_directory=True)
+                    created_link = "symlink"
+                except OSError:
+                    if os.name == "nt":
+                        mk = subprocess.run(
+                            ["cmd", "/c", "mklink", "/J", str(sym_rte), str(outside_dir)],
+                            capture_output=True,
+                            text=True,
+                        )
+                        if mk.returncode == 0:
+                            created_link = "junction"
+                try:
+                    if created_link is not None:
+                        srv.maps_dir = sym_maps
+                        st_sym, _, body_sym = e2e_lib.http_request(base, "/maps/rte_kulliyesi/meta.json")
+                        self.assertEqual(st_sym, 404)
+                        self.assertNotIn(b"escaped", body_sym)
+                    else:
+                        orig_resolve = Path.resolve
+
+                        def _fake_resolve(path_self: Path, strict: bool = False) -> Path:
+                            if path_self == sym_rte:
+                                return outside_dir
+                            return orig_resolve(path_self, strict=strict)
+
+                        srv.maps_dir = sym_maps
+                        with patch.object(Path, "resolve", _fake_resolve):
+                            st_sym, _, body_sym = e2e_lib.http_request(base, "/maps/rte_kulliyesi/meta.json")
+                        self.assertEqual(st_sym, 404)
+                        self.assertNotIn(b"escaped", body_sym)
+                finally:
+                    if created_link == "symlink":
+                        sym_rte.unlink(missing_ok=True)
+                    elif created_link == "junction" and sym_rte.exists():
+                        sym_rte.rmdir()
+
+                # 6) Missing maps directory returns clean 404 for GET and HEAD
+                for missing_root in (tmp_dir / "no_such_maps_dir", tmp_dir / "empty_maps_dir"):
+                    if missing_root.name == "empty_maps_dir":
+                        missing_root.mkdir(parents=True, exist_ok=True)
+                    srv.maps_dir = missing_root
+                    for method in ("GET", "HEAD"):
+                        st_m, _, body_m = e2e_lib.http_request(
+                            base, "/maps/rte_kulliyesi/meta.json", method=method
+                        )
+                        self.assertEqual(st_m, 404, f"{method} on missing dir returned {st_m}")
+                        if method == "HEAD":
+                            self.assertEqual(body_m, b"")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                thread.join(timeout=5)
 
     def test_reference_gcs_defaults_preserved(self) -> None:
         self.assertEqual(imu_web.HOST, "0.0.0.0")

@@ -2495,8 +2495,29 @@ def serial_reader_loop() -> None:
 
 
 SIM_DIR = (Path(__file__).resolve().parent / "sim").resolve()
+MAPS_DIR = (Path(__file__).resolve().parent / "maps").resolve()
 SIM_TYPES = {".js": "application/javascript", ".mjs": "application/javascript",
              ".css": "text/css", ".html": "text/html", ".json": "application/json"}
+RTE_MAP_ALLOWLIST = frozenset({
+    "meta.json",
+    "heightmap.raw",
+    "heightmap_16bit.png",
+    "splatmap.png",
+    "campus_geometry.bin",
+    "campus_geometry_manifest.json",
+    "campus_instances.bin",
+    "campus_instances_manifest.json",
+    "campus_mosque_geom.bin",
+    "campus_mosque_manifest.json",
+    "campus_landmarks.json",
+    "campus_colliders.json",
+})
+RTE_MAP_TYPES = {
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".bin": "application/octet-stream",
+    ".raw": "application/octet-stream",
+}
 
 
 class ImuHandler(BaseHTTPRequestHandler):
@@ -2560,17 +2581,17 @@ class ImuHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _send_bytes(
+    def _send_headers(
         self,
         code: int,
         content_type: str,
-        body: bytes,
+        content_length: int,
         rc_result: str | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(content_length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         if getattr(self, "close_connection", False):
@@ -2581,10 +2602,35 @@ class ImuHandler(BaseHTTPRequestHandler):
             for k, v in extra_headers.items():
                 self.send_header(k, v)
         self.end_headers()
-        try:
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            self.close_connection = True
+
+    def _send_bytes(
+        self,
+        code: int,
+        content_type: str,
+        body: bytes,
+        rc_result: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+        *,
+        head_only: bool = False,
+    ) -> None:
+        self._send_headers(code, content_type, len(body), rc_result=rc_result, extra_headers=extra_headers)
+        if not head_only:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                self.close_connection = True
+
+    def _send_file(
+        self,
+        asset: Path,
+        content_type: str,
+        *,
+        head_only: bool = False,
+    ) -> None:
+        if head_only:
+            self._send_headers(200, content_type, asset.stat().st_size)
+        else:
+            self._send_bytes(200, content_type, asset.read_bytes(), head_only=False)
 
     def _read_body(self) -> bytes | None:
         headers = getattr(self, "headers", None)
@@ -2665,21 +2711,21 @@ class ImuHandler(BaseHTTPRequestHandler):
             **self._access_flags(),
         }
 
-    def do_GET(self) -> None:
+    def _handle_read(self, *, head_only: bool = False) -> None:
         endpoint, _, query = self.path.partition("?")
         if endpoint == "/":
-            self._send_bytes(200, "text/html; charset=utf-8", HTML_PAGE.encode("utf-8"))
+            self._send_bytes(200, "text/html; charset=utf-8", HTML_PAGE.encode("utf-8"), head_only=head_only)
             return
 
         if endpoint == "/data":
             with state_lock:
                 payload = json.dumps(_snapshot_unlocked()).encode("utf-8")
-            self._send_bytes(200, "application/json", payload)
+            self._send_bytes(200, "application/json", payload, head_only=head_only)
             return
 
         if endpoint == "/network_info":
             payload = json.dumps(self._network_info_payload()).encode("utf-8")
-            self._send_bytes(200, "application/json", payload)
+            self._send_bytes(200, "application/json", payload, head_only=head_only)
             return
 
         if endpoint == "/ukb_config":
@@ -2694,7 +2740,7 @@ class ImuHandler(BaseHTTPRequestHandler):
                 "mode_meta": ukb_config.MODE_META,
                 **self._access_flags(),
             }
-            self._send_bytes(200, "application/json", json.dumps(body).encode("utf-8"))
+            self._send_bytes(200, "application/json", json.dumps(body).encode("utf-8"), head_only=head_only)
             return
 
         if endpoint == "/ukb_config/export_hpp":
@@ -2702,7 +2748,7 @@ class ImuHandler(BaseHTTPRequestHandler):
             models = parse_qs(query, keep_blank_values=True).get("model_type")
             if models is not None:
                 if len(models) != 1 or models[0] not in ukb_config.MODEL_TYPES:
-                    self._send_bytes(400, "text/plain; charset=utf-8", b"Invalid MODEL_TYPE")
+                    self._send_bytes(400, "text/plain; charset=utf-8", b"Invalid MODEL_TYPE", head_only=head_only)
                     return
                 cfg["model_type"] = models[0]
             snippet = ukb_config.generate_config_hpp_snippet(cfg).encode("utf-8")
@@ -2711,22 +2757,59 @@ class ImuHandler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
                 snippet,
                 extra_headers={"Content-Disposition": 'attachment; filename="SuperNova_UKB_Config_Snippet.hpp"'},
+                head_only=head_only,
             )
             return
 
         if endpoint.startswith("/sim/"):
             name = unquote(endpoint[5:])
             if re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", name):
+                raw_sim_dir = getattr(self.server, "sim_dir", None)
+                sim_dir = Path(raw_sim_dir).resolve() if raw_sim_dir is not None else SIM_DIR
                 try:
-                    asset = (SIM_DIR / name).resolve(strict=True)
+                    asset = (sim_dir / name).resolve(strict=True)
                     mime = SIM_TYPES.get(asset.suffix)
-                    if mime and asset.suffix == Path(name).suffix and asset.parent == SIM_DIR and asset.is_file():
-                        self._send_bytes(200, mime + "; charset=utf-8", asset.read_bytes())
+                    if (
+                        mime
+                        and asset.suffix == Path(name).suffix
+                        and asset.parent == sim_dir
+                        and asset.name == name
+                        and asset.is_file()
+                    ):
+                        self._send_file(asset, mime + "; charset=utf-8", head_only=head_only)
                         return
                 except (OSError, RuntimeError):
                     pass
 
-        self._send_bytes(404, "text/plain", b"Not Found")
+        if endpoint.startswith("/maps/rte_kulliyesi/"):
+            name = unquote(endpoint[len("/maps/rte_kulliyesi/"):])
+            if name in RTE_MAP_ALLOWLIST and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", name):
+                raw_maps_dir = getattr(self.server, "maps_dir", None)
+                maps_dir = Path(raw_maps_dir).resolve() if raw_maps_dir is not None else MAPS_DIR
+                try:
+                    rte_dir = (maps_dir / "rte_kulliyesi").resolve(strict=True)
+                    if rte_dir.parent == maps_dir and rte_dir.name == "rte_kulliyesi" and rte_dir.is_dir():
+                        asset = (rte_dir / name).resolve(strict=True)
+                        mime = RTE_MAP_TYPES.get(asset.suffix)
+                        if (
+                            mime
+                            and asset.suffix == Path(name).suffix
+                            and asset.parent == rte_dir
+                            and asset.name == name
+                            and asset.is_file()
+                        ):
+                            self._send_file(asset, mime, head_only=head_only)
+                            return
+                except (OSError, RuntimeError):
+                    pass
+
+        self._send_bytes(404, "text/plain", b"Not Found", head_only=head_only)
+
+    def do_GET(self) -> None:
+        self._handle_read(head_only=False)
+
+    def do_HEAD(self) -> None:
+        self._handle_read(head_only=True)
 
     def do_POST(self) -> None:
         global ALLOW_LAN_UKB
@@ -2901,6 +2984,18 @@ class ImuHandler(BaseHTTPRequestHandler):
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler] = ImuHandler,
+        *,
+        sim_dir: Path | str | None = None,
+        maps_dir: Path | str | None = None,
+    ) -> None:
+        self.sim_dir = Path(sim_dir).resolve() if sim_dir is not None else None
+        self.maps_dir = Path(maps_dir).resolve() if maps_dir is not None else None
+        super().__init__(server_address, handler_cls)
 
 
 def main() -> None:

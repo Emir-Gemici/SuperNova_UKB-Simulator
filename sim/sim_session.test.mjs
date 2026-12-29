@@ -759,3 +759,86 @@ test('[SN03] Playback preserves null gaps, real zeros, shortest-arc yaw wraparou
   assert.throws(() => parseFlightRecord('{broken json'), UnsupportedFlightRecordError);
   assert.throws(() => parseFlightRecord({ notSamples: 1 }), UnsupportedFlightRecordError);
 });
+
+test('[Session RTE] mapId is recorded in session metadata; rte_kulliyesi sessions are playback-only while flat maps remain recomputable', () => {
+  const sim = new VTailFlightSim('airborne', makeSuperNovaPilotParams());
+  const params = sim.getAircraftParams();
+  const recRte = new SessionRecorder();
+  recRte.start({
+    preset: 'airborne',
+    lessonId: 'free',
+    profileName: 'SuperNova',
+    mapId: 'rte_kulliyesi',
+    resolvedParams: params,
+    wind: sim.getWindConfig(),
+    seeds: sim.getSeeds(),
+    source: 'virtual',
+    fixedDt: FIXED_PHYSICS_DT,
+  });
+  for (let tick = 0; tick < 30; tick++) {
+    const input = { roll: 0, pitch: 0, yaw: 0, throttle: 0.55, armedSwitch: true, modePos: 2 };
+    recRte.recordInput(tick, 'virtual', input);
+    sim.setInput(input);
+    sim.step(FIXED_PHYSICS_DT);
+  }
+  recRte.setTotalTicks(30);
+  const envRte = recRte.buildEnvelope({ debrief: sim.getDebrief(), samples: sim.getBlackbox(), lesson: null });
+
+  assert.strictEqual(envRte.initial.mapId, 'rte_kulliyesi');
+  assert.strictEqual(envRte.recomputable, false);
+  assert.ok(typeof envRte.nonRecomputableReason === 'string' && envRte.nonRecomputableReason.length > 10);
+
+  const parsedRte = parseFlightRecord(JSON.stringify(envRte));
+  assert.strictEqual(parsedRte.format, 'session-v1');
+  assert.strictEqual(parsedRte.mapId, 'rte_kulliyesi');
+  assert.strictEqual(parsedRte.playable, true);
+  assert.strictEqual(parsedRte.recomputable, false);
+  assert.ok(parsedRte.warnings.some(w => /RTE Külliyesi|playback/i.test(w)));
+
+  const trackRte = createPlaybackTrack(parsedRte);
+  assert.strictEqual(trackRte.hasFullPose, true);
+  assert.strictEqual(trackRte.frameCount, envRte.samples.length);
+
+  assert.throws(
+    () => recomputeFlightSession(envRte),
+    err => err instanceof UnsupportedFlightRecordError && err.code === 'NOT_RECOMPUTABLE'
+  );
+
+  // Even if recomputable flag is stripped manually, initial.mapId === 'rte_kulliyesi' stays non-recomputable
+  const strippedRte = structuredClone(envRte);
+  delete strippedRte.recomputable;
+  delete strippedRte.nonRecomputableReason;
+  const parsedStripped = parseFlightRecord(strippedRte);
+  assert.strictEqual(parsedStripped.recomputable, false);
+  assert.ok(parsedStripped.warnings.some(w => /RTE Külliyesi/i.test(w)));
+
+  // Flat map ('modern') remains recomputable=true and replays bit-identically
+  const simFlat = new VTailFlightSim('airborne', makeSuperNovaPilotParams());
+  const recFlat = new SessionRecorder();
+  recFlat.start({
+    preset: 'airborne',
+    lessonId: 'free',
+    profileName: 'SuperNova',
+    mapId: 'modern',
+    resolvedParams: simFlat.getAircraftParams(),
+    wind: simFlat.getWindConfig(),
+    seeds: simFlat.getSeeds(),
+    source: 'virtual',
+    fixedDt: FIXED_PHYSICS_DT,
+  });
+  for (let tick = 0; tick < 30; tick++) {
+    const input = { roll: 0, pitch: 0, yaw: 0, throttle: 0.55, armedSwitch: true, modePos: 2 };
+    recFlat.recordInput(tick, 'virtual', input);
+    simFlat.setInput(input);
+    simFlat.step(FIXED_PHYSICS_DT);
+  }
+  recFlat.setTotalTicks(30);
+  const envFlat = recFlat.buildEnvelope({ debrief: simFlat.getDebrief(), samples: simFlat.getBlackbox(), lesson: null });
+  assert.strictEqual(envFlat.initial.mapId, 'modern');
+  assert.strictEqual(envFlat.recomputable, true);
+  const parsedFlat = parseFlightRecord(envFlat);
+  assert.strictEqual(parsedFlat.recomputable, true);
+  assert.strictEqual(parsedFlat.mapId, 'modern');
+  const recomputedFlat = recomputeFlightSession(envFlat);
+  assert.strictEqual(JSON.stringify(recomputedFlat.blackbox), JSON.stringify(simFlat.getBlackbox()));
+});
