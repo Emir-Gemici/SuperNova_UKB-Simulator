@@ -1269,5 +1269,25 @@ describe('Suite: RTE Külliyesi Sloped Terrain & Building Collision', () => {
       assert.match(sb.status.crashReason, expectPat);
       assert.doesNotMatch(sb.status.crashReason, forbidPat);
     }
+
+    // 6) F4 5-point airframe envelope: wingtip grazing visible wall collides, flying 1.1 m clear does not
+    const wallHit = (x, y, z, padM) => (
+      x + padM >= 10.0 && x - padM <= 20.0 && z + padM >= -40.0 && z - padM <= -10.0 && y >= -2.0 && y <= 20.0
+        ? { id: 'w_side', name: 'Yan Blok' }
+        : null
+    );
+    const simTip = new VTailFlightSim('runway');
+    simTip.setTerrainContext({ mapId: 'rte_kulliyesi', ignoreDefaultBuildings: true, takeoffPad: null, getTerrainHeight: () => 0, checkBuildingCollision: wallHit });
+    simTip.reset({ north: 15, east: 9.45, up: 8.0, airspeedMs: 18.0, yawDeg: 0, armed: true, modePos: 2 });
+    simTip.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65 });
+    for (let i = 0; i < 4; i++) simTip.step(DT);
+    assert.equal(simTip.getState().status.crashed, true, 'right wingtip (east ~10.15 m) must collide with wall at east=10 m');
+
+    const simClear = new VTailFlightSim('runway');
+    simClear.setTerrainContext({ mapId: 'rte_kulliyesi', ignoreDefaultBuildings: true, takeoffPad: null, getTerrainHeight: () => 0, checkBuildingCollision: wallHit });
+    simClear.reset({ north: 15, east: 8.15, up: 8.0, airspeedMs: 18.0, yawDeg: 0, armed: true, modePos: 2 });
+    simClear.setInput({ armedSwitch: true, modePos: 2, throttle: 0.65 });
+    for (let i = 0; i < 6; i++) simClear.step(DT);
+    assert.equal(simClear.getState().status.crashed, false, 'wingtip ~1.15 m clear of wall must not collide');
   });
 });

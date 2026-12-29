@@ -3320,3 +3320,57 @@ test('T35: dual-layer z=18 core orthophoto (unit 12), sphericalized 2-species tr
   }
   renderer.dispose();
 });
+
+test('T36: F4 visual-aligned collision (eaves, visualTopY, obstacles, multi-cell) and terrain LOD dispose', () => {
+  const col = {
+    cellSizeM: 32.0,
+    buildings: [{
+      id: 'b_eave',
+      name: 'Eave Test Block',
+      minX: 28, maxX: 44, minZ: -8, maxZ: 8,
+      skirtY: -2, roofY: 12.0, deckY: 13.2, visualTopY: 13.2,
+      eaveOutsetM: 1.95, eaveMinY: 12.0, eaveMaxY: 12.4,
+      outer: [[28, -8], [44, -8], [44, 8], [28, 8]],
+      inners: [],
+    }],
+    grid: { '0,-1': [0], '0,0': [0], '1,-1': [0], '1,0': [0] },
+    obstacles: [{
+      id: 'm1_minaret',
+      kind: 'mosque_minaret',
+      name: 'Minare',
+      x: -20, z: 10, radiusM: 1.4, minY: 0, maxY: 28,
+    }],
+    obstacleGrid: { '-1,0': [0] },
+  };
+  // 1) Above roofY (12.0) but inside visualTopY / deckY (13.2) MUST collide
+  assert.ok(checkRtePointCollision(col, 36, 12.8, 0, 0), 'deckY band must collide');
+  assert.equal(checkRtePointCollision(col, 36, 13.6, 0, 0), null, 'clear above visualTopY must not collide');
+  // 2) Cantilever eave (1.95 m outside wall) collides in eave height band, NOT cleanly below
+  assert.ok(checkRtePointCollision(col, 26.5, 12.2, 0, 0), 'cantilever eave must collide at roof band');
+  assert.equal(checkRtePointCollision(col, 26.5, 6.0, 0, 0), null, 'air underneath cantilever eave must stay clear');
+  // 3) Clear 1.0 m outside wall at mid-height does NOT collide (no phantom invisible wall)
+  assert.equal(checkRtePointCollision(col, 27.0, 6.0, 0, 0.15), null, '1.0 m clear outside wall must not collide');
+  // 4) Cylindrical mosque minaret obstacle collides
+  assert.ok(checkRtePointCollision(col, -19.2, 18.0, 10.0, 0.15), 'mosque minaret cylinder must collide');
+  assert.equal(checkRtePointCollision(col, -19.2, 31.0, 10.0, 0.15), null, 'above minaret cap must not collide');
+
+  // 5) Terrain chunk LOD creates 3 LOD VAOs per chunk and disposes 100% of buffers/VAOs
+  const canvas = makeMockWebGL2Canvas(1024, 640);
+  const hud = makeHudCanvasSpy(1024, 640);
+  const renderer = new VTailRenderer(canvas, hud);
+  renderer._rteMeta = {
+    gridWidth: 17, gridHeight: 17, chunkSizeM: 128,
+    boundsLocalM: { xMin: -64, xMax: 64, zMin: -64, zMax: 64 },
+  };
+  renderer._rteHeights = new Float32Array(17 * 17);
+  const chunks = renderer._buildRteTerrainChunks(renderer.gl);
+  assert.ok(chunks.length >= 1, 'should build terrain chunks');
+  assert.equal(chunks[0].lods.length, 3, 'each chunk must have 3 LOD levels');
+  assert.ok(chunks[0].lods[0].triCount > chunks[0].lods[1].triCount, 'LOD1 must reduce triangles vs LOD0');
+  assert.ok(chunks[0].lods[1].triCount > chunks[0].lods[2].triCount, 'LOD2 must reduce triangles vs LOD1');
+  const bufBefore = canvas._stats.buffersCreated;
+  const vaoBefore = canvas._stats.vaosCreated;
+  renderer.dispose();
+  assert.equal(canvas._stats.buffersDeleted, bufBefore, 'all LOD buffers must be disposed');
+  assert.equal(canvas._stats.vaosDeleted, vaoBefore, 'all LOD VAOs must be disposed');
+});

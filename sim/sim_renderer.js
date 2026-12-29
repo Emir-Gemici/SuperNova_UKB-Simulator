@@ -1853,24 +1853,100 @@ function pointInRing2dJs(px, pz, ring) {
   return inside;
 }
 
+function pointToSegDistSq2dJs(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax, dz = bz - az;
+  const l2 = dx * dx + dz * dz;
+  if (l2 <= 1e-12) {
+    const ex = px - ax, ez = pz - az;
+    return ex * ex + ez * ez;
+  }
+  const t = clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1);
+  const ex = px - (ax + t * dx), ez = pz - (az + t * dz);
+  return ex * ex + ez * ez;
+}
+
+function pointWithinRingEdge2dJs(px, pz, ring, padM) {
+  if (!ring || ring.length < 2 || padM <= 0) return false;
+  const padSq = padM * padM;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    if (pointToSegDistSq2dJs(px, pz, ring[j][0], ring[j][1], ring[i][0], ring[i][1]) <= padSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function checkRtePointCollision(colliders, x, y, z, padM = 0) {
   if (!colliders || !colliders.grid || !colliders.buildings) return null;
   const cs = Number(colliders.cellSizeM) || 32.0;
-  const key = `${Math.floor(x / cs)},${Math.floor(z / cs)}`;
-  const cand = colliders.grid[key];
-  if (!cand) return null;
-  for (let k = 0; k < cand.length; k++) {
-    const b = colliders.buildings[cand[k]];
-    if (!b) continue;
-    if (x < b.minX - padM || x > b.maxX + padM || z < b.minZ - padM || z > b.maxZ + padM) continue;
-    if (y > b.roofY + padM || y < b.skirtY) continue;
-    if (!pointInRing2dJs(x, z, b.outer)) continue;
-    let inHole = false;
-    const inners = b.inners || [];
-    for (let h = 0; h < inners.length; h++) {
-      if (pointInRing2dJs(x, z, inners[h])) { inHole = true; break; }
+  const queryPad = Math.max(0, padM) + 2.1;
+  const cx0 = Math.floor((x - queryPad) / cs);
+  const cx1 = Math.floor((x + queryPad) / cs);
+  const cz0 = Math.floor((z - queryPad) / cs);
+  const cz1 = Math.floor((z + queryPad) / cs);
+  const seen = new Set();
+
+  for (let cz = cz0; cz <= cz1; cz++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const cand = colliders.grid[`${cx},${cz}`];
+      if (!cand) continue;
+      for (let k = 0; k < cand.length; k++) {
+        const bi = cand[k];
+        if (seen.has(bi)) continue;
+        seen.add(bi);
+        const b = colliders.buildings[bi];
+        if (!b) continue;
+        const topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+        if (y > topY + padM || y < b.skirtY) continue;
+        const eaveOut = Number(b.eaveOutsetM) || 0;
+        const inEaveBand = eaveOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) &&
+          y >= b.eaveMinY - padM && y <= b.eaveMaxY + padM;
+        const horizPad = inEaveBand ? (padM + eaveOut) : padM;
+        if (x < b.minX - horizPad || x > b.maxX + horizPad || z < b.minZ - horizPad || z > b.maxZ + horizPad) continue;
+
+        const insideOuter = pointInRing2dJs(x, z, b.outer);
+        let inHoleDeep = false;
+        if (insideOuter) {
+          const inners = b.inners || [];
+          for (let h = 0; h < inners.length; h++) {
+            if (pointInRing2dJs(x, z, inners[h])) {
+              if (!pointWithinRingEdge2dJs(x, z, inners[h], horizPad)) {
+                inHoleDeep = true;
+              }
+              break;
+            }
+          }
+          if (!inHoleDeep) return b;
+        } else if (pointWithinRingEdge2dJs(x, z, b.outer, horizPad)) {
+          return b;
+        }
+      }
     }
-    if (!inHole) return b;
+  }
+
+  // Solid cylindrical obstacle colliders (mosque domes/minarets, gate canopies, main-campus trees)
+  if (colliders.obstacleGrid && Array.isArray(colliders.obstacles)) {
+    const ocx0 = Math.floor((x - padM) / cs);
+    const ocx1 = Math.floor((x + padM) / cs);
+    const ocz0 = Math.floor((z - padM) / cs);
+    const ocz1 = Math.floor((z + padM) / cs);
+    const seenObs = new Set();
+    for (let cz = ocz0; cz <= ocz1; cz++) {
+      for (let cx = ocx0; cx <= ocx1; cx++) {
+        const ocand = colliders.obstacleGrid[`${cx},${cz}`];
+        if (!ocand) continue;
+        for (let k = 0; k < ocand.length; k++) {
+          const oi = ocand[k];
+          if (seenObs.has(oi)) continue;
+          seenObs.add(oi);
+          const obs = colliders.obstacles[oi];
+          if (!obs) continue;
+          if (y < obs.minY - padM || y > obs.maxY + padM) continue;
+          const rr = (Number(obs.radiusM) || 0) + padM;
+          if (Math.hypot(x - obs.x, z - obs.z) <= rr) return obs;
+        }
+      }
+    }
   }
   return null;
 }
@@ -4198,14 +4274,15 @@ void main() {
   } else if (uRtePreset > 10.5 && uRtePreset < 11.5) {
     float camD11 = length(uCamPos - vWorldPos);
     if (vColor.r < 0.58) {
-      // Crisp PARKING_PLAZA concrete/asphalt surface with subtle parking stall stripes
+      // Smooth PARKING_PLAZA concrete/asphalt surface with subtle parking stall stripes
       float pkFade = 1.0 - smoothstep(60.0, 200.0, camD11);
-      float pkGrain = 0.92 + 0.14 * rteHash21(floor(vWorldPos.xz * 5.0));
+      float pkFine = 0.94 + 0.12 * rteHash21(floor(vWorldPos.xz * 22.0));
+      float pkMacro = 0.96 + 0.08 * sin(vWorldPos.x * 0.19) * cos(vWorldPos.z * 0.23);
       float stallX = 1.0 - smoothstep(0.025, 0.05, abs(fract(vWorldPos.x / 2.6) - 0.5) * 2.6);
       float laneBand = smoothstep(0.18, 0.24, abs(fract(vWorldPos.z / 12.0) - 0.5));
       float stallLine = stallX * laneBand * pkFade;
-      albedoLin = albedoLin * mix(1.0, pkGrain, pkFade * 0.75);
-      albedoLin = mix(albedoLin, vec3(0.68, 0.69, 0.66), stallLine * 0.34);
+      albedoLin = albedoLin * mix(1.0, pkFine * pkMacro, pkFade * 0.72);
+      albedoLin = mix(albedoLin, vec3(0.68, 0.69, 0.66), stallLine * 0.30);
       rough = 0.86;
     } else {
       // Crisp light-grey granite cobblestone running-bond pavers (WALKWAY)
@@ -8110,6 +8187,9 @@ export class VTailRenderer {
       triangles: 0,
       visibleChunks: 0,
       totalChunks: 0,
+      lod0Chunks: 0,
+      lod1Chunks: 0,
+      lod2Chunks: 0,
       culledBatches: 0,
       shadowCulled: 0,
       lastNowMs: 0,
@@ -10738,11 +10818,34 @@ export class VTailRenderer {
     for (let r = 0; r < h; r += skip) zs.push(r);
     if (zs[zs.length - 1] !== h - 1) zs.push(h - 1);
 
+    const buildLodIndices = (rows, cols, step) => {
+      const rIdx = [];
+      for (let iz = 0; iz < rows - 1; iz += step) rIdx.push(iz);
+      if (rIdx[rIdx.length - 1] !== rows - 1) rIdx.push(rows - 1);
+      const cIdx = [];
+      for (let ix = 0; ix < cols - 1; ix += step) cIdx.push(ix);
+      if (cIdx[cIdx.length - 1] !== cols - 1) cIdx.push(cols - 1);
+      const out = [];
+      for (let rz = 0; rz < rIdx.length - 1; rz++) {
+        const z0 = rIdx[rz], z1 = rIdx[rz + 1];
+        for (let cx = 0; cx < cIdx.length - 1; cx++) {
+          const x0 = cIdx[cx], x1 = cIdx[cx + 1];
+          const a = z0 * cols + x0;
+          const b = z0 * cols + x1;
+          const c = z1 * cols + x0;
+          const d = z1 * cols + x1;
+          out.push(a, c, b, b, c, d);
+        }
+      }
+      return out;
+    };
+
     for (let rz0 = 0; rz0 < zs.length - 1; rz0 += chunkCells) {
       const rz1 = Math.min(rz0 + chunkCells, zs.length - 1);
       for (let cx0 = 0; cx0 < xs.length - 1; cx0 += chunkCells) {
         const cx1 = Math.min(cx0 + chunkCells, xs.length - 1);
-        const pos = [], nrm = [], idx = [];
+        const pos = [], nrm = [];
+        const rows = rz1 - rz0 + 1;
         const cols = cx1 - cx0 + 1;
         const bMin = [Infinity, Infinity, Infinity];
         const bMax = [-Infinity, -Infinity, -Infinity];
@@ -10756,7 +10859,6 @@ export class VTailRenderer {
             pos.push(wx, wy, wz);
             if (wx < bMin[0]) bMin[0] = wx; if (wy < bMin[1]) bMin[1] = wy; if (wz < bMin[2]) bMin[2] = wz;
             if (wx > bMax[0]) bMax[0] = wx; if (wy > bMax[1]) bMax[1] = wy; if (wz > bMax[2]) bMax[2] = wz;
-            // Central-difference normal identical on shared chunk boundary vertices -> ZERO cracks!
             const hL = sampleH(r, c - 1), hR = sampleH(r, c + 1);
             const hU = sampleH(r - 1, c), hD = sampleH(r + 1, c);
             const nx = (hL - hR) / (2 * dx), nz = (hU - hD) / (2 * dz);
@@ -10764,26 +10866,38 @@ export class VTailRenderer {
             nrm.push(nx / nl, 1.0 / nl, nz / nl);
           }
         }
-        for (let iz = 0; iz < rz1 - rz0; iz++) {
-          for (let ix = 0; ix < cx1 - cx0; ix++) {
-            const a = iz * cols + ix;
-            const c = a + cols;
-            idx.push(a, c, a + 1, a + 1, c, c + 1);
-          }
-        }
-        const vao = gl.createVertexArray();
-        this._vaos.push(vao);
-        gl.bindVertexArray(vao);
         const pb = gl.createBuffer(); this._buffers.push(pb);
         gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
-        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
         const nb = gl.createBuffer(); this._buffers.push(nb);
         gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(nrm), gl.STATIC_DRAW);
-        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-        const eb = gl.createBuffer(); this._buffers.push(eb);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, eb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
-        gl.bindVertexArray(null);
-        chunks.push({ vao, count: idx.length, triCount: Math.floor(idx.length / 3), indexType: gl.UNSIGNED_SHORT, boundsMin: bMin, boundsMax: bMax });
+
+        const makeLod = (step) => {
+          const idx = buildLodIndices(rows, cols, step);
+          const vao = gl.createVertexArray();
+          this._vaos.push(vao);
+          gl.bindVertexArray(vao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, pb);
+          gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, nb);
+          gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+          const eb = gl.createBuffer(); this._buffers.push(eb);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, eb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+          gl.bindVertexArray(null);
+          return { vao, count: idx.length, triCount: Math.floor(idx.length / 3) };
+        };
+
+        const lod0 = makeLod(1);
+        const lod1 = makeLod(2);
+        const lod2 = makeLod(4);
+        chunks.push({
+          vao: lod0.vao,
+          count: lod0.count,
+          triCount: lod0.triCount,
+          lods: [lod0, lod1, lod2],
+          indexType: gl.UNSIGNED_SHORT,
+          boundsMin: bMin,
+          boundsMax: bMax,
+        });
       }
     }
     return chunks;
@@ -11280,6 +11394,9 @@ export class VTailRenderer {
     this._perfStats.triangles = 0;
     this._perfStats.visibleChunks = 0;
     this._perfStats.totalChunks = isRteMap ? this._rteTerrainChunks.length : 1;
+    this._perfStats.lod0Chunks = 0;
+    this._perfStats.lod1Chunks = 0;
+    this._perfStats.lod2Chunks = 0;
     this._perfStats.culledBatches = 0;
     this._perfStats.shadowCulled = 0;
 
@@ -12588,17 +12705,32 @@ export class VTailRenderer {
     }
     gl.activeTexture(tex0);
     if (mapCfg.mapStyle === 4 && this._rteTerrainChunks.length > 0) {
+      const isSimple = this.graphicsQuality === 'simple';
+      const lod1Dist = isSimple ? 220.0 : 500.0;
+      const lod2Dist = isSimple ? 900.0 : 1300.0;
       for (let ti = 0; ti < this._rteTerrainChunks.length; ti++) {
         const ch = this._rteTerrainChunks[ti];
         if (!aabbIntersectsFrustum(ch.boundsMin, ch.boundsMax, this._camFrustumPlanes)) {
           this._perfStats.culledBatches++;
           continue;
         }
-        gl.bindVertexArray(ch.vao);
-        gl.drawElements(gl.TRIANGLES, ch.count, ch.indexType, 0);
+        let lodIdx = 0;
+        if (ch.lods && ch.lods.length >= 3) {
+          const cx = 0.5 * (ch.boundsMin[0] + ch.boundsMax[0]);
+          const cy = 0.5 * (ch.boundsMin[1] + ch.boundsMax[1]);
+          const cz = 0.5 * (ch.boundsMin[2] + ch.boundsMax[2]);
+          const dChunk = Math.hypot(cx - camPos[0], cy - camPos[1], cz - camPos[2]);
+          lodIdx = dChunk > lod2Dist ? 2 : (dChunk > lod1Dist ? 1 : 0);
+        }
+        const lodMesh = (ch.lods && ch.lods[lodIdx]) ? ch.lods[lodIdx] : ch;
+        if (lodIdx === 0) this._perfStats.lod0Chunks++;
+        else if (lodIdx === 1) this._perfStats.lod1Chunks++;
+        else this._perfStats.lod2Chunks++;
+        gl.bindVertexArray(lodMesh.vao);
+        gl.drawElements(gl.TRIANGLES, lodMesh.count, ch.indexType, 0);
         this._perfStats.visibleChunks++;
         this._perfStats.drawCalls++;
-        this._perfStats.triangles += ch.triCount || 0;
+        this._perfStats.triangles += lodMesh.triCount || 0;
       }
     } else {
       gl.vertexAttrib3f?.(1, 0.0, 1.0, 0.0);
@@ -13015,6 +13147,8 @@ export class VTailRenderer {
     gl.activeTexture(tex0);
 
     // 1) Static batched campus geometry (frustum culled + distance cull for SURROUNDING)
+    const isSimpleMode = this.graphicsQuality === 'simple';
+    const effSurrCull = isSimpleMode ? 1100.0 : RTE_SCALE_PROFILE.surroundingCullDist;
     gl.uniform1f(this._uRte.instanced, 0.0);
     gl.vertexAttrib4f?.(4, 0, 0, 0, 0);
     gl.vertexAttrib2f?.(5, 1, 0);
@@ -13031,7 +13165,7 @@ export class VTailRenderer {
         const rx = 0.5 * (b.boundsMax[0] - b.boundsMin[0]);
         const rz = 0.5 * (b.boundsMax[2] - b.boundsMin[2]);
         const dNearest = Math.hypot(cx - camPos[0], cy - camPos[1], cz - camPos[2]) - Math.hypot(rx, rz);
-        if (dNearest > RTE_SCALE_PROFILE.surroundingCullDist) {
+        if (dNearest > effSurrCull) {
           this._perfStats.culledBatches++;
           continue;
         }
@@ -13067,7 +13201,12 @@ export class VTailRenderer {
       gl.uniform1f(this._uRte.instanced, 1.0);
       const keys = Object.keys(this._rteInstGroups);
       for (let i = 0; i < keys.length; i++) {
-        const g = this._rteInstGroups[keys[i]];
+        const gKey = keys[i];
+        if (isSimpleMode && (gKey === 'hvac' || gKey === 'skylights' || gKey === 'cars' || gKey === 'solarRacks' || gKey === 'beacons' || gKey === 'mosqueLights' || gKey === 'flagpoles')) {
+          this._perfStats.culledBatches++;
+          continue;
+        }
+        const g = this._rteInstGroups[gKey];
         if (!g || !g.instanceCount) continue;
         if (!aabbIntersectsFrustum(g.boundsMin, g.boundsMax, this._camFrustumPlanes)) {
           this._perfStats.culledBatches++;

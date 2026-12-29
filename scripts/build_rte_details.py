@@ -212,9 +212,27 @@ def _push_hemisphere_dome(
                 bkt.push_tri_checked(p00, p11, p01, (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), col, exp_n)
 
 
+def build_obstacle_spatial_hash(
+    obstacles: list[dict[str, Any]],
+    cell_size_m: float = 32.0,
+) -> dict[str, list[int]]:
+    grid: dict[str, list[int]] = {}
+    for idx, obs in enumerate(obstacles):
+        ox, oz, r = float(obs["x"]), float(obs["z"]), float(obs["radiusM"])
+        cx0 = math.floor((ox - r) / cell_size_m)
+        cx1 = math.floor((ox + r) / cell_size_m)
+        cz0 = math.floor((oz - r) / cell_size_m)
+        cz1 = math.floor((oz + r) / cell_size_m)
+        for cz in range(cz0, cz1 + 1):
+            for cx in range(cx0, cx1 + 1):
+                key = f"{cx},{cz}"
+                grid.setdefault(key, []).append(idx)
+    return grid
+
+
 def build_mosque_silhouettes(
     colliders: dict[str, Any],
-) -> tuple[BatchBucket, list[list[float]], list[list[float]]]:
+) -> tuple[BatchBucket, list[list[float]], list[list[float]], list[dict[str, Any]]]:
     """Generate footprint-proportional domes, kasnak drums, semi-domes & twin minarets."""
     stone_light = (0.85, 0.82, 0.75)
     stone_trim = (0.70, 0.66, 0.59)
@@ -224,6 +242,7 @@ def build_mosque_silhouettes(
     bkt = BatchBucket(0, 0, "MOSQUE_DETAILS")
     mosque_lights: list[list[float]] = []
     beacons: list[list[float]] = []
+    obstacles: list[dict[str, Any]] = []
 
     for b in colliders.get("buildings", []):
         if b.get("preset") != "MOSQUE":
@@ -247,6 +266,16 @@ def build_mosque_silhouettes(
         _push_hemisphere_dome(bkt, cx, roof_y + drum_h, cz, drum_r * 0.98, 8, 20, lead_dome, height_scale=0.80)
         apex_y = roof_y + drum_h + drum_r * 0.98 * 0.80
         _push_cylinder_or_cone(bkt, cx, apex_y, apex_y + (1.5 if is_small_mescit else 2.2), cz, 0.18, 0.05, 8, gold_finial)
+        obstacles.append({
+            "id": f"{b.get('id')}_dome",
+            "kind": "mosque_dome",
+            "name": str(b.get("name") or "Cami Kubbesi"),
+            "x": round(cx, 3),
+            "z": round(cz, 3),
+            "radiusM": round(drum_r, 3),
+            "minY": round(roof_y, 3),
+            "maxY": round(apex_y + (1.5 if is_small_mescit else 2.2), 3),
+        })
 
         if not is_small_mescit:
             # Two stepped semi-domes along principal axis for full mosques
@@ -280,8 +309,18 @@ def build_mosque_silhouettes(
             _push_cylinder_or_cone(bkt, mx, min_top_y, min_top_y + cap_h, mz, r_shaft * 0.85, 0.06, 12, lead_dome, cap_top=False)
             _push_cylinder_or_cone(bkt, mx, min_top_y + cap_h, min_top_y + cap_h + 1.2, mz, 0.12, 0.04, 8, gold_finial, cap_top=False)
             beacons.append([round(mx, 3), round(min_top_y + cap_h + 1.35, 3), round(mz, 3), 0.0, 1.0, 1.0])
+            obstacles.append({
+                "id": f"{b.get('id')}_minaret_{'L' if side < 0 else 'R'}",
+                "kind": "mosque_minaret",
+                "name": str(b.get("name") or "Minare"),
+                "x": round(mx, 3),
+                "z": round(mz, 3),
+                "radiusM": round(max(r_base, r_shaft * 1.15), 3),
+                "minY": round(base_min_y, 3),
+                "maxY": round(min_top_y + cap_h + 1.2, 3),
+            })
 
-    return bkt, mosque_lights, beacons
+    return bkt, mosque_lights, beacons, obstacles
 
 
 # ---------------------------------------------------------------------------
@@ -690,13 +729,51 @@ def build_rte_details(data_dir: Path, seed: int = 20260911) -> dict[str, Any]:
         if ortho_path.exists():
             ortho_arr = np.asarray(Image.open(ortho_path).convert("RGB"), dtype=np.float32) / 255.0
 
-    mosque_bkt, mosque_lights, mosque_beacons = build_mosque_silhouettes(colliders)
+    mosque_bkt, mosque_lights, mosque_beacons, mosque_obstacles = build_mosque_silhouettes(colliders)
     inst_groups = build_campus_instances(
         meta, terrain, campus_osm, colliders, landmarks, geom_manifest.get("takeoffPad"),
         seed=seed, ortho_arr=ortho_arr,
     )
     inst_groups["mosqueLights"] = mosque_lights
     inst_groups["beacons"].extend(mosque_beacons)
+
+    # Visual-aligned cylindrical obstacle colliders (mosque domes/minarets, gate canopies, main-campus trees)
+    obstacles: list[dict[str, Any]] = list(mosque_obstacles)
+    for gi, gc in enumerate(inst_groups.get("gateCanopies", [])):
+        obstacles.append({
+            "id": f"gate_canopy_{gi}",
+            "kind": "gate_canopy",
+            "name": "Giriş Saçağı",
+            "x": round(float(gc[0]), 3),
+            "z": round(float(gc[2]), 3),
+            "radiusM": 4.2,
+            "minY": round(float(gc[1]), 3),
+            "maxY": round(float(gc[1]) + 5.2, 3),
+        })
+    main_bnd = ensure_upward_outer(clean_ring(campus_osm.get("campusBoundary", [])))
+    has_main_bnd = len(main_bnd) >= 3
+    for t_grp in ("trees", "treesConifer", "treesPurple"):
+        for ti, tr in enumerate(inst_groups.get(t_grp, [])):
+            tx, ty, tz, _, tscale = float(tr[0]), float(tr[1]), float(tr[2]), float(tr[3]), float(tr[4])
+            if has_main_bnd and not point_in_ring_2d(tx, tz, main_bnd):
+                continue
+            rad = 1.65 * max(0.5, tscale)
+            obstacles.append({
+                "id": f"{t_grp}_{ti}",
+                "kind": "campus_tree",
+                "name": "Kampüs Ağacı",
+                "x": round(tx, 3),
+                "z": round(tz, 3),
+                "radiusM": round(rad, 3),
+                "minY": round(ty, 3),
+                "maxY": round(ty + 8.5 * max(0.5, tscale), 3),
+            })
+    obs_cell_m = float(colliders.get("cellSizeM") or 32.0)
+    colliders["obstacles"] = obstacles
+    colliders["obstacleGrid"] = build_obstacle_spatial_hash(obstacles, cell_size_m=obs_cell_m)
+    (data_dir / "campus_colliders.json").write_text(
+        json.dumps(colliders, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+    )
 
     # Pack instance binary
     inst_bytes = bytearray()

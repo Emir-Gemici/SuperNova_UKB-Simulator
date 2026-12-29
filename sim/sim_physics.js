@@ -815,27 +815,47 @@ export class VTailFlightSim {
     return Math.abs(east);
   }
 
-  _checkTerrainBuilding(startPos, endPos, params) {
+  _checkTerrainBuilding(startPos, endPos, axes, endAxes, params) {
     if (!this._terrainCtx || typeof this._terrainCtx.checkBuildingCollision !== 'function') return null;
-    const padM = clamp(params.wingspanM * 0.25, 0.35, 0.65);
+    const padM = 0.15;
+    const halfSpan = (Number(params?.wingspanM) || 1.4) * 0.5;
+    const sampleOffsets = [
+      [0, 0, 0],            // CG center
+      [0, -halfSpan, 0],    // left wingtip
+      [0, halfSpan, 0],     // right wingtip
+      [0.55, 0, 0],         // nose
+      [-0.50, 0, 0],        // tail
+    ];
     const dist = Math.hypot(endPos[0] - startPos[0], endPos[1] - startPos[1], endPos[2] - startPos[2]);
     const steps = Math.max(2, Math.min(12, Math.ceil(dist / 0.5)));
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const n = startPos[0] + t * (endPos[0] - startPos[0]);
-      const e = startPos[1] + t * (endPos[1] - startPos[1]);
-      const d = startPos[2] + t * (endPos[2] - startPos[2]);
-      const hit = this._terrainCtx.checkBuildingCollision(e, -d, -n, padM);
-      if (hit) {
-        const cleanName = typeof hit.name === 'string' ? hit.name.trim() : '';
-        return {
-          buildingId: hit.id || cleanName || 'rte',
-          name: cleanName,
-          fraction: t,
-          north: n,
-          east: e,
-          up: -d,
-        };
+      const cn = startPos[0] + t * (endPos[0] - startPos[0]);
+      const ce = startPos[1] + t * (endPos[1] - startPos[1]);
+      const cd = startPos[2] + t * (endPos[2] - startPos[2]);
+      const frame = t < 0.5 ? (axes || endAxes) : (endAxes || axes);
+      for (let pIdx = 0; pIdx < sampleOffsets.length; pIdx++) {
+        const off = sampleOffsets[pIdx];
+        let n = cn, e = ce, d = cd;
+        if (frame && (off[0] !== 0 || off[1] !== 0 || off[2] !== 0)) {
+          n += off[0] * frame.forward[0] + off[1] * frame.right[0] + off[2] * frame.down[0];
+          e += off[0] * frame.forward[1] + off[1] * frame.right[1] + off[2] * frame.down[1];
+          d += off[0] * frame.forward[2] + off[1] * frame.right[2] + off[2] * frame.down[2];
+        } else if (pIdx > 0) {
+          continue;
+        }
+        const hit = this._terrainCtx.checkBuildingCollision(e, -d, -n, padM);
+        if (hit) {
+          const cleanName = typeof hit.name === 'string' ? hit.name.trim() : '';
+          return {
+            buildingId: hit.id || cleanName || 'rte',
+            name: cleanName,
+            fraction: t,
+            north: n,
+            east: e,
+            up: -d,
+          };
+        }
       }
     }
     return null;
@@ -2544,7 +2564,7 @@ export class VTailFlightSim {
       verticalSpeedAt(bodyHit) > 3.5
     );
     const building = this._terrainCtx?.checkBuildingCollision
-      ? this._checkTerrainBuilding(startPos, this._posNed, P)
+      ? this._checkTerrainBuilding(startPos, this._posNed, axes, endAxes, P)
       : buildingContact(startPos, this._posNed, axes, endAxes, P);
 
     if (Number.isFinite(wingHit) && !wingFatal && (wingBefore > 0 || (this._terrainCtx && wingAfter < 0)) && wingAfter <= 0 && (!building || wingHit <= building.fraction)) {
