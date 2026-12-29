@@ -961,15 +961,41 @@ CAMPUS_BUILDING_OVERRIDES: dict[str, dict[str, Any]] = {
 }
 
 
+def load_building_overrides(data_dir: Path) -> dict[str, dict[str, Any]]:
+    """Load persistent per-building overrides from overrides.json (mandatory source field)."""
+    merged: dict[str, dict[str, Any]] = {k: dict(v) for k, v in CAMPUS_BUILDING_OVERRIDES.items()}
+    ov_path = Path(data_dir) / "overrides.json"
+    if not ov_path.exists():
+        return merged
+    raw = json.loads(ov_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"overrides.json must be a JSON object: {ov_path}")
+    if raw.get("schema") != "supernova.rte_overrides" or raw.get("schemaVersion") != 1:
+        raise ValueError(f"Unsupported overrides.json schema/version: {raw.get('schema')!r} v{raw.get('schemaVersion')!r}")
+    bldgs = raw.get("buildings")
+    if not isinstance(bldgs, dict):
+        raise ValueError("overrides.json 'buildings' must be an object keyed by OSM ID")
+    for bid, entry in bldgs.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"overrides.json entry for {bid!r} must be an object")
+        src = entry.get("source")
+        if not isinstance(src, str) or not src.strip():
+            raise ValueError(f"overrides.json entry for {bid!r} requires a non-empty 'source' string")
+        merged[str(bid)] = dict(entry)
+    return merged
+
+
 def classify_building_preset(
     b: dict[str, Any],
     in_main_campus: bool = False,
     in_health_campus: bool = False,
     area_m2: float = 0.0,
+    overrides_map: dict[str, dict[str, Any]] | None = None,
 ) -> str:
+    ov = overrides_map if overrides_map is not None else CAMPUS_BUILDING_OVERRIDES
     bid = str(b.get("id") or "")
-    if bid in CAMPUS_BUILDING_OVERRIDES:
-        return str(CAMPUS_BUILDING_OVERRIDES[bid]["preset"])
+    if bid in ov and ov[bid].get("preset"):
+        return str(ov[bid]["preset"])
     name = (b.get("name") or "").lower()
     btype = (b.get("buildingType") or "").lower()
     amenity = (b.get("amenity") or "").lower()
@@ -996,6 +1022,9 @@ def classify_building_preset(
             return "FACULTY_MODERN"
         if "hastane" in name or btype == "hospital":
             return "ADMIN_GLASS"
+        if area_m2 > 0.0 and area_m2 < 140.0:
+            return "UTILITY"
+        return "FACULTY_MODERN"
     if any(k in name for k in ("fakülte", "fakulte", "enstitü", "enstitu", "yüksekokul", "yuksekokul", "laboratuvar", "derslik", "amfi", "bölüm", "bolum")) or btype in ("university", "college", "school", "faculty"):
         return "FACULTY_MODERN"
     return "SURROUNDING"
@@ -1006,9 +1035,17 @@ def resolve_building_height(
     preset: str,
     in_main_campus: bool = False,
     area_m2: float = 0.0,
+    overrides_map: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[float, str]:
+    ov = overrides_map if overrides_map is not None else CAMPUS_BUILDING_OVERRIDES
     name = (b.get("name") or "").lower()
     btype = (b.get("buildingType") or "").lower()
+    bid = str(b.get("id") or "")
+    entry = ov.get(bid) or {}
+    ov_src = str(entry.get("source") or "").strip()
+    # 0) Explicit per-building override heightM (highest priority when provided)
+    if entry.get("heightM") is not None and float(entry["heightM"]) > 0.5:
+        return float(entry["heightM"]), (f"override:{ov_src}" if ov_src else "override:heightM")
     # 1) Explicit height tag (raw OSM height already parsed if available)
     if b.get("heightSource") == "tag" and b.get("heightM") is not None and float(b["heightM"]) > 0.5:
         return float(b["heightM"]), "tag"
@@ -1016,8 +1053,7 @@ def resolve_building_height(
     if b.get("levels") is not None and float(b["levels"]) > 0:
         return float(b["levels"]) * 3.8, "levels_x3.8"
     # 2b) Conservative override for verified named campus buildings missing levels/height tags
-    bid = str(b.get("id") or "")
-    ov_lvl = CAMPUS_BUILDING_OVERRIDES.get(bid, {}).get("levels")
+    ov_lvl = entry.get("levels")
     if ov_lvl is not None and float(ov_lvl) > 0:
         return float(ov_lvl) * 3.8, "override_levels_x3.8"
     # 2c) Modest scale for campus Mescit / small mosques & Mimar Sinan dorms
@@ -1400,9 +1436,15 @@ def build_campus_geometry(
     has_health_bnd = len(health_boundary) >= 3
 
     raw_buildings = campus_osm.get("buildings", [])
+    overrides_map = load_building_overrides(data_dir)
+    ov_file_path = data_dir / "overrides.json"
+    ov_file_ids: set[str] = set()
+    if ov_file_path.exists():
+        ov_raw = json.loads(ov_file_path.read_text(encoding="utf-8"))
+        ov_file_ids = set(str(k) for k in (ov_raw.get("buildings") or {}).keys())
     host_info_map, wing_info_map = pair_faculty_courtyard_wings(raw_buildings)
 
-    def assemble(curr_chunk_m: float) -> tuple[dict[tuple[int, int, str], BatchBucket], list[dict[str, Any]], list[dict[str, Any]], int, int, int, int]:
+    def assemble(curr_chunk_m: float) -> tuple[dict[tuple[int, int, str], BatchBucket], list[dict[str, Any]], list[dict[str, Any]], int, int, int, int, int]:
         buckets: dict[tuple[int, int, str], BatchBucket] = {}
         landmarks: list[dict[str, Any]] = []
         collider_buildings: list[dict[str, Any]] = []
@@ -1410,6 +1452,7 @@ def build_campus_geometry(
         surface_tris = 0
         paired_wings = 0
         pitched_roofs = 0
+        override_count = 0
 
         def get_bucket(cx: int, cz: int, mat: str) -> BatchBucket:
             key = (cx, cz, mat)
@@ -1434,26 +1477,43 @@ def build_campus_geometry(
             in_health = has_health_bnd and point_in_ring_2d(cx_m, cz_m, health_boundary)
 
             bid = str(b.get("id") or "")
+            ov_entry = overrides_map.get(bid)
+            if bid in ov_file_ids:
+                override_count += 1
             h_info = host_info_map.get(bid)
             w_info = wing_info_map.get(bid)
             role = "STANDARD"
-            b_name = b.get("name")
+            b_name = (ov_entry.get("name") if ov_entry and ov_entry.get("name") else b.get("name"))
             if w_info is not None:
                 role = "FACULTY_WING"
-                preset = w_info["preset"]
-                height_m = float(w_info["heightM"])
-                h_source = "paired_faculty_wing"
+                preset = str(ov_entry["preset"]) if (ov_entry and ov_entry.get("preset")) else w_info["preset"]
+                if ov_entry and ov_entry.get("heightM") is not None:
+                    height_m = float(ov_entry["heightM"])
+                    h_source = f"override:{ov_entry.get('source', 'overrides.json')}"
+                elif ov_entry and ov_entry.get("preserveOsmLevels") and b.get("levels") is not None and float(b["levels"]) > 0:
+                    height_m = float(b["levels"]) * 3.8
+                    h_source = "levels_x3.8"
+                else:
+                    height_m = float(w_info["heightM"])
+                    h_source = "paired_faculty_wing"
                 if not b_name:
                     b_name = w_info.get("inheritedName")
                 paired_wings += 1
             elif h_info is not None:
                 role = "COURTYARD_PLINTH"
-                preset = classify_building_preset(b, in_main, in_health, area_m2)
-                height_m = float(h_info["heightM"])
-                h_source = "courtyard_plinth"
+                preset = classify_building_preset(b, in_main, in_health, area_m2, overrides_map=overrides_map)
+                if ov_entry and ov_entry.get("heightM") is not None:
+                    height_m = float(ov_entry["heightM"])
+                    h_source = f"override:{ov_entry.get('source', 'overrides.json')}"
+                elif ov_entry and ov_entry.get("preserveOsmLevels") and b.get("levels") is not None and float(b["levels"]) > 0:
+                    height_m = float(b["levels"]) * 3.8
+                    h_source = "levels_x3.8"
+                else:
+                    height_m = float(h_info["heightM"])
+                    h_source = "courtyard_plinth"
             else:
-                preset = classify_building_preset(b, in_main, in_health, area_m2)
-                height_m, h_source = resolve_building_height(b, preset, in_main, area_m2)
+                preset = classify_building_preset(b, in_main, in_health, area_m2, overrides_map=overrides_map)
+                height_m, h_source = resolve_building_height(b, preset, in_main, area_m2, overrides_map=overrides_map)
 
             pal = PRESET_PALETTES[preset]
             rnd_col = _building_hash_01(bid, 11)
@@ -1483,14 +1543,21 @@ def build_campus_geometry(
                     roof_col = pal["roof"]
 
             min_y, max_y = _sample_footprint_terrain_minmax(terrain, outer, inners)
+            base_offset_m = float(ov_entry.get("baseOffsetM", 0.0)) if ov_entry else 0.0
+            max_y += base_offset_m
             roof_y = max_y + height_m
             actual_deck_y = roof_y
+            visual_top_y = roof_y
+            eave_outset_m = 0.0
+            eave_min_y = roof_y
+            eave_max_y = roof_y
             skirt_y = min_y - skirt_depth_m
 
             ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, curr_chunk_m)
             bkt = get_bucket(ch_x, ch_z, preset)
 
             # Determine pitched hipped roof for simple surrounding OR terracotta campus buildings
+            ov_roof_shape = str(ov_entry.get("roofShape") or "").strip().lower() if ov_entry else ""
             use_pitched = False
             apex_xz = (cx_m, cz_m)
             is_fac_terracotta = (
@@ -1499,11 +1566,19 @@ def build_campus_geometry(
                 and roof_col[0] > roof_col[2] + 0.08
                 and not inners
             )
-            if (preset == "SURROUNDING" and not inners and 35.0 <= area_m2 <= 1000.0) or is_fac_terracotta:
+            if ov_roof_shape == "pitched" and not inners:
+                use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
+            elif ov_roof_shape != "flat" and ov_roof_shape != "cantilever_flat" and (
+                (preset == "SURROUNDING" and not inners and 35.0 <= area_m2 <= 1000.0) or is_fac_terracotta
+            ):
                 use_pitched, apex_xz = _is_star_shaped_for_pitched_roof(outer)
 
             if use_pitched:
                 eave_ring = _outset_ring_xz(outer, 0.55) if is_fac_terracotta else None
+                if eave_ring is not None:
+                    eave_outset_m = 0.55
+                    eave_min_y = roof_y - 0.1
+                    eave_max_y = roof_y + 0.35
                 base_ring = eave_ring if eave_ring is not None else outer
                 if eave_ring is not None:
                     soffit_col = (0.34, 0.31, 0.28)
@@ -1522,6 +1597,7 @@ def build_campus_geometry(
                         building_tris += 2
                 ridge_h = (2.2 if is_fac_terracotta else 1.8) + 0.8 * _building_hash_01(bid, 47)
                 apex = (apex_xz[0], roof_y + ridge_h, apex_xz[1])
+                visual_top_y = max(visual_top_y, roof_y + ridge_h)
                 rn = len(base_ring)
                 for i in range(rn):
                     p0 = base_ring[i]
@@ -1554,6 +1630,9 @@ def build_campus_geometry(
                 c_eave_top = roof_y + 0.38
                 c_inset = _try_inset_ring_xz(outer, (2.6, 1.8)) if (not inners and area_m2 >= 180.0) else None
                 if c_eave is not None:
+                    eave_outset_m = max(math.hypot(c_eave[0][0] - outer[0][0], c_eave[0][1] - outer[0][1]), 0.95)
+                    eave_min_y = roof_y
+                    eave_max_y = c_eave_top
                     soffit_col = (0.84, 0.85, 0.86)
                     fascia_col = (0.32, 0.34, 0.37)
                     rn = len(outer)
@@ -1628,6 +1707,9 @@ def build_campus_geometry(
                 soffit_col = (0.90, 0.89, 0.86) if is_yemekhane else (0.84, 0.85, 0.86)
                 fascia_col = (0.92, 0.91, 0.88) if is_yemekhane else ((0.32, 0.34, 0.37) if preset == "FACULTY_MODERN" else (0.44, 0.47, 0.51))
                 if eave_ring is not None:
+                    eave_outset_m = min(1.95, max(0.55, math.hypot(eave_ring[0][0] - outer[0][0], eave_ring[0][1] - outer[0][1])))
+                    eave_min_y = roof_y
+                    eave_max_y = eave_top
                     rn = len(outer)
                     for i in range(rn):
                         o0, o1 = outer[i], outer[(i + 1) % rn]
@@ -1855,6 +1937,7 @@ def build_campus_geometry(
 
             xs = [p[0] for p in outer]
             zs = [p[1] for p in outer]
+            visual_top_y = max(visual_top_y, actual_deck_y, roof_y)
             collider_buildings.append({
                 "id": b.get("id"),
                 "name": b_name,
@@ -1870,6 +1953,10 @@ def build_campus_geometry(
                 "skirtY": round(skirt_y, 3),
                 "roofY": round(roof_y, 3),
                 "deckY": round(actual_deck_y, 3),
+                "visualTopY": round(visual_top_y, 3),
+                "eaveOutsetM": round(eave_outset_m, 3),
+                "eaveMinY": round(eave_min_y, 3),
+                "eaveMaxY": round(eave_max_y, 3),
                 "heightM": round(height_m, 3),
                 "heightSource": h_source,
                 "outer": [[round(p[0], 3), round(p[1], 3)] for p in outer],
@@ -1976,6 +2063,20 @@ def build_campus_geometry(
         elif has_main_bnd:
             surf_chunk_m = 512.0
             max_seg_m = max(terrain.grid_step_m, 3.0)
+            pre_colliders = build_spatial_hash_colliders(collider_buildings, cell_size_m=32.0)
+            pre_pad = find_clear_takeoff_pad(campus_osm, terrain, pre_colliders, override_pad=takeoff_override)
+            takeoff_parking_outer: list[tuple[float, float]] | None = None
+            takeoff_parking_inners: list[list[tuple[float, float]]] = []
+            if pre_pad and str(pre_pad.get("source") or "").startswith("parking:"):
+                pid_sel = str(pre_pad["source"]).split(":", 1)[1]
+                for pf in campus_osm.get("parking", []):
+                    if str(pf.get("id") or "") == pid_sel:
+                        p_out = ensure_upward_outer(clean_ring(pf.get("outer", [])))
+                        if len(p_out) >= 3:
+                            takeoff_parking_outer = p_out
+                            takeoff_parking_inners = [ensure_hole_cw(clean_ring(hr)) for hr in pf.get("inners", []) if len(clean_ring(hr)) >= 3]
+                        break
+
             for rd in campus_osm.get("roads", []):
                 hw = str(rd.get("highway", "service"))
                 raw_pts = [(float(p[0]), float(p[1])) for p in rd.get("points", [])]
@@ -2002,6 +2103,13 @@ def build_campus_geometry(
                     if not point_in_ring_2d(mid_x, mid_z, main_boundary):
                         acc_len += seg_l
                         continue
+                    if (
+                        not is_walk
+                        and takeoff_parking_outer is not None
+                        and point_in_polygon_with_holes(mid_x, mid_z, takeoff_parking_outer, takeoff_parking_inners)
+                    ):
+                        acc_len += seg_l
+                        continue
                     rx = -dz / seg_l * half_w
                     rz = dx / seg_l * half_w
                     ch_x, ch_z = _chunk_coords(mid_x, mid_z, terrain.x_min, terrain.z_min, surf_chunk_m)
@@ -2017,6 +2125,26 @@ def build_campus_geometry(
                     acc_len += seg_l
 
             max_poly_edge = max(terrain.grid_step_m * 2.5, 8.0)
+            off_park = ROAD_OFFSETS_M["PARKING_PLAZA"]
+            col_park = SURFACE_COLORS["PARKING_PLAZA"]
+            for grp in ("parking", "squares"):
+                for feat in campus_osm.get(grp, []):
+                    outer = ensure_upward_outer(clean_ring(feat.get("outer", [])))
+                    if len(outer) < 3:
+                        continue
+                    cx_m = sum(p[0] for p in outer) / len(outer)
+                    cz_m = sum(p[1] for p in outer) / len(outer)
+                    if not point_in_ring_2d(cx_m, cz_m, main_boundary):
+                        continue
+                    inners = [ensure_hole_cw(clean_ring(hr)) for hr in feat.get("inners", []) if len(clean_ring(hr)) >= 3]
+                    ch_x, ch_z = _chunk_coords(cx_m, cz_m, terrain.x_min, terrain.z_min, surf_chunk_m)
+                    bkt = get_bucket(ch_x, ch_z, "PARKING_PLAZA")
+                    tris = triangulate_polygon_xz(outer, inners)
+                    before = len(bkt.indices)
+                    for a, bpt, cpt in tris:
+                        _subdivide_and_push_surface_tri(bkt, terrain, a, bpt, cpt, off_park, col_park, max_poly_edge)
+                    surface_tris += (len(bkt.indices) - before) // 3
+
             off_p = 0.09
             col_p = SURFACE_COLORS["SPORTS_PITCH"]
             for feat in campus_osm.get("pitches", []):
@@ -2036,16 +2164,19 @@ def build_campus_geometry(
                     _subdivide_and_push_surface_tri(bkt, terrain, a, bpt, cpt, off_p, col_p, max_poly_edge)
                 surface_tris += (len(bkt.indices) - before) // 3
 
-        return buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs
+        return buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count
 
     chosen_chunk_m = chunk_size_m
-    buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs = assemble(chosen_chunk_m)
-    if len(buckets) > max_draw_calls and chosen_chunk_m < 256.0:
-        chosen_chunk_m = 256.0
-        buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs = assemble(chosen_chunk_m)
+    buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
+    for step_chunk_m in (256.0, 384.0, 512.0):
+        if len(buckets) <= max_draw_calls:
+            break
+        if chosen_chunk_m < step_chunk_m:
+            chosen_chunk_m = step_chunk_m
+            buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
     if len(buckets) > max_draw_calls:
-        chosen_chunk_m = max(float(meta["sizeXM"]), float(meta["sizeZM"]), 256.0)
-        buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs = assemble(chosen_chunk_m)
+        chosen_chunk_m = max(float(meta["sizeXM"]), float(meta["sizeZM"]), 512.0)
+        buckets, landmarks, collider_buildings, building_tris, surface_tris, paired_wings, pitched_roofs, override_count = assemble(chosen_chunk_m)
 
     # Write packed binary buffer & manifest
     bin_bytes = bytearray()
@@ -2095,6 +2226,7 @@ def build_campus_geometry(
         "totalTriCount": building_tris + surface_tris,
         "pairedFacultyWings": paired_wings,
         "pitchedRoofCount": pitched_roofs,
+        "overrideCount": override_count,
         "usedOrthoSurfaceMode": ortho_arr is not None,
         "landmarksCount": len(landmarks),
         "takeoffPad": takeoff_pad,

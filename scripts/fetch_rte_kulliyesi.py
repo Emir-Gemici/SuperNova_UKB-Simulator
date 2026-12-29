@@ -569,12 +569,11 @@ def fetch_ortho_tiles(
     skip_existing: bool = True,
     max_workers: int = 8,
 ) -> list[Path]:
-    """Download Esri World Imagery XYZ satellite tiles in parallel into raw/ortho/{z}/{x}/{y}.jpg."""
+    """Download open-licensed XYZ aerial tiles (EOX Sentinel-2 Cloudless 2024, CC BY 4.0) into tiles_dir."""
     ortho_cfg = cfg.get("ortho") or {}
-    tmpl = ortho_cfg.get(
-        "urlTemplate",
-        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    )
+    tmpl = ortho_cfg.get("urlTemplate")
+    if not tmpl:
+        raise RuntimeError("ortho.urlTemplate yapılandırması eksik.")
     ua = cfg["userAgent"]
     timeout_s = int(cfg.get("requestTimeoutSec", 30))
     x0, x1, y0, y1 = terrarium_tile_range(bbox, zoom)
@@ -1576,6 +1575,8 @@ def write_normalized_outputs(
         "splatmapSize": splat_size,
         "groundOrthoFile": ortho_info[0] if ortho_info else None,
         "groundOrthoSize": [ortho_info[1], ortho_info[2]] if ortho_info else None,
+        "groundOrthoProvider": (cfg.get("ortho") or {}).get("provider") if ortho_info else None,
+        "groundOrthoLicense": (cfg.get("ortho") or {}).get("license") if ortho_info else None,
         "groundOrthoCoreFile": ortho_core_info[0] if ortho_core_info else None,
         "groundOrthoCoreSize": [ortho_core_info[1], ortho_core_info[2]] if ortho_core_info else None,
         "groundOrthoCoreBoundsLocalM": ortho_core_info[3] if ortho_core_info else None,
@@ -1813,8 +1814,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_nom_path = raw_dir / "nominatim.json"
     raw_boundary_path = raw_dir / "campus_boundary.json"
     tiles_dir = args.tiles_dir.resolve() if args.tiles_dir else (raw_dir / "terrarium")
-    ortho_dir = raw_dir / "ortho"
     ortho_cfg = cfg.get("ortho") or {}
+    ortho_dir = raw_dir / str(ortho_cfg.get("tileCacheSubdir") or "ortho_s2_2024")
     campus_way_ids = [int(w) for w in (cfg.get("campusOsmWayIds") or [])]
 
     pad = cfg["paddingMeters"]
@@ -1992,6 +1993,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[OrthoCore] Üretildi: ground_ortho_core.jpg ({cw}x{ch}) bounds={c_bounds}")
         else:
             print("[OrthoCore] Yerel karo bulunamadı; z=16 ortofoto kullanılacak.")
+    else:
+        stale_core = out_dir / "ground_ortho_core.jpg"
+        if stale_core.exists():
+            stale_core.unlink()
 
     meta = write_normalized_outputs(
         cfg, out_dir, padded_bbox, float(origin["lat"]), float(origin["lon"]), origin_source,

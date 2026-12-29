@@ -1,0 +1,86 @@
+{
+  "schema": "supernova.rte_overrides",
+  "schemaVersion": 1,
+  "mapId": "RTE_KULLIYESI",
+  "engineVersion": "v2.0",
+  "description": "Bina bazında kalıcı, kaynak alanlı elle düzeltme katmanı (F2). scripts/build_rte_campus.py yeniden çalıştırıldığında bu düzeltmeler korunur. Uydurma bina, ad, koordinat veya ölçü eklenmez.",
+  "constructionNotes": [
+    {
+      "osmId": "w1554439698",
+      "name": "Cami İnşaatı",
+      "osmTags": { "landuse": "construction", "construction": "religous" },
+      "status": "excluded_no_building_footprint",
+      "note": "OSM kaydında building=* etiketi bulunmadığından uydurma ayak izi üretilmez; güncel resmi plan veya saha ölçümü sağlandığında bu dosyaya eklenecektir."
+    }
+  ],
+  "buildings": {
+    "w361216012": {
+      "preset": "SURROUNDING",
+      "roofShape": "flat",
+      "source": "osm_tag_correction_audit",
+      "confidence": "osm_tag_correction_audit",
+      "notes": "Cem Evi kaydı ad/etiket sezgisi nedeniyle yanlışlıkla MOSQUE sınıfına düşüp cami kubbesi/minaresi alıyordu; çevre yapı (düz çatı) olarak düzeltildi."
+    },
+    "r18072762": {
+      "preset": "ADMIN_GLASS",
+      "levels": 3.0,
+      "roofShape": "cantilever_flat",
+      "source": "visual_audit_estimate",
+      "confidence": "visual_audit_estimate",
+      "notes": "Yemekhane (OSM type=construction, kat etiketi yok -> 3 kat / 11.4 m tahmin)."
+    },
+    "w684465694": {
+      "preset": "ADMIN_GLASS",
+      "roofShape": "cantilever_flat",
+      "source": "osm_verified",
+      "confidence": "osm_verified",
+      "notes": "Marmara Üniversitesi Prof. Dr. Asaf Ataseven Hastanesi (OSM type=hospital)."
+    },
+    "w1041524140": {
+      "preset": "FACULTY_MODERN",
+      "source": "osm_verified",
+      "confidence": "osm_verified",
+      "notes": "Mühendislik Fakültesi M5 (OSM type=yes, building:levels=3)."
+    },
+    "w1041524136": {
+      "preset": "FACULTY_MODERN",
+      "source": "osm_verified",
+      "confidence": "osm_verified",
+      "notes": "Teknoloji Fakültesi T2 (OSM type=yes, building:levels=2)."
+    },
+    "w1041524137": {
+      "preset": "FACULTY_MODERN",
+      "source": "osm_verified",
+      "confidence": "osm_verified",
+      "notes": "Teknoloji Fakültesi T4 (OSM type=yes, building:levels=2)."
+    },
+    "w1315895026": {
+      "preset": "FACULTY_MODERN",
+      "preserveOsmLevels": true,
+      "source": "osm_levels_tag",
+      "confidence": "osm_levels_tag",
+      "notes": "M1 kanadı gerçek OSM building:levels=5 (19.0 m) değeri 15.2 m tavanına kırpılmadan korunur."
+    },
+    "w1316170946": {
+      "preset": "FACULTY_MODERN",
+      "preserveOsmLevels": true,
+      "source": "osm_levels_tag",
+      "confidence": "osm_levels_tag",
+      "notes": "M2 kanadı gerçek OSM building:levels=5 (19.0 m) değeri 15.2 m tavanına kırpılmadan korunur."
+    },
+    "w1134215291": {
+      "preset": "UTILITY",
+      "roofShape": "flat",
+      "source": "osm_verified",
+      "confidence": "osm_verified",
+      "notes": "Öğrenci ve Misafir Girişi (OSM type=roof)."
+    },
+    "w1315895039": {
+      "preset": "UTILITY",
+      "roofShape": "flat",
+      "source": "osm_verified",
+      "confidence": "osm_verified",
+      "notes": "Güney Kapısı (Aydınevler) (OSM building:levels=3 -> 11.4 m)."
+    }
+  }
+}

@@ -185,7 +185,7 @@ root.innerHTML = `
       <div><dt>Hava hızı</dt><dd><output id="speed">—</output> m/s <span class="sim-kmh"><output id="simSpeedKmh">—</output> km/sa</span></dd></div>
       ${metricCells(primaryGauges)}
     </dl>
-    <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas><div id="simMapAttribution" class="sim-map-attribution" hidden>© OpenStreetMap contributors (ODbL) · AWS Terrain Tiles</div></div>
+    <div class="sim-stage" tabindex="0" aria-label="Uçuş kumandası"><canvas id="simGlCanvas" aria-label="Üç boyutlu uçuş sahnesi"></canvas><canvas id="simHudCanvas" aria-label="Uçuş göstergeleri"></canvas><div id="simMapAttribution" class="sim-map-attribution" hidden>© OpenStreetMap contributors (ODbL) · AWS Terrain Tiles · EOX S2 Cloudless 2024 (CC BY 4.0)</div></div>
     <div id="simHangarHint" class="sim-hangar-bar" hidden><span class="sim-note">Çubuklarla yüzeyleri, F/G ile flapları kontrol edin.</span>
       <label class="sim-inline-field">Açı (°)<input id="simHangarAngle" type="range" min="-180" max="180" value="20"></label></div>
     <section id="simDebrief" hidden><h3>Uçuş sonrası değerlendirme</h3>
