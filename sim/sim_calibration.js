@@ -8,7 +8,9 @@
  *   - C_THEORETICAL: No reference dataset; first-principles physics solver runs without blocking
  */
 
-import { evalPropAerodynamics, solveBrushlessPropPoint } from './sim_airframe_calc.js';
+import {
+  evalPropAerodynamics, motorNoLoadCurrentA, solveBrushlessPropPoint, staticPackResistanceOhm,
+} from './sim_airframe_calc.js';
 
 export const DATA_PROVENANCE = Object.freeze({
   MEASURED: 'MEASURED',
@@ -52,6 +54,8 @@ export const REFERENCE_COLUMNS = Object.freeze([
   'motorEfficiencyPct',
   'motorTempC',
   'ambientTempC',
+  'ambientPressurePa',
+  'cellTempC',
   'testDurationS',
 ]);
 
@@ -145,6 +149,10 @@ function normalizeHeader(raw) {
 function matchColumn(headerRaw) {
   const h = normalizeHeader(headerRaw);
   if (!h) return null;
+  if (h === 'packvoltagev') return { key: 'voltageV', scale: 1, kind: 'voltageKind', value: 'terminal' };
+  if (h === 'packcurrenta') return { key: 'currentA', scale: 1, kind: 'currentKind', value: 'pack' };
+  if (h === 'ambientpressurepa') return { key: 'ambientPressurePa', scale: 1 };
+  if (h === 'celltempc') return { key: 'cellTempC', scale: 1 };
   if (/^(voltage|voltagev|volt|v|gerilim|testvoltage|testgerilimi|packv)$/.test(h)) return { key: 'voltageV', scale: 1 };
   if (/^(throttle|throttlepct|gaz|gaz%|duty|pwm%)$/.test(h)) return { key: 'throttlePct', scale: 1 };
   if (/^(current|currenta|amps|amp|akim|dcakim|dccurrent|i)$/.test(h)) return { key: 'currentA', scale: 1 };
@@ -171,19 +179,36 @@ function matchColumn(headerRaw) {
   if (/^(proppitchin|pitchin|pervanehatvesi)$/.test(h)) return { meta: 'propPitchIn', num: true };
   if (/^(propblades|blades|palsayisi)$/.test(h)) return { meta: 'propBlades', num: true };
   if (/^(datasource|source|verikaynagi)$/.test(h)) return { meta: 'dataSource' };
+  if (h === 'currentkind' || h === 'voltagekind' || h === 'provenance') {
+    return { meta: { currentkind: 'currentKind', voltagekind: 'voltageKind', provenance: 'provenance' }[h] };
+  }
+  if (h === 'airdensitykgm3') return { meta: 'airDensityKgM3', num: true };
+  if (h === 'role') return { role: true };
   return null;
 }
 
 export function normalizeReferenceDataset(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const rowsIn = Array.isArray(raw.rows) ? raw.rows : [];
+  const packV = rowsIn.some(row => row?.packVoltageV !== undefined);
+  const packA = rowsIn.some(row => row?.packCurrentA !== undefined);
+  if ((packV && (raw.voltageKind && raw.voltageKind !== 'terminal' || rowsIn.some(row => row?.voltageV !== undefined))) ||
+      (packA && (raw.currentKind && raw.currentKind !== 'pack' || rowsIn.some(row => row?.currentA !== undefined)))) {
+    throw new Error('Aynı dosyada farklı gerilim veya akım tanımları kullanılamaz');
+  }
   const rows = [];
   for (const r of rowsIn) {
     if (!r || typeof r !== 'object') continue;
     const clean = {};
+    if (r.role !== undefined) {
+      if (r.role !== 'fit' && r.role !== 'holdout') throw new Error('Geçersiz ölçüm grubu');
+      clean.role = r.role;
+    }
     let hasAnyNumeric = false;
     for (const col of REFERENCE_COLUMNS) {
       let val = finiteOrNull(r[col]);
+      if (col === 'voltageV' && packV) val = finiteOrNull(r.packVoltageV);
+      if (col === 'currentA' && packA) val = finiteOrNull(r.packCurrentA);
       if (col === 'thrustN' && val === null) {
         const g = finiteOrNull(r.thrustG ?? r.thrustGf);
         const kgf = finiteOrNull(r.thrustKgf);
@@ -215,6 +240,9 @@ export function normalizeReferenceDataset(raw) {
     propPitchIn: finiteOrNull(raw.propPitchIn),
     propBlades: finiteOrNull(raw.propBlades),
     ambientTempC: finiteOrNull(raw.ambientTempC),
+    airDensityKgM3: finiteOrNull(raw.airDensityKgM3),
+    voltageKind: packV || raw.voltageKind === 'terminal' ? 'terminal' : 'openCircuit',
+    currentKind: packA || raw.currentKind === 'pack' ? 'pack' : 'motor',
     dataSource: cleanStr(raw.dataSource, 120),
     provenance: prov,
     rows,
@@ -227,6 +255,14 @@ export function parseReferenceCsv(csvText, metaDefaults = {}) {
   if (grid.length < 2) return null;
   const headers = grid[0].map(matchColumn);
   const meta = { ...metaDefaults };
+  const seen = new Set();
+  for (const col of headers) {
+    if (!col) continue;
+    const key = col.key || col.meta || 'role';
+    if (seen.has(key)) throw new Error('Yinelenen ölçüm sütunu');
+    seen.add(key);
+    if (col.kind) meta[col.kind] = col.value;
+  }
   const rows = [];
   let maxAutoThrust = 0;
 
@@ -239,9 +275,16 @@ export function parseReferenceCsv(csvText, metaDefaults = {}) {
       if (!m) continue;
       const cell = (rawRow[j] ?? '').trim();
       if (!cell) continue;
+      if (m.role) {
+        obj.role = cell.toLowerCase();
+        continue;
+      }
       if (m.meta) {
+        const value = m.num ? finiteOrNull(cell) : cleanStr(cell, 120);
         if (meta[m.meta] === undefined || meta[m.meta] === null || meta[m.meta] === '') {
-          meta[m.meta] = m.num ? finiteOrNull(cell) : cleanStr(cell, 120);
+          meta[m.meta] = value;
+        } else if (meta[m.meta] !== value) {
+          throw new Error('Ölçüm satırlarının donanım ve kaynak alanları uyuşmuyor');
         }
         continue;
       }
@@ -290,6 +333,86 @@ function rangeOf(values) {
   return [Number(lo.toFixed(3)), Number(hi.toFixed(3))];
 }
 
+function benchDensity(row, dataset, cfg) {
+  const temp = row.ambientTempC ?? dataset.ambientTempC;
+  if (row.ambientPressurePa > 0 && Number.isFinite(temp)) {
+    return clamp(row.ambientPressurePa / (287.058 * (temp + 273.15)), 0.25, 2);
+  }
+  return clamp(dataset.airDensityKgM3 || Number(cfg?.rho) || 1.225, 0.25, 2);
+}
+
+// Compare a clean, single-motor model with observations in the original
+// measurement domain. No coefficient from a previous import may leak into a fit.
+function scoreRows(cfg, dataset, rows, calOpts) {
+  const comparisons = [];
+  let sumT = 0, sumSqT = 0, cntT = 0, sumPctT = 0;
+  let sumSqRpm = 0, cntRpm = 0;
+  let sumSqI = 0, cntI = 0;
+  const model = {
+    ...cfg,
+    calibrationSummary: null,
+    motorNoLoadCurrentA: calOpts?.noLoadCurrentA ?? dataset.noLoadCurrentA ?? cfg?.motorNoLoadCurrentA,
+  };
+
+  for (const r of rows) {
+    const rho = benchDensity(r, dataset, cfg);
+    model.airTempC = r.ambientTempC ?? dataset.ambientTempC ?? cfg?.airTempC;
+    const th = Number.isFinite(r.throttlePct) ? clamp(r.throttlePct / 100, 0, 1.0) : 1.0;
+    const cells = clamp(Number(cfg?.batteryCellsS) || 6, 2, 14);
+    const cellVocV = Number.isFinite(r.voltageV) && r.voltageV > 3 ? r.voltageV / cells : 3.85;
+    const terminalVoltageV = dataset.voltageKind === 'terminal' ? r.voltageV : undefined;
+    const pred = solveBrushlessPropPoint(model, th, 0, rho, 1, { ...calOpts, cellVocV, terminalVoltageV, allowBurst: true });
+    const currentA = dataset.currentKind === 'pack' ? pred.packCurrentA : pred.currentPerMotorA;
+    if (Number.isFinite(r.thrustN) && r.thrustN > 0.05) {
+      const e = pred.thrustPerMotorN - r.thrustN;
+      sumT += e;
+      sumSqT += e * e;
+      sumPctT += Math.abs(e) / r.thrustN;
+      cntT++;
+    }
+    if (Number.isFinite(r.rpm) && r.rpm > 100) {
+      const e = pred.rpm - r.rpm;
+      sumSqRpm += e * e;
+      cntRpm++;
+    }
+    if (Number.isFinite(r.currentA) && r.currentA > 0.5) {
+      const e = currentA - r.currentA;
+      sumSqI += e * e;
+      cntI++;
+    }
+    comparisons.push({
+      measured: { ...r },
+      error: {
+        thrustN: Number.isFinite(r.thrustN) ? pred.thrustPerMotorN - r.thrustN : null,
+        rpm: Number.isFinite(r.rpm) ? pred.rpm - r.rpm : null,
+        currentA: Number.isFinite(r.currentA) ? currentA - r.currentA : null,
+      },
+      predicted: {
+        rpm: pred.rpm,
+        thrustN: Number(pred.thrustPerMotorN.toFixed(2)),
+        currentA: Number(currentA.toFixed(2)),
+        elecPowerW: Number(pred.elecPowerW.toFixed(1)),
+      },
+    });
+  }
+
+  const residuals = {
+    thrustBiasN: cntT ? Number((sumT / cntT).toFixed(3)) : null,
+    thrustRmseN: cntT > 0 ? Number(Math.sqrt(sumSqT / cntT).toFixed(3)) : null,
+    thrustMaePct: cntT > 0 ? Number(((sumPctT / cntT) * 100).toFixed(2)) : null,
+    rpmRmse: cntRpm > 0 ? Math.round(Math.sqrt(sumSqRpm / cntRpm)) : null,
+    currentRmseA: cntI > 0 ? Number(Math.sqrt(sumSqI / cntI).toFixed(2)) : null,
+  };
+
+  return { pointCount: rows.length, comparisons, residuals, cntT, cntRpm, cntI };
+}
+
+/** Score reference rows without inferring any parameters from their outputs. */
+export function comparePropulsionReference(cfg, rawDataset) {
+  const dataset = normalizeReferenceDataset(rawDataset);
+  return dataset ? scoreRows(cfg, dataset, dataset.rows, cfg?.calibrationSummary) : null;
+}
+
 /**
  * Calibrate propulsion aerodynamic & effective resistance factors from optional reference dataset.
  * NEVER mutates cfg.motorRmOhm (physical winding resistance); empirical resistance offset is
@@ -317,12 +440,14 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
       missingColumns: [...REFERENCE_COLUMNS],
       coverage: null,
       residuals: null,
+      holdout: null,
       comparisons: [],
       warnings: [],
     };
   }
 
-  const rows = dataset.rows;
+  const rows = dataset.rows.filter(r => r.role !== 'holdout');
+  const holdoutRows = dataset.rows.filter(r => r.role === 'holdout');
   const presentSet = new Set();
   for (const r of rows) {
     for (const col of REFERENCE_COLUMNS) {
@@ -336,10 +461,8 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
   const pIn = clamp(Number(cfg?.propPitchInHw ?? cfg?.propPitchIn) || 8.5, 2, 30);
   const blades = clamp(Math.round(Number(cfg?.propBlades) || 2), 2, 4);
   const kv = clamp(Number(cfg?.motorKv) || 900, 100, 5000);
-  const rho = clamp(Number(cfg?.rho) || 1.225, 0.25, 2.0);
-  const i0 = (Number(cfg?.motorNoLoadCurrentA) > 0
-    ? Number(cfg.motorNoLoadCurrentA)
-    : (dataset.noLoadCurrentA > 0 ? dataset.noLoadCurrentA : 1.2 * Math.sqrt(kv / 600)));
+  const i0 = motorNoLoadCurrentA({ motorNoLoadCurrentA: dataset.noLoadCurrentA ?? cfg?.motorNoLoadCurrentA }, kv);
+  const packR = dataset.voltageKind === 'terminal' ? 0 : staticPackResistanceOhm(cfg);
 
   const warnings = [];
   let propMatched = true;
@@ -363,9 +486,16 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
   const tempSamples = [];
 
   for (const r of rows) {
+    const duty = clamp((r.throttlePct ?? 100) / 100, 0, 1);
+    if (duty <= 0.001) continue;
+    // One motor on the stand. With an ideal PWM buck, Ipack = duty × Imotor.
+    const im = dataset.currentKind === 'pack' ? r.currentA / duty : r.currentA;
     const nRevS = Number.isFinite(r.rpm) && r.rpm > 100 ? r.rpm / 60 : null;
     if (propMatched && nRevS !== null) {
-      const aero = evalPropAerodynamics(dIn, pIn, blades, nRevS, 0, 340.3);
+      const rho = benchDensity(r, dataset, cfg);
+      const temp = r.ambientTempC ?? dataset.ambientTempC ?? cfg?.airTempC ?? 15;
+      const speedOfSound = Math.sqrt(1.4 * 287.058 * (clamp(temp, -40, 55) + 273.15));
+      const aero = evalPropAerodynamics(dIn, pIn, blades, nRevS, 0, speedOfSound);
       const tTheory = rho * nRevS * nRevS * Math.pow(aero.D, 4) * aero.ct;
       if (Number.isFinite(r.thrustN) && r.thrustN > 0.05 && tTheory > 0.05) {
         ctNum += r.thrustN * tTheory;
@@ -377,9 +507,9 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
       if (pShaftMeas === null && Number.isFinite(r.shaftTorqueNm) && r.shaftTorqueNm > 0) {
         pShaftMeas = 2 * Math.PI * nRevS * r.shaftTorqueNm;
       }
-      if (pShaftMeas === null && Number.isFinite(r.currentA) && r.currentA > i0 * 1.2) {
+      if (pShaftMeas === null && Number.isFinite(im) && im > i0 * 1.2) {
         const kt = 30 / (Math.PI * kv);
-        pShaftMeas = 2 * Math.PI * nRevS * kt * (r.currentA - i0);
+        pShaftMeas = 2 * Math.PI * nRevS * kt * (im - i0);
       }
       if (pShaftMeas !== null && pShaftTheory > 0.5) {
         cpNum += pShaftMeas * pShaftTheory;
@@ -391,14 +521,13 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
     if (
       nRevS !== null &&
       Number.isFinite(r.voltageV) && r.voltageV > 3 &&
-      Number.isFinite(r.currentA) && r.currentA > 3
+      Number.isFinite(im) && im > 3
     ) {
-      const th = Number.isFinite(r.throttlePct) ? clamp(r.throttlePct / 100, 0.1, 1.0) : 1.0;
-      const vEff = r.voltageV * th;
+      const vEff = (r.voltageV - im * duty * packR) * duty;
       const backEmf = (nRevS * 60) / kv;
       const drop = vEff - backEmf;
       if (drop > 0.05) {
-        const rEst = drop / r.currentA;
+        const rEst = drop / im;
         if (rEst > 0.005 && rEst < 0.8) rmSamples.push(rEst);
       }
     }
@@ -407,12 +536,12 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
     if (
       Number.isFinite(r.motorTempC) &&
       Number.isFinite(r.testDurationS) && r.testDurationS >= 10 &&
-      Number.isFinite(r.currentA) && r.currentA > 2
+      Number.isFinite(im) && im > 2
     ) {
       const tAmb = Number.isFinite(r.ambientTempC) ? r.ambientTempC : (dataset.ambientTempC ?? cfg?.airTempC ?? 25);
       const dT = r.motorTempC - tAmb;
       if (dT > 3) {
-        const pLoss = r.currentA * r.currentA * physicalRmOhm;
+        const pLoss = im * im * physicalRmOhm;
         if (pLoss > 1) tempSamples.push({ dT, pLoss, dur: r.testDurationS });
       }
     }
@@ -429,6 +558,8 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
     effRmDeltaOhm = clamp(calibratedEffSysOhm - (physicalRmOhm + baseEscR), -0.4 * physicalRmOhm, 0.25);
   }
 
+  calibratedEffSysOhm = physicalRmOhm + baseEscR + effRmDeltaOhm;
+
   let thermalGainScale = 1.0;
   let thermalCalibrated = false;
   if (tempSamples.length > 0) {
@@ -441,51 +572,14 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
     thermalCalibrated = true;
   }
 
-  // Evaluate residuals on every reference row (keeping measured and predicted strictly separate)
-  const comparisons = [];
-  let sumSqT = 0, cntT = 0, sumPctT = 0;
-  let sumSqRpm = 0, cntRpm = 0;
-  let sumSqI = 0, cntI = 0;
-  const calOpts = { ctScale, cpScale, effRmDeltaOhm };
-
-  for (const r of rows) {
-    const th = Number.isFinite(r.throttlePct) ? clamp(r.throttlePct / 100, 0.05, 1.0) : 1.0;
-    const cells = clamp(Number(cfg?.batteryCellsS) || 4, 2, 14);
-    const cellVocV = Number.isFinite(r.voltageV) && r.voltageV > 3 ? r.voltageV / cells : 3.85;
-    const pred = solveBrushlessPropPoint(cfg, th, 0, rho, 1, { ...calOpts, cellVocV, allowBurst: true });
-    if (Number.isFinite(r.thrustN) && r.thrustN > 0.05) {
-      const e = pred.thrustPerMotorN - r.thrustN;
-      sumSqT += e * e;
-      sumPctT += Math.abs(e) / r.thrustN;
-      cntT++;
-    }
-    if (Number.isFinite(r.rpm) && r.rpm > 100) {
-      const e = pred.rpm - r.rpm;
-      sumSqRpm += e * e;
-      cntRpm++;
-    }
-    if (Number.isFinite(r.currentA) && r.currentA > 0.5) {
-      const e = pred.currentPerMotorA - r.currentA;
-      sumSqI += e * e;
-      cntI++;
-    }
-    comparisons.push({
-      measured: { ...r },
-      predicted: {
-        rpm: pred.rpm,
-        thrustN: Number(pred.thrustPerMotorN.toFixed(2)),
-        currentA: Number(pred.currentPerMotorA.toFixed(2)),
-        elecPowerW: Number(pred.elecPowerW.toFixed(1)),
-      },
-    });
-  }
-
-  const residuals = {
-    thrustRmseN: cntT > 0 ? Number(Math.sqrt(sumSqT / cntT).toFixed(3)) : null,
-    thrustMaePct: cntT > 0 ? Number(((sumPctT / cntT) * 100).toFixed(2)) : null,
-    rpmRmse: cntRpm > 0 ? Math.round(Math.sqrt(sumSqRpm / cntRpm)) : null,
-    currentRmseA: cntI > 0 ? Number(Math.sqrt(sumSqI / cntI).toFixed(2)) : null,
+  // Quantise once so the residuals describe exactly what will run in flight.
+  const calOpts = {
+    ctScale: Number(ctScale.toFixed(4)),
+    cpScale: Number(cpScale.toFixed(4)),
+    effRmDeltaOhm: Number(effRmDeltaOhm.toFixed(5)),
   };
+  const { comparisons, residuals, cntT, cntRpm, cntI } = scoreRows(cfg, dataset, rows, calOpts);
+  const holdout = holdoutRows.length ? scoreRows(cfg, dataset, holdoutRows, calOpts) : null;
 
   const coverage = {
     pointCount: rows.length,
@@ -522,9 +616,10 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
     dataSource: dataset.dataSource,
     motorLabel: [dataset.motorBrand, dataset.motorModel].filter(Boolean).join(' '),
     propLabel: dataset.propModel || (dataset.propDiameterIn ? `${dataset.propDiameterIn}×${dataset.propPitchIn ?? '?'}` : ''),
-    ctScale: Number(ctScale.toFixed(4)),
-    cpScale: Number(cpScale.toFixed(4)),
-    effRmDeltaOhm: Number(effRmDeltaOhm.toFixed(5)),
+    ...calOpts,
+    noLoadCurrentA: i0,
+    resistanceSampleCount: rmSamples.length,
+    holdout,
     physicalRmOhm,
     calibratedEffSysOhm: Number(calibratedEffSysOhm.toFixed(4)),
     thermalGainScale: Number(thermalGainScale.toFixed(3)),
@@ -538,4 +633,100 @@ export function calibratePropulsionFromReference(cfg, rawDataset) {
     comparisons,
     warnings,
   };
+}
+
+// Only these fields, never the source measurements, enter profiles and replays.
+const HARDWARE_KEYS = [
+  'motorKv', 'motorRmOhm', 'escMaxCurrentA', 'batteryCellsS', 'batteryCapacityMah',
+  'propDiameterIn', 'propPitchInHw', 'propBlades', 'motorLayout',
+];
+const hardwareKey = cfg => JSON.stringify(HARDWARE_KEYS.map(k => cfg[k]));
+const inRange = (x, lo, hi) => Number.isFinite(x) && x >= lo && x <= hi;
+
+/** Recheck persisted coefficients before they enter a simulation or change of airframe. */
+export function resolvePropulsionCalibration(cfg, raw) {
+  if (!raw || raw.version !== 1 || raw.hardwareKey !== hardwareKey(cfg) ||
+      !inRange(raw.ctScale, 0.55, 1.65) || !inRange(raw.cpScale, 0.55, 1.65) ||
+      !inRange(raw.effRmDeltaOhm, -0.4 * cfg.motorRmOhm - 0.000005, 0.25) ||
+      !inRange(raw.noLoadCurrentA, 0.1, 20) ||
+      !Number.isSafeInteger(raw.fitCount) || raw.fitCount < 3 ||
+      !Number.isSafeInteger(raw.holdoutCount) || raw.holdoutCount < 1 ||
+      !inRange(raw.fitMaePct, 0, 18) || !inRange(raw.holdoutMaePct, 0, 18) ||
+      !inRange(raw.holdoutRmseN, 0, 1000) || !inRange(raw.holdoutBiasN, -1000, 1000) ||
+      !inRange(raw.holdoutRpmRmse, 0, 100000) || !inRange(raw.holdoutCurrentRmseA, 0, 500) ||
+      ![DATA_PROVENANCE.MEASURED, DATA_PROVENANCE.MANUFACTURER_REFERENCE].includes(raw.provenance)) return null;
+  return Object.freeze({
+    version: 1, hardwareKey: raw.hardwareKey, dataSource: cleanStr(raw.dataSource, 120),
+    provenance: raw.provenance, ctScale: raw.ctScale, cpScale: raw.cpScale,
+    effRmDeltaOhm: raw.effRmDeltaOhm, noLoadCurrentA: raw.noLoadCurrentA,
+    fitCount: raw.fitCount, fitMaePct: raw.fitMaePct, holdoutCount: raw.holdoutCount,
+    holdoutMaePct: raw.holdoutMaePct, holdoutRmseN: raw.holdoutRmseN,
+    holdoutBiasN: raw.holdoutBiasN, holdoutRpmRmse: raw.holdoutRpmRmse,
+    holdoutCurrentRmseA: raw.holdoutCurrentRmseA,
+  });
+}
+
+/** Strict path for a single ESC + motor stand. Partial data can still be scored offline. */
+export function preparePropulsionCalibration(cfg, rawDataset) {
+  const ds = normalizeReferenceDataset(rawDataset);
+  if (!ds || ds.voltageKind !== 'terminal' || ds.currentKind !== 'pack') {
+    throw new Error('Yük altındaki paket gerilimi ve tek motorun paket akımı gerekli.');
+  }
+  if (ds.propDiameterIn !== cfg.propDiameterIn || ds.propPitchIn !== cfg.propPitchInHw ||
+      ds.propBlades !== cfg.propBlades || ds.motorKv !== cfg.motorKv) {
+    throw new Error('Motor KV değeri ile pervane çapı, hatvesi ve pal sayısı profille eşleşmeli.');
+  }
+  if (ds.noLoadCurrentA !== null && !inRange(ds.noLoadCurrentA, 0.1, 20)) {
+    throw new Error('Boşta motor akımı geçersiz.');
+  }
+  const fit = new Set();
+  const holdout = new Set();
+  for (const row of ds.rows) {
+    const t = row.ambientTempC ?? ds.ambientTempC;
+    if (!(inRange(t, -40, 55) && inRange(row.ambientPressurePa, 30000, 115000)) &&
+        !inRange(ds.airDensityKgM3, 0.25, 2)) {
+      throw new Error('Ortam sıcaklığı ve basıncı veya hava yoğunluğu gerekli.');
+    }
+    if (!inRange(row.voltageV / cfg.batteryCellsS, 2.7, 4.4) ||
+        !inRange(row.throttlePct, 1, 100) || !inRange(row.currentA, 0.51, 1.35 * cfg.escMaxCurrentA * row.throttlePct / 100) ||
+        !inRange(row.rpm, 101, cfg.motorKv * row.voltageV * row.throttlePct / 100) ||
+        !inRange(row.thrustN, 0.051, 1000)) {
+      throw new Error('Ölçüm eksik veya donanım sınırları dışında. Gerilim, PWM, akım, devir ve itki birimlerini kontrol edin.');
+    }
+    (row.role === 'holdout' ? holdout : fit).add(row.throttlePct);
+  }
+  if (fit.size < 3 || !holdout.size || [...holdout].some(duty => fit.has(duty))) {
+    throw new Error('En az üç ayrı fit basamağı ve bunlardan farklı bir holdout gaz basamağı gerekli.');
+  }
+  const report = calibratePropulsionFromReference(cfg, ds);
+  const validation = report.holdout.residuals;
+  if (report.level !== CALIBRATION_LEVELS.CALIBRATED || report.resistanceSampleCount < 2 ||
+      validation.thrustMaePct > 18) {
+    throw new Error('Sehpa uyumu yetersiz. Direnç için iki örnek ve her iki grupta en fazla %18 ortalama mutlak itki hatası gerekli.');
+  }
+  const summary = resolvePropulsionCalibration(cfg, {
+    version: 1, hardwareKey: hardwareKey(cfg), dataSource: ds.dataSource, provenance: ds.provenance,
+    ctScale: report.ctScale, cpScale: report.cpScale, effRmDeltaOhm: report.effRmDeltaOhm,
+    noLoadCurrentA: report.noLoadCurrentA, fitCount: report.pointCount,
+    fitMaePct: report.residuals.thrustMaePct, holdoutCount: report.holdout.pointCount,
+    holdoutMaePct: validation.thrustMaePct, holdoutRmseN: validation.thrustRmseN,
+    holdoutBiasN: validation.thrustBiasN, holdoutRpmRmse: validation.rpmRmse,
+    holdoutCurrentRmseA: validation.currentRmseA,
+  });
+  if (!summary) throw new Error('Kalibrasyon parametreleri geçersiz.');
+  return { summary, report };
+}
+
+/** Empty measurement cells prevent the example from being mistaken for test data. */
+export function benchCsvTemplate(cfg) {
+  const fields = [
+    'motorKv', 'propDiameterIn', 'propPitchIn', 'propBlades', 'provenance', 'dataSource', 'role',
+    'throttlePct', 'packVoltageV', 'packCurrentA', 'rpm', 'thrustN', 'ambientTempC', 'ambientPressurePa', 'cellTempC',
+  ];
+  const rows = ['fit', 'fit', 'fit', 'holdout'].map(role => {
+    const row = [cfg.motorKv, cfg.propDiameterIn, cfg.propPitchInHw, cfg.propBlades, DATA_PROVENANCE.MEASURED, '', role];
+    row.length = fields.length;
+    return row.join(';');
+  });
+  return [fields.join(';'), ...rows, ''].join('\r\n');
 }

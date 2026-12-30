@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildAircraftParams, VTailFlightSim } from './sim_physics.js';
+import { evalLiveRotorOperatingPoint } from './sim_realism.js';
+import { fullPitchSpeed } from './sim_propulsion.js';
+import { SessionRecorder, recomputeFlightSession } from './sim_session.js';
 import {
   AIRFRAME_TEMPLATES,
   BATTERY_CHEMISTRIES,
@@ -11,11 +15,15 @@ import {
 import {
   CALIBRATION_LEVELS,
   DATA_PROVENANCE,
+  benchCsvTemplate,
   calibratePropulsionFromReference,
+  comparePropulsionReference,
   exportReferenceJson,
   normalizeReferenceDataset,
   parseReferenceCsv,
   parseReferenceJson,
+  preparePropulsionCalibration,
+  resolvePropulsionCalibration,
 } from './sim_calibration.js';
 
 const SUPERNOVA_CFG = {
@@ -23,6 +31,117 @@ const SUPERNOVA_CFG = {
   propulsionMode: 'hardware',
   aeroMode: 'auto',
 };
+
+function syntheticStand() {
+  const voltage = 15.3;
+  const cfg = { ...SUPERNOVA_CFG, motorNoLoadCurrentA: 1.8, airTempC: 19 };
+  const rho = 96120 / (287.058 * (273.15 + cfg.airTempC));
+  const rows = [40, 60, 80, 70].map((pct, i) => {
+    const pt = solveBrushlessPropPoint(cfg, pct / 100, 0, rho, 1, {
+      terminalVoltageV: voltage, allowBurst: true,
+      ctScale: 1.09, cpScale: 1.04, effRmDeltaOhm: 0.007,
+    });
+    return {
+      role: i === 3 ? 'holdout' : 'fit',
+      packVoltageV: pt.packVoltageV, packCurrentA: pt.packCurrentA,
+      rpm: pt.nRevS * 60, thrustN: pt.thrustPerMotorN, throttlePct: pct,
+      ambientTempC: cfg.airTempC, ambientPressurePa: 96120,
+    };
+  });
+  return {
+    motorKv: cfg.motorKv, propDiameterIn: cfg.propDiameterIn, propPitchIn: cfg.propPitchInHw,
+    propBlades: cfg.propBlades, noLoadCurrentA: cfg.motorNoLoadCurrentA, rows,
+    dataSource: 'Synthetic software probe', provenance: DATA_PROVENANCE.MEASURED,
+  };
+}
+
+test('Terminal voltage, pack current and measured P/T recover synthetic stand coefficients with no holdout leakage', () => {
+  const ds = syntheticStand();
+  const { summary, report } = preparePropulsionCalibration(SUPERNOVA_CFG, ds);
+  assert.ok(Object.isFrozen(summary));
+  assert.equal(report.pointCount, 3);
+  assert.equal(report.holdout.pointCount, 1);
+  assert.equal(summary.ctScale, 1.09);
+  assert.equal(summary.cpScale, 1.04);
+  assert.equal(summary.effRmDeltaOhm, 0.007);
+  assert.equal(summary.holdoutMaePct, 0);
+  assert.equal(summary.holdoutCurrentRmseA, 0);
+  assert.ok(comparePropulsionReference(SUPERNOVA_CFG, ds).residuals.thrustMaePct > 1);
+  const cfg = { ...SUPERNOVA_CFG, calibrationSummary: summary };
+  assert.equal(comparePropulsionReference(cfg, ds).residuals.thrustMaePct, 0);
+  ds.rows[3].thrustN += 1;
+  const changed = preparePropulsionCalibration(cfg, ds);
+  assert.deepEqual(changed.report.residuals, report.residuals);
+  assert.equal(changed.summary.ctScale, summary.ctScale);
+  assert.equal(changed.summary.holdoutBiasN, -1);
+  assert.equal(changed.summary.holdoutRmseN, 1);
+  ds.rows[3].thrustN *= 2;
+  assert.throws(() => preparePropulsionCalibration(cfg, ds), /uyumu/);
+});
+
+test('Profile template has no synthetic observations and rejects mixed hardware or ambiguous current sources', () => {
+  const csv = benchCsvTemplate(SUPERNOVA_CFG);
+  assert.equal(parseReferenceCsv(csv), null);
+  const rows = csv.trim().split('\r\n');
+  const data = syntheticStand();
+  for (let i = 1; i < rows.length; i++) {
+    const r = data.rows[i - 1];
+    rows[i] = rows[i].split(';').slice(0, 7).concat([
+      r.throttlePct, r.packVoltageV, r.packCurrentA, r.rpm, r.thrustN, r.ambientTempC, r.ambientPressurePa, 24,
+    ]).join(';');
+  }
+  assert.equal(preparePropulsionCalibration(SUPERNOVA_CFG, parseReferenceCsv(rows.join('\n'))).summary.fitCount, 3);
+  rows[1] = rows[1].replace('900;', '800;');
+  assert.throws(() => parseReferenceCsv(rows.join('\n')), /uyuşmuyor/);
+  assert.throws(() => parseReferenceCsv('packCurrentA;currentA\n3;4'), /Yinelenen/);
+  assert.throws(() => preparePropulsionCalibration(SUPERNOVA_CFG, { ...data, motorKv: 800 }), /eşleşmeli/);
+  data.rows[3].role = 'fit';
+  assert.throws(() => preparePropulsionCalibration(SUPERNOVA_CFG, data), /holdout/);
+  data.rows[3].role = 'holdout';
+  data.rows[3].throttlePct = 80;
+  assert.throws(() => preparePropulsionCalibration(SUPERNOVA_CFG, data), /holdout/);
+});
+
+test('A fitted propeller has the same equilibrium in static and live solvers and expires on hardware changes', () => {
+  const { summary } = preparePropulsionCalibration(SUPERNOVA_CFG, syntheticStand());
+  const base = buildAircraftParams(SUPERNOVA_CFG);
+  const p = buildAircraftParams({ calibrationSummary: summary }, base);
+  assert.equal(p.motorRmOhm, base.motorRmOhm);
+  assert.notEqual(p.maxThrustPerMotorN, base.maxThrustPerMotorN);
+  assert.notEqual(fullPitchSpeed(base), fullPitchSpeed(p));
+  const pt = solveBrushlessPropPoint(p, 0.7, 0, 1.17, 1, { terminalVoltageV: 15.2 });
+  const live = evalLiveRotorOperatingPoint(p, 0.7, pt.nRevS, 0, 1.17, 1, { vocPackV: 15.2, rBattOhm: 0 });
+  assert.ok(Math.abs(live.qMot - live.qProp) < 1e-7);
+  assert.ok(Math.abs(live.thrustPerMotorN - pt.thrustPerMotorN) < 1e-7);
+  assert.ok(Math.abs(live.packCurrentPerMotorA - pt.packCurrentA) < 1e-7);
+  assert.deepEqual(buildAircraftParams({ massKg: 6 }, p).calibrationSummary, summary);
+  for (const change of [{ propBlades: 3 }, { batteryCellsS: 6 }, { propulsionMode: 'manual' }, { calibrationSummary: null }]) {
+    assert.equal(buildAircraftParams(change, p).calibrationSummary, null);
+  }
+  assert.equal(resolvePropulsionCalibration(p, { ...summary, cpScale: Infinity }), null);
+  assert.equal(resolvePropulsionCalibration(p, { ...summary, effRmDeltaOhm: -2 }), null);
+});
+
+test('Session replays a calibration and its removal without retaining measurement rows', () => {
+  const { summary } = preparePropulsionCalibration(SUPERNOVA_CFG, syntheticStand());
+  const sim = new VTailFlightSim('approach', { ...SUPERNOVA_CFG, realismMode: 'pilot', calibrationSummary: summary });
+  const rec = new SessionRecorder();
+  rec.start({ preset: 'approach', resolvedParams: sim.getAircraftParams(), seeds: sim.getSeeds(), wind: sim.getWindConfig() });
+  const input = { throttle: 0.57, roll: 0, pitch: 0, yaw: 0, armedSwitch: true, modePos: 2 };
+  for (let t = 0; t < 90; t++) {
+    if (t === 45) rec.recordParamsChange(t, sim.setAircraftParams({ calibrationSummary: null }));
+    rec.recordInput(t, 'virtual', input);
+    sim.setInput(input);
+    sim.step(1 / 60);
+  }
+  rec.setTotalTicks(90);
+  const json = JSON.stringify(rec.buildEnvelope({ debrief: sim.getDebrief(), samples: sim.getBlackbox() }));
+  assert.ok(!json.includes('ambientPressurePa'));
+  assert.ok(json.includes('"calibrationSummary":null'));
+  const replay = recomputeFlightSession(json);
+  assert.ok(sim.getBlackbox().length >= 10);
+  assert.equal(JSON.stringify(replay.blackbox) === JSON.stringify(sim.getBlackbox()), true);
+});
 
 test('calibratePropulsionFromReference returns C_THEORETICAL fallback without dataset and preserves physicalRmOhm', () => {
   const res = calibratePropulsionFromReference(SUPERNOVA_CFG, null);

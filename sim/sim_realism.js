@@ -21,6 +21,7 @@ import {
   WING_PLANFORMS,
   computeLipoCellVoc,
   evalPropAerodynamics,
+  motorNoLoadCurrentA,
 } from './sim_airframe_calc.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -710,14 +711,18 @@ export function evalLiveRotorOperatingPoint(cfg, throttleDuty, nRevS, forwardSpe
 
   const voc = Number.isFinite(opts?.vocPackV) ? Math.max(2.7 * cells, opts.vocPackV) : 3.85 * cells;
   const rBatt = Number.isFinite(opts?.rBattOhm) ? opts.rBattOhm : (cells * 0.0028 * Math.pow(5000 / mAh, 0.65) + 0.003);
-  const rmEff = rm * (Number.isFinite(opts?.rmScale) ? clamp(opts.rmScale, 0.7, 2.2) : 1.0);
-  const rEsc = Number.isFinite(opts?.rEscOhm) ? Math.max(0, opts.rEscOhm) : 0.0025;
+  const cal = cfg?.calibrationSummary;
+  const rmHot = rm * (Number.isFinite(opts?.rmScale) ? clamp(opts.rmScale, 0.7, 2.2) : 1.0);
+  const rmEff = Math.max(0.005, rmHot + (cal?.effRmDeltaOhm ?? 0));
+  // A fitted terminal-voltage drop already includes the stand's ESC losses.
+  const rEsc = Number.isFinite(opts?.rEscOhm) ? Math.max(0, opts.rEscOhm) : (cal ? 0 : 0.0025);
   const kt = 30 / (Math.PI * kv);
-  const i0 = 1.2 * Math.pow(kv / 600, 0.5);
+  const i0 = motorNoLoadCurrentA(cfg, kv);
 
   const aero = evalPropAerodynamics(dIn, pIn, blades, nRevS, v, speedOfSound);
-  const qProp = (rhoSafe * nRevS * nRevS * Math.pow(aero.D, 5) * aero.cp) / (2 * Math.PI);
-  const thrustSignedN = rhoSafe * nRevS * nRevS * Math.pow(aero.D, 4) * aero.ctSigned;
+  const qProp = (rhoSafe * nRevS * nRevS * Math.pow(aero.D, 5) * aero.cp * (cal?.cpScale ?? 1)) / (2 * Math.PI);
+  const ct = aero.ctSigned > 0 ? aero.ctSigned * (cal?.ctScale ?? 1) : aero.ctSigned;
+  const thrustSignedN = rhoSafe * nRevS * nRevS * Math.pow(aero.D, 4) * ct;
 
   let iMot = 0;
   let iRaw = 0;
@@ -730,8 +735,8 @@ export function evalLiveRotorOperatingPoint(cfg, throttleDuty, nRevS, forwardSpe
     const capA = escHardA * escThermalScale;
     iMot = Math.min(capA, iRaw);
     qMot = kt * Math.max(0, iMot - i0);
-    // Include PWM MOSFET switching & freewheeling loss at partial throttle
-    packCurrentPerMotorA = iMot * th * (1 + 0.04 * (1 - th));
+    // Preserve the same pack-current convention used to infer torque on the stand.
+    packCurrentPerMotorA = iMot * th * (cal ? 1 : 1 + 0.04 * (1 - th));
   } else if (nRevS > 0.1) {
     // Passive windmilling aerodynamic bearing/commutation drag at zero ESC drive
     qMot = -kt * 0.15 * i0 * clamp(nRevS / 30, 0, 1);

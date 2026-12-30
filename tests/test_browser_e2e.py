@@ -1,8 +1,8 @@
 """Browser WebGL2 & Full GCS Integration E2E Suite (Python unittest + Playwright).
 
 Covers:
-  - Tier 1 (23 tests): T1-F2-05, T1-F3-01..05, T1-F8-01/04/05/06, T1-F9-01/02/03/05,
-                       T1-F10-05(x2)/06, T1-F11-02/03/04, T1-F12-03/04/05
+  - Tier 1 (24 tests): T1-F2-05, T1-F3-01..05, T1-F8-01/04/05/06, T1-F9-01/02/03/05,
+                       T1-F10-05(x2)/06, T1-F11-02/03/04, T1-F12-03/04/05/06
   - Tier 2 (19 tests): T2-F2-03..05, T2-F3-01..04, T2-F8-01..05, T2-F9-03..05,
                        T2-F10-04/05, T2-F12-04/05
   - Tier 3 (6 tests):  T3-02, T3-07, T3-08, T3-10, T3-11, T3-14
@@ -861,6 +861,48 @@ class TestBrowserE2E(unittest.TestCase):
         }""")
         self.assertEqual(resets, 1)
         self.sim.assert_clean()
+
+    def test_T1_F12_06_bench_calibration_save_restore_and_clear(self) -> None:
+        self.sim.goto_home()
+        self.sim.open_sim_tab()
+        self.page.locator("#simBench summary").click()
+        with self.page.expect_download() as download:
+            self.page.locator("#simBenchTemplate").click()
+        csv = download.value.path().read_text(encoding="utf-8").splitlines()
+        # Rounded synthetic equilibrium points, see syntheticStand in sim_calibration.test.mjs.
+        points = ["40;5.739;4643;5.580", "60;16.371;6617;11.332",
+                  "80;34.450;8419;18.348", "70;24.405;7537;14.703"]
+        csv[0] += ";noLoadCurrentA"
+        for i, pt in enumerate(points, 1):
+            duty, current, rpm, thrust = pt.split(";")
+            csv[i] = ";".join(csv[i].split(";")[:7] + [duty, "15.3", current, rpm, thrust, "19", "96120", "", "1.8"])
+        original = float(self.page.locator("#sim-maxThrustPerMotorN").input_value())
+        upload = self.page.locator("#simBenchFile")
+        upload.set_input_files({"name": "synthetic.csv", "mimeType": "text/csv", "buffer": "\n".join(csv).encode()})
+        self.sim.wait_readout("#simBenchNotice", "uçuşa uygulandı")
+        self.sim.wait_readout("#simBenchStatus", "1 bağımsız kontrol")
+        fitted = float(self.page.locator("#sim-maxThrustPerMotorN").input_value())
+        self.assertNotEqual(original, fitted)
+        upload.set_input_files({"name": "wrong.csv", "mimeType": "text/csv",
+                                "buffer": "\n".join(csv).replace("900;11;", "900;9;").encode()})
+        self.sim.wait_readout("#simBenchNotice", "eşleşmeli")
+        self.assertEqual(fitted, float(self.page.locator("#sim-maxThrustPerMotorN").input_value()))
+        self.page.locator("#simSave").click()
+        self.page.locator("#simProfile").select_option("__tpl__:teknofest_twin_boom")
+        self.assertTrue(self.page.locator("#simBenchClear").is_disabled())
+        self.page.locator("#simProfile").select_option("SuperNova")
+        self.page.reload()
+        self.sim.open_sim_tab()
+        if not self.page.locator("#simBench").evaluate("el => el.open"):
+            self.page.locator("#simBench summary").click()
+        self.sim.wait_readout("#simBenchStatus", "1 bağımsız kontrol")
+        self.assertEqual(fitted, float(self.page.locator("#sim-maxThrustPerMotorN").input_value()))
+        self.page.locator("#sim-propDiameterIn").fill("10")
+        self.assertTrue(self.page.locator("#simBenchClear").is_disabled())
+        self.page.locator("#sim-propDiameterIn").fill("11")
+        upload.set_input_files({"name": "synthetic.csv", "mimeType": "text/csv", "buffer": "\n".join(csv).encode()})
+        self.page.locator("#simBenchClear").click()
+        self.assertEqual(original, float(self.page.locator("#sim-maxThrustPerMotorN").input_value()))
 
     def test_T1_F12_05_profile_json_export_import_and_teknofest_comparison(self) -> None:
         self.sim.goto_home()

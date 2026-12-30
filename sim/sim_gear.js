@@ -41,47 +41,10 @@ function smoothStep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Evaluate landing gear / belly skid contact forces, braking, wheel steering,
- * taildragger ground-loop tendency, and exact r x F body torques.
- */
-export function evaluateLandingGear(ctx) {
-  const {
-    params,
-    posNed,
-    velNed,
-    omegaBody,
-    axes,
-    euler,
-    fExtNed,
-    ctrl,
-    brakeInput,
-    armed,
-    fcState,
-    waitingState,
-    onRunway,
-    landingEvent,
-    flightTimeS,
-    airspeed,
-    dtSub,
-  } = ctx;
-
-  const groundDown = Number.isFinite(ctx.groundDown) ? ctx.groundDown : 0;
-  const up = -posNed[2] + groundDown;
-  const scale = clamp(params.wingspanM / 1.4, 0.4, 3.0);
-  if (up > params.gearHeightM + 0.60 * scale) {
-    return { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
-  }
-
-  const effMassTotal = params.totalMassKg ?? params.massKg;
-  const pilotRealism = Boolean(ctx.pilotRealism);
+function gearLayout(params, scale, pilotRealism, gearCollapsed) {
   const gearType = params.gearType || 'tricycle';
-  const gearCollapsed = Boolean(ctx.gearCollapsed);
   const effGearType = gearCollapsed ? 'belly_handlaunch' : gearType;
   const effGearH = gearCollapsed ? Math.min(params.gearHeightM, 0.08) : params.gearHeightM;
-  const massRatio = effMassTotal / 6.0;
-  const kTotal = 2800 * massRatio;
-  const cTotal = (pilotRealism ? 85.0 : 194.4) * massRatio;
   const yMain = 0.22 * scale;
 
   let wheels;
@@ -118,6 +81,75 @@ export function evaluateLandingGear(ctx) {
       { posBody: [xMain, yMain, effGearH], weight: wMain, steerable: false, braked: true },
     ];
   }
+  return { wheels, isBelly, targetGroundPitchDeg, effGearType };
+}
+
+// Signed wheel/skid clearance and local derivatives of height h(north,east).
+// A custom terrain callback may supply height only. In that case estimate the
+// slopes with a centred 10 cm stencil. The RTE sampler returns them directly.
+export function sampleGearTerrain(params, posNed, axes, terrain, gearCollapsed = false) {
+  const scale = clamp(params.wingspanM / 1.4, 0.4, 3);
+  const layout = gearLayout(params, scale, params.realismMode === 'pilot', gearCollapsed);
+  let minClearance = Infinity;
+  for (const wheel of layout.wheels) {
+    const r = wheel.rNed = bodyToNed(axes, wheel.posBody);
+    const x = posNed[1] + r[1], z = -posNed[0] - r[0];
+    const slope = {};
+    const height = terrain.getTerrainHeight(x, z, slope);
+    if (!Number.isFinite(slope.north) || !Number.isFinite(slope.east)) {
+      const d = 0.05;
+      slope.north = (terrain.getTerrainHeight(x, z - d) - terrain.getTerrainHeight(x, z + d)) / (2 * d);
+      slope.east = (terrain.getTerrainHeight(x + d, z) - terrain.getTerrainHeight(x - d, z)) / (2 * d);
+    }
+    wheel.slopeN = Number.isFinite(slope.north) ? slope.north : 0;
+    wheel.slopeE = Number.isFinite(slope.east) ? slope.east : 0;
+    wheel.normalScale = 1 / Math.hypot(wheel.slopeN, wheel.slopeE, 1);
+    wheel.clearance = -posNed[2] - r[2] - (Number.isFinite(height) ? height : 0);
+    minClearance = Math.min(minClearance, wheel.clearance);
+  }
+  layout.minClearance = minClearance;
+  return layout;
+}
+
+/**
+ * Evaluate landing gear / belly skid contact forces, braking, wheel steering,
+ * taildragger ground-loop tendency, and exact r x F body torques.
+ */
+export function evaluateLandingGear(ctx) {
+  const {
+    params,
+    posNed,
+    velNed,
+    omegaBody,
+    axes,
+    euler,
+    fExtNed,
+    ctrl,
+    brakeInput,
+    armed,
+    fcState,
+    waitingState,
+    onRunway,
+    landingEvent,
+    flightTimeS,
+    airspeed,
+    dtSub,
+  } = ctx;
+
+  const groundDown = Number.isFinite(ctx.groundDown) ? ctx.groundDown : 0;
+  const up = -posNed[2] + groundDown;
+  const scale = clamp(params.wingspanM / 1.4, 0.4, 3.0);
+  if (up > params.gearHeightM + 0.60 * scale) {
+    return { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
+  }
+
+  const effMassTotal = params.totalMassKg ?? params.massKg;
+  const pilotRealism = Boolean(ctx.pilotRealism);
+  const massRatio = effMassTotal / 6.0;
+  const kTotal = 2800 * massRatio;
+  const cTotal = (pilotRealism ? 85.0 : 194.4) * massRatio;
+  const { wheels, isBelly, targetGroundPitchDeg, effGearType } = ctx.terrainContact ||
+    gearLayout(params, scale, pilotRealism, Boolean(ctx.gearCollapsed));
 
   const muRoll = isBelly ? (onRunway ? 0.36 : 0.48) : (onRunway ? 0.025 : 0.19);
   const muLat = onRunway ? 0.85 : 0.65;
@@ -137,8 +169,10 @@ export function evaluateLandingGear(ctx) {
   let anyContact = false;
 
   for (const w of wheels) {
-    const rNed = bodyToNed(axes, w.posBody);
-    const penetration = posNed[2] + rNed[2] - groundDown;
+    const rNed = w.rNed ?? bodyToNed(axes, w.posBody);
+    const sn = w.slopeN ?? 0, se = w.slopeE ?? 0, inv = w.normalScale ?? 1;
+    const penetration = w.clearance === undefined
+      ? posNed[2] + rNed[2] - groundDown : -w.clearance * inv;
     if (penetration <= 0) continue;
 
     const vRotNed = bodyToNed(axes, cross(omegaBody, w.posBody));
@@ -146,10 +180,14 @@ export function evaluateLandingGear(ctx) {
     const vyE = velNed[1] + vRotNed[1];
     const vzD = velNed[2] + vRotNed[2];
 
-    const fUp = Math.max(0, w.weight * (kTotal * penetration + cTotal * vzD));
-    if (fUp <= 0) continue;
+    // Upward surface normal in NED is (-dh/dN, -dh/dE, -1) / norm.
+    // A wheel travelling parallel to a grade has zero damping velocity.
+    const closing = (sn * vxN + se * vyE + vzD) * inv;
+    const normalForce = w.weight * (kTotal * penetration + cTotal * closing);
+    if (normalForce <= 0) continue;
 
     anyContact = true;
+    const fUp = normalForce * inv;
     totalNormalUp += fUp;
 
     const vFwdCG = hn * velNed[0] + he * velNed[1];
@@ -161,10 +199,16 @@ export function evaluateLandingGear(ctx) {
     const wn = Math.cos(heading + steerAngle);
     const we = Math.sin(heading + steerAngle);
 
-    const vRoll = wn * vxN + we * vyE;
-    const vSlide = -we * vxN + wn * vyE;
-    const fExtRoll = (wn * fExtNed[0] + we * fExtNed[1]) * w.weight;
-    const fExtSlide = (-we * fExtNed[0] + wn * fExtNed[1]) * w.weight;
+    // Lift the steered heading onto the tangent plane. Its cross product
+    // with the surface normal gives the orthogonal lateral tyre direction.
+    const grade = sn * wn + se * we;
+    const cosGrade = 1 / Math.sqrt(1 + grade * grade);
+    const rn = wn * cosGrade, re = we * cosGrade, rd = -grade * cosGrade;
+    const ln = (rd * se - re) * inv, le = (rn - rd * sn) * inv, ld = (re * sn - rn * se) * inv;
+    const vRoll = rn * vxN + re * vyE + rd * vzD;
+    const vSlide = ln * vxN + le * vyE + ld * vzD;
+    const fExtRoll = (rn * fExtNed[0] + re * fExtNed[1] + rd * fExtNed[2]) * w.weight;
+    const fExtSlide = (ln * fExtNed[0] + le * fExtNed[1] + ld * fExtNed[2]) * w.weight;
     const effMass = effMassTotal * w.weight;
 
     const stopChock = !parkChock && ctrl.throttleOut < 0.02 && Math.abs(vFwdCG) < 0.35;
@@ -175,20 +219,20 @@ export function evaluateLandingGear(ctx) {
       const muBrake = parkChock
         ? 0.55
         : Math.max(w.braked ? 0.25 * serviceBrake : 0, stopChock ? 0.25 : muRoll);
-      const maxBrake = muBrake * fUp;
+      const maxBrake = muBrake * normalForce;
       fTireRoll = clamp(-fExtRoll - (effMass * vRoll) / dtSub, -maxBrake, maxBrake);
     } else {
-      fTireRoll = -muRoll * fUp * clamp(vRoll / 0.8, -1, 1);
+      fTireRoll = -muRoll * normalForce * clamp(vRoll / 0.8, -1, 1);
     }
 
-    const maxLat = muLat * fUp;
+    const maxLat = muLat * normalForce;
     const fTireSlide = pilotRealism && Math.abs(vFwdCG) > 0.30
       ? -maxLat * Math.tanh(vSlide / (0.16 * Math.max(Math.abs(vRoll), 1.0)))
       : clamp(-fExtSlide - (effMass * vSlide) / dtSub, -maxLat, maxLat);
 
-    const fn = wn * fTireRoll - we * fTireSlide;
-    const fe = we * fTireRoll + wn * fTireSlide;
-    const fd = -fUp;
+    const fn = rn * fTireRoll + ln * fTireSlide - sn * fUp;
+    const fe = re * fTireRoll + le * fTireSlide - se * fUp;
+    const fd = rd * fTireRoll + ld * fTireSlide - fUp;
     fGearNed[0] += fn;
     fGearNed[1] += fe;
     fGearNed[2] += fd;

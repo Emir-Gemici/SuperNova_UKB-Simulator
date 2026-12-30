@@ -10,7 +10,7 @@
  *   Aircraft local frame: +X = right wing, +Y = dorsal up, -Z = nose (forward), +Z = tail (aft)
  */
 
-import { AIRFIELD_BUILDINGS, RUNWAY_SPEC } from './sim_airfield.js';
+import { AIRFIELD_BUILDINGS, RUNWAY_SPEC, checkRtePointCollision, sampleRteTerrainHeight } from './sim_airfield.js';
 import { evaluateStallWarning } from './sim_scenarios.js';
 
 export const CAMERA_MODES = Object.freeze({
@@ -1167,6 +1167,7 @@ export function computeCsmSplits(near, maxDist, lambda = 0.72, count = CSM_CASCA
 }
 
 const _csmCornerScratch = Array.from({ length: 8 }, () => [0, 0, 0]);
+const _csmCornerSigns = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
 const _csmTmpProj = new Float32Array(16);
 const _csmTmpView = new Float32Array(16);
 const _csmCenter = [0, 0, 0];
@@ -1175,10 +1176,11 @@ const _csmSnappedCenter = [0, 0, 0];
 const _csmUpRef = [0, 1, 0];
 
 /**
- * Compute texel-snapped orthographic lightViewProj matrices for all 4 CSM cascades.
+ * Recompute only requested layers, preserving matrices of cached depth maps.
  * Uses quantized bounding spheres so camera rotation causes zero shadow edge shimmering.
  */
 export function computeCsmCascadeMatrices({
+  cascades = null,
   camEye,
   camTarget,
   camUp,
@@ -1237,7 +1239,8 @@ export function computeCsmCascadeMatrices({
   const tanHalf = Math.tan(clamp(fovRad || 1.0, 0.1, 2.2) * 0.5);
   const asp = Math.max(0.25, finiteOr(aspect, 16 / 9));
 
-  for (let c = 0; c < count; c++) {
+  for (let iLayer = 0; iLayer < (cascades?.length ?? count); iLayer++) {
+    const c = cascades ? cascades[iLayer] : iLayer;
     const dNear = c === 0 ? Math.max(0.05, finiteOr(near, 0.15)) : splits[c - 1];
     const dFar = splits[c];
     const hN = tanHalf * dNear;
@@ -1246,7 +1249,7 @@ export function computeCsmCascadeMatrices({
     const wF = hF * asp;
 
     // Build 8 frustum slice corners in world space
-    const signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    const signs = _csmCornerSigns;
     let cx = 0, cy = 0, cz = 0;
     for (let i = 0; i < 4; i++) {
       const sx = signs[i][0], sy = signs[i][1];
@@ -1798,7 +1801,57 @@ export const RTE_SCALE_PROFILE = Object.freeze({
   smallPropCullDist: 480.0,
   treeCullDist: 1450.0,
   lampCullDist: 800.0,
+  solarCullDist: 950.0,
 });
+
+// Keep the previous per-preset cutoffs, but reject whole instances before the
+// draw. Scaling them to zero in the vertex shader still ran every vertex.
+function rtePropRange(preset) {
+  if (preset === 20 || preset === 26) return RTE_SCALE_PROFILE.treeCullDist;
+  if (preset === 21) return RTE_SCALE_PROFILE.lampCullDist;
+  if (preset === 25) return RTE_SCALE_PROFILE.solarCullDist;
+  return preset >= 23 ? RTE_SCALE_PROFILE.surroundingCullDist : RTE_SCALE_PROFILE.smallPropCullDist;
+}
+
+// All LODs keep every perimeter vertex. The outer triangles fan out to the
+// fine edge, so neighbouring chunks can change LOD without opening a seam.
+export function buildRteTerrainIndices(rows, cols, step) {
+  if (!Number.isInteger(rows) || !Number.isInteger(cols) ||
+      rows < 2 || cols < 2 || rows * cols > 65536 || ![1, 2, 4].includes(step)) {
+    throw new RangeError('Invalid RTE terrain grid or LOD step');
+  }
+  const out = [];
+  const edge = (from, to, stride, apex) => {
+    for (let i = from; i !== to; i += stride) out.push(i, i + stride, apex);
+  };
+  // Narrow final strips can have opposite outside edges in the same cell.
+  if (rows - 1 <= step || cols - 1 <= step) step = 1;
+  for (let z = 0; z < rows - 1; z += step) {
+    const z1 = Math.min(z + step, rows - 1);
+    for (let x = 0; x < cols - 1; x += step) {
+      const x1 = Math.min(x + step, cols - 1);
+      const a = z * cols + x, b = z * cols + x1;
+      const c = z1 * cols + x, d = z1 * cols + x1;
+      const top = z === 0 && x1 - x > 1, bottom = z1 === rows - 1 && x1 - x > 1;
+      const left = x === 0 && z1 - z > 1, right = x1 === cols - 1 && z1 - z > 1;
+      if (top && left) {
+        edge(b, a, -1, d);
+        edge(a, c, cols, d);
+      } else if (bottom && right) {
+        edge(c, d, 1, a);
+        edge(d, b, -cols, a);
+      } else {
+        if (top) edge(b, a, -1, c);
+        else if (left) edge(a, c, cols, b);
+        else out.push(a, c, b);
+        if (bottom) edge(c, d, 1, b);
+        else if (right) edge(d, b, -cols, c);
+        else out.push(b, c, d);
+      }
+    }
+  }
+  return new Uint16Array(out);
+}
 
 export function computeCameraDepthProfile(mapId, defaultNear = 0.15, defaultFar = 2500.0) {
   if (resolveMapId(mapId) === 'rte_kulliyesi') {
@@ -1838,6 +1891,34 @@ export function aabbIntersectsFrustum(bMin, bMax, planes) {
   return true;
 }
 
+function localMeshBounds(positions) {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+  }
+  return [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2];
+}
+
+// Transform the centre and absolute half-extents. This stays conservative
+// under nonuniform scaling, mirroring and the shear used for swept wings.
+export function transformedBoxVisible(box, m, planes) {
+  const x = m[0] * box[0] + m[4] * box[1] + m[8] * box[2] + m[12];
+  const y = m[1] * box[0] + m[5] * box[1] + m[9] * box[2] + m[13];
+  const z = m[2] * box[0] + m[6] * box[1] + m[10] * box[2] + m[14];
+  const rx = Math.abs(m[0]) * box[3] + Math.abs(m[4]) * box[4] + Math.abs(m[8]) * box[5];
+  const ry = Math.abs(m[1]) * box[3] + Math.abs(m[5]) * box[4] + Math.abs(m[9]) * box[5];
+  const rz = Math.abs(m[2]) * box[3] + Math.abs(m[6]) * box[4] + Math.abs(m[10]) * box[5];
+  for (let i = 0; i < 24; i += 4) {
+    const a = planes[i], b = planes[i + 1], c = planes[i + 2];
+    const distance = a * x + b * y + c * z + planes[i + 3];
+    if (distance + Math.abs(a) * rx + Math.abs(b) * ry + Math.abs(c) * rz < -0.01) return false;
+  }
+  return true;
+}
+
 export const RTE_PRESET_INDEX = Object.freeze({
   FACULTY_MODERN: 0,
   ADMIN_GLASS: 1,
@@ -1858,142 +1939,7 @@ export const RTE_PRESET_INDEX = Object.freeze({
   CONSTRUCTION_YURT: 15,
 });
 
-export function sampleRteTerrainHeight(meta, heightsF32, x, z) {
-  if (!meta || !heightsF32 || !meta.boundsLocalM) return 0.0;
-  const w = Number(meta.gridWidth) | 0;
-  const h = Number(meta.gridHeight) | 0;
-  if (w < 2 || h < 2 || heightsF32.length < w * h) return 0.0;
-  const xMin = Number(meta.boundsLocalM.xMin);
-  const xMax = Number(meta.boundsLocalM.xMax);
-  const zMin = Number(meta.boundsLocalM.zMin);
-  const zMax = Number(meta.boundsLocalM.zMax);
-  const u = clamp(((Number(x) || 0) - xMin) / Math.max(xMax - xMin, 1e-9) * (w - 1), 0, w - 1);
-  const v = clamp(((Number(z) || 0) - zMin) / Math.max(zMax - zMin, 1e-9) * (h - 1), 0, h - 1);
-  const x0 = Math.floor(u), y0 = Math.floor(v);
-  const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
-  const fx = u - x0, fy = v - y0;
-  const q00 = heightsF32[y0 * w + x0];
-  const q10 = heightsF32[y0 * w + x1];
-  const q01 = heightsF32[y1 * w + x0];
-  const q11 = heightsF32[y1 * w + x1];
-  return (q00 * (1 - fx) + q10 * fx) * (1 - fy) + (q01 * (1 - fx) + q11 * fx) * fy;
-}
-
-function pointInRing2dJs(px, pz, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], zi = ring[i][1];
-    const xj = ring[j][0], zj = ring[j][1];
-    if (((zi > pz) !== (zj > pz)) && (px < (xj - xi) * (pz - zi) / (zj - zi) + xi)) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-function pointToSegDistSq2dJs(px, pz, ax, az, bx, bz) {
-  const dx = bx - ax, dz = bz - az;
-  const l2 = dx * dx + dz * dz;
-  if (l2 <= 1e-12) {
-    const ex = px - ax, ez = pz - az;
-    return ex * ex + ez * ez;
-  }
-  const t = clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1);
-  const ex = px - (ax + t * dx), ez = pz - (az + t * dz);
-  return ex * ex + ez * ez;
-}
-
-function pointWithinRingEdge2dJs(px, pz, ring, padM) {
-  if (!ring || ring.length < 2 || padM <= 0) return false;
-  const padSq = padM * padM;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    if (pointToSegDistSq2dJs(px, pz, ring[j][0], ring[j][1], ring[i][0], ring[i][1]) <= padSq) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function checkRtePointCollision(colliders, x, y, z, padM = 0) {
-  if (!colliders || !colliders.grid || !colliders.buildings) return null;
-  const cs = Number(colliders.cellSizeM) || 32.0;
-  const queryPad = Math.max(0, padM) + 2.1;
-  const cx0 = Math.floor((x - queryPad) / cs);
-  const cx1 = Math.floor((x + queryPad) / cs);
-  const cz0 = Math.floor((z - queryPad) / cs);
-  const cz1 = Math.floor((z + queryPad) / cs);
-  const seen = new Set();
-
-  for (let cz = cz0; cz <= cz1; cz++) {
-    for (let cx = cx0; cx <= cx1; cx++) {
-      const cand = colliders.grid[`${cx},${cz}`];
-      if (!cand) continue;
-      for (let k = 0; k < cand.length; k++) {
-        const bi = cand[k];
-        if (seen.has(bi)) continue;
-        seen.add(bi);
-        const b = colliders.buildings[bi];
-        if (!b) continue;
-        let topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
-        if (b.gable && Number.isFinite(b.gable.eaveY) && Number.isFinite(b.gable.ridgeY)) {
-          const g = b.gable;
-          const dRidge = Math.abs((x - g.cx) * g.vx + (z - g.cz) * g.vz);
-          const tSlope = Math.min(1.0, dRidge / Math.max(Number(g.halfV) || 0.1, 0.1));
-          topY = g.ridgeY - tSlope * (g.ridgeY - g.eaveY);
-        }
-        if (y > topY + padM || y < b.skirtY) continue;
-        const eaveOut = Number(b.eaveOutsetM) || 0;
-        const inEaveBand = eaveOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) &&
-          y >= b.eaveMinY - padM && y <= b.eaveMaxY + padM;
-        const horizPad = inEaveBand ? (padM + eaveOut) : padM;
-        if (x < b.minX - horizPad || x > b.maxX + horizPad || z < b.minZ - horizPad || z > b.maxZ + horizPad) continue;
-
-        const insideOuter = pointInRing2dJs(x, z, b.outer);
-        let inHoleDeep = false;
-        if (insideOuter) {
-          const inners = b.inners || [];
-          for (let h = 0; h < inners.length; h++) {
-            if (pointInRing2dJs(x, z, inners[h])) {
-              if (!pointWithinRingEdge2dJs(x, z, inners[h], horizPad)) {
-                inHoleDeep = true;
-              }
-              break;
-            }
-          }
-          if (!inHoleDeep) return b;
-        } else if (pointWithinRingEdge2dJs(x, z, b.outer, horizPad)) {
-          return b;
-        }
-      }
-    }
-  }
-
-  // Solid cylindrical obstacle colliders (mosque domes/minarets, gate canopies, main-campus trees)
-  if (colliders.obstacleGrid && Array.isArray(colliders.obstacles)) {
-    const ocx0 = Math.floor((x - padM) / cs);
-    const ocx1 = Math.floor((x + padM) / cs);
-    const ocz0 = Math.floor((z - padM) / cs);
-    const ocz1 = Math.floor((z + padM) / cs);
-    const seenObs = new Set();
-    for (let cz = ocz0; cz <= ocz1; cz++) {
-      for (let cx = ocx0; cx <= ocx1; cx++) {
-        const ocand = colliders.obstacleGrid[`${cx},${cz}`];
-        if (!ocand) continue;
-        for (let k = 0; k < ocand.length; k++) {
-          const oi = ocand[k];
-          if (seenObs.has(oi)) continue;
-          seenObs.add(oi);
-          const obs = colliders.obstacles[oi];
-          if (!obs) continue;
-          if (y < obs.minY - padM || y > obs.maxY + padM) continue;
-          const rr = (Number(obs.radiusM) || 0) + padM;
-          if (Math.hypot(x - obs.x, z - obs.z) <= rr) return obs;
-        }
-      }
-    }
-  }
-  return null;
-}
+export { checkRtePointCollision, sampleRteTerrainHeight };
 
 export const LOS_PILOT_POS = Object.freeze({
   north: -110,
@@ -3594,7 +3540,27 @@ void main() {
         }
       }
       float nearFade = 1.0 - smoothstep(45.0, 210.0, dist);
-      float s2DetailMix = (uRteHasOrthoCore > 0.5) ? 0.0 : (1.0 - smoothstep(30.0, 220.0, dist));
+      float s2DetailMix = (1.0 - cBlend) * (1.0 - smoothstep(30.0, 220.0, dist));
+      // Sentinel-2 resolves broad colour fields. Keep the aerial pattern but
+      // use mapped land cover for the boundaries, including outside any
+      // high-resolution core. The same world coordinates apply at every LOD.
+      float landMix = (1.0 - cBlend) * (1.0 - smoothstep(650.0, 1600.0, dist));
+      if (landMix > 0.005) {
+        float tone = dot(orthoCol, vec3(0.2126, 0.7152, 0.0722));
+        float cover = smoothstep(-0.035, 0.085, orthoCol.g - orthoCol.r);
+        float lawn = max(cover * 0.68, sp.r);
+        vec3 earth = mix(vec3(0.40, 0.36, 0.27), vec3(0.23, 0.35, 0.155), lawn);
+        earth = mix(earth, vec3(0.32, 0.335, 0.35), sp.g);
+        earth = mix(earth, vec3(0.11, 0.24, 0.29), sp.b);
+        // Low-frequency variation complements the near-field grain. Use
+        // two incommensurate scales to avoid a visible repeating lattice.
+        float soil = texture(uTexSoil, xz * 0.019).g;
+        float grass = texture(uTexDryGrass, mat2(0.042, 0.027, -0.027, 0.042) * xz).g;
+        float relief = clamp(1.0 + (soil - 0.36) * 0.6 + (grass - 0.60) * 0.46, 0.68, 1.30);
+        float mapped = max(sp.r, max(sp.g, sp.b));
+        vec3 coverCol = earth * (0.83 + 0.44 * tone) * mix(relief, 1.0, max(sp.g, sp.b) * 0.8);
+        orthoCol = mix(orthoCol, coverCol, landMix * (0.60 + mapped * 0.31));
+      }
       float nearMicro = 1.0 - smoothstep(10.0, 75.0, dist);
       float detailMod = 1.0;
       vec3 splatTint = orthoCol;
@@ -3612,7 +3578,9 @@ void main() {
       float gMed = 0.5;
       float gFine = 0.5;
       float microGrain = 1.0;
-      if (nearMicro > 0.005 || uRteTakeoffPad.w > 0.5) {
+      vec2 dPad = xz - uRteTakeoffPad.xy;
+      bool nearPad = uRteTakeoffPad.w > 0.5 && dot(dPad, dPad) < 625.0;
+      if (nearMicro > 0.005 || nearPad) {
         gMed = dot(texture(uTexGravel, xz * 0.52).rgb, vec3(0.333));
         gFine = dot(texture(uTexGravel, xz * 1.95).rgb, vec3(0.333));
         microGrain = clamp(0.84 + 0.22 * gMed + 0.14 * gFine, 0.78, 1.22);
@@ -3631,10 +3599,9 @@ void main() {
       groundRough = mix(groundRough, 0.78, sp.g);
       groundRough = mix(groundRough, 0.14, sp.b);
       // Tasteful weathered dark-asphalt SuperNova UAV Launch Strip at takeoffPad
-      if (uRteTakeoffPad.w > 0.5) {
+      if (nearPad) {
         float sh = sin(uRteTakeoffPad.z);
         float ch = cos(uRteTakeoffPad.z);
-        vec2 dPad = xz - uRteTakeoffPad.xy;
         float along = dPad.x * sh + dPad.y * (-ch);
         float crossP = dPad.x * ch + dPad.y * sh;
         float padEdgeX = 1.0 - smoothstep(4.2, 5.8, abs(crossP));
@@ -3958,16 +3925,9 @@ void main() {
   vec3 ln = aNorm;
   float varId = 0.0;
   if (uInstanced > 0.5) {
-    float distCam = length(aInstPosYaw.xyz - uCamPos);
-    float maxDraw = ((uRtePreset > 19.5 && uRtePreset < 20.5) || (uRtePreset > 25.5 && uRtePreset < 26.5)) ? 1450.0
-                  : (uRtePreset > 20.5 && uRtePreset < 21.5) ? 800.0
-                  : (uRtePreset > 24.5 && uRtePreset < 25.5) ? 950.0
-                  : (uRtePreset > 26.5 && uRtePreset < 27.5) ? 2400.0
-                  : (uRtePreset > 22.5 ? 2400.0 : 480.0);
-    float cullScale = (distCam > maxDraw) ? 0.0 : max(aInstScaleVar.x, 0.1);
     float cy = cos(aInstPosYaw.w);
     float sy = sin(aInstPosYaw.w);
-    vec3 sp = lp * cullScale;
+    vec3 sp = lp * max(aInstScaleVar.x, 0.1);
     lp = vec3(sp.x * cy - sp.z * sy, sp.y, sp.x * sy + sp.z * cy) + aInstPosYaw.xyz;
     ln = normalize(vec3(ln.x * cy - ln.z * sy, ln.y, ln.x * sy + ln.z * cy));
     varId = aInstScaleVar.y;
@@ -6698,7 +6658,7 @@ export function hangarAvailable(s) {
   return s?.fc?.stateName === 'DISARMED' && s.status.onGround && s.status.onRunway && !s.status.crashed;
 }
 
-export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null, wingspanM = 1.4, hangarAzimuthDeg = 20, reviewOpts = null, terrainOpts = null) {
+export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds = 1 / 60, outState = null, wingspanM = 1.4, hangarAzimuthDeg = 20, reviewOpts = null, terrainOpts = null, closeFollow = false) {
   const groundAt = (x, z) => (typeof terrainOpts?.getTerrainHeight === 'function' ? finiteOr(terrainOpts.getTerrainHeight(x, z), 0) : 0);
   const isReview = Boolean(reviewOpts?.reviewMode);
   const safeMode = mode === CAMERA_MODES.LOS || mode === CAMERA_MODES.CHASE || mode === CAMERA_MODES.FPV ||
@@ -6818,13 +6778,17 @@ export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds
     const wuLen = Math.hypot(wux, wuy, wuz) || 1;
     wux /= wuLen; wuy /= wuLen; wuz /= wuLen;
 
-    const desEyeX = px - fx * 4.2 + wux * 1.15;
-    const desEyeZ = pz - fz * 4.2 + wuz * 1.15;
-    const desEyeY = Math.max(groundAt(desEyeX, desEyeZ) + 0.45, py - fy * 4.2 + wuy * 1.15);
+    // Presentation view tracks the interpolated aircraft directly, so the
+    // aircraft stays the same size as airspeed or frame rate changes.
+    const behind = closeFollow ? Math.max(3.4, wingspanM * 1.8) : 4.2;
+    const desEyeX = px - fx * behind + wux * 1.15;
+    const desEyeZ = pz - fz * behind + wuz * 1.15;
+    const desEyeY = Math.max(groundAt(desEyeX, desEyeZ) + 0.45, py - fy * behind + wuy * 1.15);
 
-    const desTgtX = px + fx * 1.8;
-    const desTgtY = py + fy * 1.8 + 0.25;
-    const desTgtZ = pz + fz * 1.8;
+    const desTgtX = closeFollow ? px : px + fx * 1.8;
+    const desTgtY = closeFollow ? py - 0.12 : py + fy * 1.8 + 0.25;
+    const desTgtZ = closeFollow ? pz : pz + fz * 1.8;
+    if (closeFollow) snap = true;
 
     const aEye = snap ? 1 : (1 - Math.exp(-dt / 0.14));
     const aTgt = snap ? 1 : (1 - Math.exp(-dt / 0.07));
@@ -6846,7 +6810,7 @@ export function computeCameraPose(mode, simState, prevCamState = null, dtSeconds
     const nLen = Math.hypot(nx, ny, nz) || 1;
     out.up[0] = nx / nLen; out.up[1] = ny / nLen; out.up[2] = nz / nLen;
 
-    out.fovDeg = 60;
+    out.fovDeg = closeFollow ? 48 : 60;
     out.near = 0.15;
     out.far = 2500;
     out.distanceM = Math.hypot(out.eye[0] - px, out.eye[1] - py, out.eye[2] - pz);
@@ -8337,8 +8301,35 @@ function buildRadarDishData() {
   return b;
 }
 
+// Keep a single VAO / index buffer for the grove. Nearby bearings are
+// contiguous so adjacent visible trees can be drawn in one call.
+function groupAirfieldTrees(mesh, starts) {
+  const indices = mesh.idx;
+  const ranges = starts.map((start, i) => {
+    const end = starts[i + 1] ?? indices.length;
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let j = start; j < end; j++) {
+      const v = indices[j] * 3;
+      for (let k = 0; k < 3; k++) {
+        min[k] = Math.min(min[k], mesh.pos[v + k] - 0.01);
+        max[k] = Math.max(max[k], mesh.pos[v + k] + 0.01);
+      }
+    }
+    return { start, end, min, max, bearing: Math.atan2(min[0] + max[0], -min[2] - max[2]) };
+  });
+  ranges.sort((a, b) => a.bearing - b.bearing);
+  mesh.idx = [];
+  mesh.treeRanges = [];
+  for (const { start, end, min, max } of ranges) {
+    for (let i = start; i < end; i++) mesh.idx.push(indices[i]);
+    mesh.treeRanges.push({ min, max, end: mesh.idx.length });
+  }
+  return mesh;
+}
+
 function buildPerimeterTreesData(valley = false) {
   const b = createMeshBuilder();
+  const starts = [];
   const trunkCol = [0.32, 0.20, 0.12];
   const foliageDark = valley ? [0.09, 0.22, 0.12] : [0.12, 0.28, 0.13];
   const foliageA = valley ? [0.12, 0.28, 0.14] : [0.16, 0.36, 0.16];
@@ -8364,13 +8355,14 @@ function buildPerimeterTreesData(valley = false) {
       const h = (valley ? 6.8 : 5.4) + rnd() * 5.2;
       const rCanopy = 1.7 + rnd() * 1.3;
       const fCol = rnd() > 0.5 ? foliageA : foliageB;
+      starts.push(b.idx.length);
       pushConeY(b, tx, 0, h * 0.40, tz, 0.26, 0.20, 6, trunkCol);
       pushConeY(b, tx, h * 0.26, h * 0.62, tz, rCanopy, rCanopy * 0.42, 6, foliageDark, fCol);
       pushConeY(b, tx, h * 0.50, h * 0.82, tz, rCanopy * 0.78, rCanopy * 0.28, 6, foliageDark, fCol);
       pushConeY(b, tx, h * 0.70, h * 1.04, tz, rCanopy * 0.48, 0.04, 6, fCol);
     }
   }
-  return b;
+  return groupAirfieldTrees(b, starts);
 }
 
 function buildAlpineMountainsData(valley = false) {
@@ -8622,6 +8614,7 @@ function buildMarmaraCampusData() {
 
 function buildMarmaraTreesData() {
   const b = createMeshBuilder();
+  const starts = [];
   const trunkCol = [0.32, 0.20, 0.12];
   const cypressDark = [0.08, 0.21, 0.11];
   const cypress = [0.11, 0.28, 0.14];
@@ -8633,6 +8626,7 @@ function buildMarmaraTreesData() {
   };
   for (let z = -110; z <= 65; z += 18) {
     for (const x of [-62, -110]) {
+      starts.push(b.idx.length);
       pushConeY(b, x, 0, 2.6, z, 0.22, 0.16, 6, trunkCol);
       pushConeY(b, x, 1.8, 7.6, z, 1.05, 0.08, 6, cypressDark, cypress);
     }
@@ -8651,12 +8645,13 @@ function buildMarmaraTreesData() {
       const h = 5.5 + rnd() * 4.5;
       const rCanopy = 1.6 + rnd() * 1.1;
       const col = rnd() > 0.35 ? pine : cypress;
+      starts.push(b.idx.length);
       pushConeY(b, tx, 0, h * 0.38, tz, 0.24, 0.18, 6, trunkCol);
       pushConeY(b, tx, h * 0.26, h * 0.64, tz, rCanopy, rCanopy * 0.40, 6, cypressDark, col);
       pushConeY(b, tx, h * 0.52, h * 1.02, tz, rCanopy * 0.72, 0.06, 6, cypressDark, col);
     }
   }
-  return b;
+  return groupAirfieldTrees(b, starts);
 }
 
 function buildMarmaraHorizonData() {
@@ -9082,10 +9077,8 @@ export class VTailRenderer {
     this._mLightView = mat4Identity();
     this._mLightViewProj = mat4Identity();
     this._csmLightViewProjFlat = new Float32Array(CSM_CASCADE_COUNT * 16);
-    this._csmTmpLightViewProjFlat = new Float32Array(CSM_CASCADE_COUNT * 16);
     this._csmSplits = new Float32Array([14, 42, 100, DEFAULT_SHADOW_CONFIG.maxDistance]);
     this._csmTexelWorld = new Float32Array([0.008, 0.024, 0.06, 0.12]);
-    this._csmTmpTexelWorld = new Float32Array(CSM_CASCADE_COUNT);
     this._csmFrameCounter = 0;
     this._csmDirtyAll = true;
     this._csmPrevCamEye = [NaN, NaN, NaN];
@@ -9098,6 +9091,7 @@ export class VTailRenderer {
     this._csmPrevMapStyle = -1;
     this._csmPrevAcPos = [NaN, NaN, NaN];
     this._csmPrevPropAngle = NaN;
+    this._csmPrevPropAngleR = NaN;
     this._csmLastFarMs = -Infinity;
     this._csmSelectedFlags = new Uint8Array(CSM_CASCADE_COUNT);
     this._csmCascadesScratch = [];
@@ -9188,6 +9182,8 @@ export class VTailRenderer {
     this._campusLabelsEnabled = false;
     this._perfOverlayEnabled = false;
     this._camFrustumPlanes = new Float32Array(24);
+    this._reflectionPlanes = new Float32Array(24);
+    this._mainPlanes = this._camFrustumPlanes;
     this._csmFrustumPlanes = new Float32Array(24);
     this._perfStats = {
       fps: 0,
@@ -9199,6 +9195,9 @@ export class VTailRenderer {
       lod0Chunks: 0,
       lod1Chunks: 0,
       lod2Chunks: 0,
+      visibleInstances: 0,
+      culledInstances: 0,
+      instanceUploadBytes: 0,
       culledBatches: 0,
       shadowCulled: 0,
       lastNowMs: 0,
@@ -9939,48 +9938,33 @@ export class VTailRenderer {
     return prog;
   }
 
+  // One immutable buffer per mesh. Contiguous attribute blocks keep the
+  // depth pass reading only positions and preserve every original float.
+  _uploadStaticAttributes(gl, streams) {
+    const buffer = gl.createBuffer();
+    this._buffers.push(buffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    const packed = new Float32Array(streams.reduce((n, [values]) => n + values.length, 0));
+    let offset = 0;
+    for (let loc = 0; loc < streams.length; loc++) {
+      const [values, size] = streams[loc];
+      packed.set(values, offset);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, offset * Float32Array.BYTES_PER_ELEMENT);
+      offset += values.length;
+    }
+    gl.bufferData(gl.ARRAY_BUFFER, packed, gl.STATIC_DRAW);
+  }
+
   _uploadMesh(gl, mesh, posOnly = false) {
     const vao = gl.createVertexArray();
     this._vaos.push(vao);
     gl.bindVertexArray(vao);
-
-    const vboPos = gl.createBuffer();
-    this._buffers.push(vboPos);
-    gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.pos), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-
+    const streams = [[mesh.pos, 3]];
     if (!posOnly) {
-      const vboNorm = gl.createBuffer();
-      this._buffers.push(vboNorm);
-      gl.bindBuffer(gl.ARRAY_BUFFER, vboNorm);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.norm), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-
-      const vboCol = gl.createBuffer();
-      this._buffers.push(vboCol);
-      gl.bindBuffer(gl.ARRAY_BUFFER, vboCol);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.col), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(2);
-      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
-
-      const vboUv = gl.createBuffer();
-      this._buffers.push(vboUv);
-      gl.bindBuffer(gl.ARRAY_BUFFER, vboUv);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.uv), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(3);
-      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
-
-      const tangents = computeMeshTangents(mesh);
-      const vboTan = gl.createBuffer();
-      this._buffers.push(vboTan);
-      gl.bindBuffer(gl.ARRAY_BUFFER, vboTan);
-      gl.bufferData(gl.ARRAY_BUFFER, tangents, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(4);
-      gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 0, 0);
+      streams.push([mesh.norm, 3], [mesh.col, 3], [mesh.uv, 2], [computeMeshTangents(mesh), 4]);
     }
+    this._uploadStaticAttributes(gl, streams);
 
     const ebo = gl.createBuffer();
     this._buffers.push(ebo);
@@ -9997,6 +9981,8 @@ export class VTailRenderer {
       vao,
       count: mesh.idx.length,
       indexType: useUint32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
+      localBounds: posOnly ? null : localMeshBounds(mesh.pos),
+      treeRanges: mesh.treeRanges,
     };
   }
 
@@ -11584,7 +11570,7 @@ export class VTailRenderer {
     return checkRtePointCollision(this._rteColliders, x, y, z, padM);
   }
 
-  setRteCameraPreset(preset) {
+  setRteCameraPreset(preset, { frameCampus = false } = {}) {
     if (!preset || preset === 'clear') {
       this._debugCamera = null;
       this._csmDirtyAll = true;
@@ -11609,7 +11595,7 @@ export class VTailRenderer {
     const spineZ = acadAnchor ? acadAnchor.z : 0;
     if (preset === 'A' || preset === 'overview350') {
       const sy = gy(spineX, spineZ);
-      this._debugCamera = { eye: [spineX + 360, sy + 320, spineZ + 520], target: [spineX - 20, sy + 16, spineZ - 40], fovDeg: 54 };
+      this._debugCamera = { eye: [spineX + 360, sy + 320, spineZ + 520], target: [spineX - 20, sy + 16, spineZ - 40], fovDeg: frameCampus ? 39 : 54 };
       this._csmDirtyAll = true;
       return true;
     }
@@ -12439,96 +12425,72 @@ export class VTailRenderer {
     const zMin = meta.boundsLocalM.zMin, zMax = meta.boundsLocalM.zMax;
     const dx = (xMax - xMin) / Math.max(w - 1, 1);
     const dz = (zMax - zMin) / Math.max(h - 1, 1);
-    const skip = 1; // 3 m crack-free visual mesh matching getTerrainHeight & build_rte_campus.py 1:1
-    const chunkCells = Math.max(4, Math.round((meta.chunkSizeM || 128) / (dx * skip)));
+    const chunkCells = clamp(Math.round((meta.chunkSizeM || 128) / dx), 4, 255);
     const chunks = [];
     const sampleH = (r, c) => heights[clamp(r, 0, h - 1) * w + clamp(c, 0, w - 1)];
-
-    const xs = [], zs = [];
-    for (let c = 0; c < w; c += skip) xs.push(c);
-    if (xs[xs.length - 1] !== w - 1) xs.push(w - 1);
-    for (let r = 0; r < h; r += skip) zs.push(r);
-    if (zs[zs.length - 1] !== h - 1) zs.push(h - 1);
-
-    const buildLodIndices = (rows, cols, step) => {
-      const rIdx = [];
-      for (let iz = 0; iz < rows - 1; iz += step) rIdx.push(iz);
-      if (rIdx[rIdx.length - 1] !== rows - 1) rIdx.push(rows - 1);
-      const cIdx = [];
-      for (let ix = 0; ix < cols - 1; ix += step) cIdx.push(ix);
-      if (cIdx[cIdx.length - 1] !== cols - 1) cIdx.push(cols - 1);
-      const out = [];
-      for (let rz = 0; rz < rIdx.length - 1; rz++) {
-        const z0 = rIdx[rz], z1 = rIdx[rz + 1];
-        for (let cx = 0; cx < cIdx.length - 1; cx++) {
-          const x0 = cIdx[cx], x1 = cIdx[cx + 1];
-          const a = z0 * cols + x0;
-          const b = z0 * cols + x1;
-          const c = z1 * cols + x0;
-          const d = z1 * cols + x1;
-          out.push(a, c, b, b, c, d);
-        }
-      }
-      return out;
+    // Geometry differs by chunk, connectivity only by grid dimensions.
+    // One combined index buffer per shape, owned by this GL context.
+    const indexBuffers = new Map();
+    const gridIndices = (rows, cols) => {
+      const key = rows * 257 + cols;
+      if (indexBuffers.has(key)) return indexBuffers.get(key);
+      const levels = [1, 2, 4].map(step => buildRteTerrainIndices(rows, cols, step));
+      const indices = new Uint16Array(levels.reduce((n, level) => n + level.length, 0));
+      let offset = 0;
+      const lods = levels.map(level => {
+        indices.set(level, offset);
+        const byteOffset = offset * indices.BYTES_PER_ELEMENT;
+        offset += level.length;
+        return { count: level.length, triCount: level.length / 3, byteOffset };
+      });
+      const buffer = gl.createBuffer();
+      this._buffers.push(buffer);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+      const grid = { buffer, lods };
+      indexBuffers.set(key, grid);
+      return grid;
     };
 
-    for (let rz0 = 0; rz0 < zs.length - 1; rz0 += chunkCells) {
-      const rz1 = Math.min(rz0 + chunkCells, zs.length - 1);
-      for (let cx0 = 0; cx0 < xs.length - 1; cx0 += chunkCells) {
-        const cx1 = Math.min(cx0 + chunkCells, xs.length - 1);
-        const pos = [], nrm = [];
-        const rows = rz1 - rz0 + 1;
-        const cols = cx1 - cx0 + 1;
-        const bMin = [Infinity, Infinity, Infinity];
-        const bMax = [-Infinity, -Infinity, -Infinity];
-        for (let iz = rz0; iz <= rz1; iz++) {
-          const r = zs[iz];
-          const wz = zMin + r * dz;
-          for (let ix = cx0; ix <= cx1; ix++) {
-            const c = xs[ix];
-            const wx = xMin + c * dx;
-            const wy = sampleH(r, c);
-            pos.push(wx, wy, wz);
-            if (wx < bMin[0]) bMin[0] = wx; if (wy < bMin[1]) bMin[1] = wy; if (wz < bMin[2]) bMin[2] = wz;
-            if (wx > bMax[0]) bMax[0] = wx; if (wy > bMax[1]) bMax[1] = wy; if (wz > bMax[2]) bMax[2] = wz;
-            const hL = sampleH(r, c - 1), hR = sampleH(r, c + 1);
-            const hU = sampleH(r - 1, c), hD = sampleH(r + 1, c);
-            const nx = (hL - hR) / (2 * dx), nz = (hU - hD) / (2 * dz);
-            const nl = Math.hypot(nx, 1.0, nz) || 1.0;
-            nrm.push(nx / nl, 1.0 / nl, nz / nl);
+    for (let rz0 = 0; rz0 < h - 1; rz0 += chunkCells) {
+      const rz1 = Math.min(rz0 + chunkCells, h - 1);
+      for (let cx0 = 0; cx0 < w - 1; cx0 += chunkCells) {
+        const cx1 = Math.min(cx0 + chunkCells, w - 1);
+        const rows = rz1 - rz0 + 1, cols = cx1 - cx0 + 1;
+        const vertices = new Float32Array(rows * cols * 6);
+        let k = 0, minY = Infinity, maxY = -Infinity;
+        for (let r = rz0; r <= rz1; r++) {
+          for (let c = cx0; c <= cx1; c++) {
+            const wy = heights[r * w + c];
+            vertices[k++] = xMin + c * dx;
+            vertices[k++] = wy;
+            vertices[k++] = zMin + r * dz;
+            minY = Math.min(minY, wy);
+            maxY = Math.max(maxY, wy);
+            const nx = (sampleH(r, c - 1) - sampleH(r, c + 1)) / (2 * dx);
+            const nz = (sampleH(r - 1, c) - sampleH(r + 1, c)) / (2 * dz);
+            const nl = Math.sqrt(nx * nx + 1 + nz * nz);
+            vertices[k++] = nx / nl;
+            vertices[k++] = 1 / nl;
+            vertices[k++] = nz / nl;
           }
         }
-        const pb = gl.createBuffer(); this._buffers.push(pb);
-        gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
-        const nb = gl.createBuffer(); this._buffers.push(nb);
-        gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(nrm), gl.STATIC_DRAW);
-
-        const makeLod = (step) => {
-          const idx = buildLodIndices(rows, cols, step);
-          const vao = gl.createVertexArray();
-          this._vaos.push(vao);
-          gl.bindVertexArray(vao);
-          gl.bindBuffer(gl.ARRAY_BUFFER, pb);
-          gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-          gl.bindBuffer(gl.ARRAY_BUFFER, nb);
-          gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-          const eb = gl.createBuffer(); this._buffers.push(eb);
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, eb); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
-          gl.bindVertexArray(null);
-          return { vao, count: idx.length, triCount: Math.floor(idx.length / 3) };
-        };
-
-        const lod0 = makeLod(1);
-        const lod1 = makeLod(2);
-        const lod2 = makeLod(4);
+        const vao = gl.createVertexArray();
+        this._vaos.push(vao);
+        gl.bindVertexArray(vao);
+        const vb = gl.createBuffer();
+        this._buffers.push(vb);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+        const { buffer, lods } = gridIndices(rows, cols);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+        gl.bindVertexArray(null);
         chunks.push({
-          vao: lod0.vao,
-          count: lod0.count,
-          triCount: lod0.triCount,
-          lods: [lod0, lod1, lod2],
-          indexType: gl.UNSIGNED_SHORT,
-          boundsMin: bMin,
-          boundsMax: bMax,
+          vao, lods, indexType: gl.UNSIGNED_SHORT,
+          boundsMin: [xMin + cx0 * dx, minY, zMin + rz0 * dz],
+          boundsMax: [xMin + cx1 * dx, maxY, zMin + rz1 * dz],
         });
       }
     }
@@ -12541,15 +12503,11 @@ export class VTailRenderer {
     const vao = gl.createVertexArray();
     this._vaos.push(vao);
     gl.bindVertexArray(vao);
-    const mkAttr = (loc, arr, size) => {
-      const buf = gl.createBuffer(); this._buffers.push(buf);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
-    };
-    mkAttr(0, mesh.pos, 3); mkAttr(1, mesh.norm, 3); mkAttr(2, mesh.uv, 2); mkAttr(3, mesh.col, 3);
+    this._uploadStaticAttributes(gl, [[mesh.pos, 3], [mesh.norm, 3], [mesh.uv, 2], [mesh.col, 3]]);
     const iBuf = gl.createBuffer(); this._buffers.push(iBuf);
     const fData = new Float32Array(instBuf, desc.offsetBytes, desc.count * 6);
-    gl.bindBuffer(gl.ARRAY_BUFFER, iBuf); gl.bufferData(gl.ARRAY_BUFFER, fData, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, iBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, fData.byteLength, gl.DYNAMIC_DRAW ?? gl.STATIC_DRAW);
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 24, 0);
     gl.vertexAttribDivisor?.(4, 1);
     gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 24, 16);
@@ -12557,7 +12515,7 @@ export class VTailRenderer {
     const ebo = gl.createBuffer(); this._buffers.push(ebo);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.idx, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    let meshMaxRadXZ = 4.0, meshMinY = -2.0, meshMaxY = 12.0;
+    let meshMaxRadXZ = 0, meshMinY = Infinity, meshMaxY = -Infinity;
     for (let i = 0; i < mesh.pos.length; i += 3) {
       const rxz = Math.hypot(mesh.pos[i], mesh.pos[i + 2]);
       if (rxz > meshMaxRadXZ) meshMaxRadXZ = rxz;
@@ -12566,18 +12524,73 @@ export class VTailRenderer {
     }
     const bMin = [Infinity, Infinity, Infinity];
     const bMax = [-Infinity, -Infinity, -Infinity];
-    let maxScale = 1.0;
     for (let i = 0; i < desc.count; i++) {
       const ix = fData[i * 6], iy = fData[i * 6 + 1], iz = fData[i * 6 + 2];
-      const sc = Math.max(fData[i * 6 + 4] || 1.0, 0.1);
-      if (sc > maxScale) maxScale = sc;
-      if (ix < bMin[0]) bMin[0] = ix; if (iy < bMin[1]) bMin[1] = iy; if (iz < bMin[2]) bMin[2] = iz;
-      if (ix > bMax[0]) bMax[0] = ix; if (iy > bMax[1]) bMax[1] = iy; if (iz > bMax[2]) bMax[2] = iz;
+      const sc = Math.max(fData[i * 6 + 4], 0.1);
+      const radius = meshMaxRadXZ * sc;
+      bMin[0] = Math.min(bMin[0], ix - radius);
+      bMin[1] = Math.min(bMin[1], iy + meshMinY * sc);
+      bMin[2] = Math.min(bMin[2], iz - radius);
+      bMax[0] = Math.max(bMax[0], ix + radius);
+      bMax[1] = Math.max(bMax[1], iy + meshMaxY * sc);
+      bMax[2] = Math.max(bMax[2], iz + radius);
     }
-    const padXZ = Math.max(4.0, meshMaxRadXZ * maxScale);
-    bMin[0] -= padXZ; bMin[1] += Math.min(-2.0, meshMinY * maxScale); bMin[2] -= padXZ;
-    bMax[0] += padXZ; bMax[1] += Math.max(12.0, meshMaxY * maxScale); bMax[2] += padXZ;
-    return { vao, count: mesh.idx.length, triCount: Math.floor(mesh.idx.length / 3), indexType: gl.UNSIGNED_SHORT, instanceCount: desc.count, boundsMin: bMin, boundsMax: bMax };
+    return {
+      vao, count: mesh.idx.length, triCount: Math.floor(mesh.idx.length / 3), indexType: gl.UNSIGNED_SHORT,
+      instanceCount: desc.count, boundsMin: bMin, boundsMax: bMax,
+      meshMaxRadXZ, meshMinY, meshMaxY, iBuf, source: fData,
+      packed: new Float32Array(fData.length), resident: new Int32Array(desc.count).fill(-1),
+      lastView: new Float64Array(27).fill(NaN), planeSupport: new Float64Array(6), visibleCount: 0,
+    };
+  }
+
+  _prepareRteInstances(gl, g, camPos, planes) {
+    // Each group owns one VAO and dynamic buffer. Reuse the exact selection
+    // for stationary cameras, including after another group or map was drawn.
+    const view = g.lastView;
+    let changed = view[24] !== camPos[0] || view[25] !== camPos[1] || view[26] !== camPos[2];
+    for (let p = 0; !changed && p < 24; p++) changed = view[p] !== planes[p];
+    if (!changed) return g.visibleCount;
+    view.set(planes);
+    view.set(camPos, 24);
+
+    // A cylinder encloses every yaw of the source mesh. Its support along
+    // each frustum plane depends only on the mesh and that plane, not on yaw.
+    const support = g.planeSupport;
+    for (let i = 0; i < 6; i++) {
+      const p = i * 4, ny = planes[p + 1];
+      support[i] = Math.hypot(planes[p], planes[p + 2]) * g.meshMaxRadXZ +
+        ny * (ny >= 0 ? g.meshMaxY : g.meshMinY);
+    }
+    const rangeSq = rtePropRange(g.preset) ** 2;
+    const { source, packed, resident } = g;
+    let count = 0, firstDirty = source.length, endDirty = 0;
+    instance: for (let k = 0; k < source.length; k += 6) {
+      const x = source[k], y = source[k + 1], z = source[k + 2];
+      const dx = x - camPos[0], dy = y - camPos[1], dz = z - camPos[2];
+      if (dx * dx + dy * dy + dz * dz > rangeSq) continue;
+      const scale = Math.max(0.1, source[k + 4]);
+      for (let p = 0; p < 24; p += 4) {
+        if (x * planes[p] + y * planes[p + 1] + z * planes[p + 2] + planes[p + 3] +
+            scale * support[p >> 2] < -0.001) continue instance;
+      }
+      // Keep source order and only upload slots whose source offset changed.
+      if (resident[count] !== k) {
+        resident[count] = k;
+        const dst = count * 6;
+        for (let j = 0; j < 6; j++) packed[dst + j] = source[k + j];
+        firstDirty = Math.min(firstDirty, dst);
+        endDirty = dst + 6;
+      }
+      count++;
+    }
+    if (endDirty > firstDirty) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, g.iBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, firstDirty * 4, packed, firstDirty, endDirty - firstDirty);
+      this._perfStats.instanceUploadBytes += (endDirty - firstDirty) * 4;
+    }
+    g.visibleCount = count;
+    return count;
   }
 
   async loadRteCampusData(baseUrl = '/maps/rte_kulliyesi') {
@@ -13117,7 +13130,7 @@ export class VTailRenderer {
       this._terrainCamOptsScratch.takeoffPad = this._rteTakeoffPad;
       terrainCamOpts = this._terrainCamOptsScratch;
     }
-    computeCameraPose(this.cameraMode, simState, this._camState, camDt, this._camState, this._geom.wingspanM, this.hangarAzimuthDeg, reviewCamOpts, terrainCamOpts);
+    computeCameraPose(this.cameraMode, simState, this._camState, camDt, this._camState, this._geom.wingspanM, this.hangarAzimuthDeg, reviewCamOpts, terrainCamOpts, uiOptions?.closeFollow === true);
 
     if (!this.glAvailable || !this.gl) {
       this._drawDiagnosticOverlay();
@@ -13207,6 +13220,9 @@ export class VTailRenderer {
     this._perfStats.lod0Chunks = 0;
     this._perfStats.lod1Chunks = 0;
     this._perfStats.lod2Chunks = 0;
+    this._perfStats.visibleInstances = 0;
+    this._perfStats.culledInstances = 0;
+    this._perfStats.instanceUploadBytes = 0;
     this._perfStats.culledBatches = 0;
     this._perfStats.shadowCulled = 0;
 
@@ -13742,9 +13758,36 @@ export class VTailRenderer {
     gl.disable(gl.BLEND);
   }
 
+  _drawTreeRanges(gl, mesh, planes) {
+    const stats = this._perfStats;
+    const bytes = mesh.indexType === gl.UNSIGNED_INT ? 4 : 2;
+    let start = -1, prev = 0;
+    for (const range of mesh.treeRanges) {
+      if (aabbIntersectsFrustum(range.min, range.max, planes)) {
+        if (start < 0) start = prev;
+      } else if (start >= 0) {
+        gl.drawElements(gl.TRIANGLES, prev - start, mesh.indexType, start * bytes);
+        stats.triangles += (prev - start) / 3;
+        stats.drawCalls++;
+        start = -1;
+      }
+      prev = range.end;
+    }
+    if (start >= 0) {
+      gl.drawElements(gl.TRIANGLES, prev - start, mesh.indexType, start * bytes);
+      stats.triangles += (prev - start) / 3;
+      stats.drawCalls++;
+    }
+  }
+
   _drawDepthMesh(gl, mesh, modelMat) {
+    if (mesh.localBounds && !transformedBoxVisible(mesh.localBounds, modelMat, this._csmFrustumPlanes)) {
+      this._perfStats.shadowCulled++;
+      return;
+    }
     gl.uniformMatrix4fv(this._uDepth.depthModel, false, modelMat);
     gl.bindVertexArray(mesh.vao);
+    if (mesh.treeRanges) return this._drawTreeRanges(gl, mesh, this._csmFrustumPlanes);
     gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
     this._perfStats.drawCalls++;
     this._perfStats.triangles += Math.floor((mesh.count || 0) / 3);
@@ -14119,38 +14162,17 @@ export class VTailRenderer {
   }
 
   _renderShadowPass(gl, simState, mapCfg, impact) {
-    const tex0 = typeof gl.TEXTURE0 === 'number' ? gl.TEXTURE0 : 0x84C0;
-    // Unbind shadow depth array from units 1 and 3 before attaching layers (prevents feedback loop!)
-    if (this._shadowTexIsArray) {
-      gl.activeTexture(tex0 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadowFallbackTex);
-      gl.activeTexture(tex0 + 3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadowFallbackTex);
-      gl.activeTexture(tex0);
-    }
     const isRteShadow = mapCfg.mapStyle === 4;
     const effShadowMaxDist = isRteShadow ? RTE_SCALE_PROFILE.shadowMaxDistance : this._shadowConfig.maxDistance;
     const effShadowLambda = isRteShadow ? RTE_SCALE_PROFILE.shadowSplitLambda : this._shadowConfig.splitLambda;
     const effNear = isRteShadow ? RTE_SCALE_PROFILE.near : this._camState.near;
-    const splits = computeCsmSplits(
-      effNear,
-      effShadowMaxDist,
-      effShadowLambda,
-      CSM_CASCADE_COUNT
-    );
-    for (let i = 0; i < CSM_CASCADE_COUNT; i++) this._csmSplits[i] = splits[i];
-
-    computeCsmCascadeMatrices({
-      camEye: this._camEyeScratch,
-      camTarget: this._camTargetScratch,
-      camUp: this._debugCamera ? DEBUG_CAM_UP : this._camState.up,
-      fovRad: this._camFovRad,
-      aspect: this._camAspect,
-      near: effNear,
-      sunDir: this._vSunDir,
-      splits: this._csmSplits,
-      shadowSize: this._shadowSize,
-      outLightViewProjFlat: this._csmTmpLightViewProjFlat,
-      outTexelWorld: this._csmTmpTexelWorld,
-    });
+    if (this._csmSplitNear !== effNear || this._csmSplitMax !== effShadowMaxDist || this._csmSplitLambda !== effShadowLambda) {
+      this._csmSplits.set(computeCsmSplits(effNear, effShadowMaxDist, effShadowLambda));
+      this._csmSplitNear = effNear;
+      this._csmSplitMax = effShadowMaxDist;
+      this._csmSplitLambda = effShadowLambda;
+      this._csmDirtyAll = true;
+    }
 
     const nowMsShadow = globalThis.performance?.now?.() || Date.now();
     const camJump = Math.hypot(
@@ -14207,7 +14229,9 @@ export class VTailRenderer {
       const flags = this._csmSelectedFlags;
       flags.fill(0);
       const camMoved = !Number.isFinite(camStep) || camStep >= 0.005 || !Number.isFinite(fwdStepDot) || fwdStepDot < 0.999995;
-      const acMoved = Boolean(impact) || !Number.isFinite(acStep) || acStep >= 0.002 || Math.abs(this._propAngleL - this._csmPrevPropAngle) > 1e-3;
+      const acMoved = Boolean(impact) || !Number.isFinite(acStep) || acStep >= 0.002 ||
+        Math.abs(this._propAngleL - this._csmPrevPropAngle) > 1e-3 ||
+        Math.abs(this._propAngleR - this._csmPrevPropAngleR) > 1e-3;
       if (camMoved || acMoved) {
         flags[0] = 1;
       }
@@ -14284,7 +14308,30 @@ export class VTailRenderer {
       this._csmPrevAcPos[2] = acPos[2];
     }
     this._csmPrevPropAngle = this._propAngleL;
+    this._csmPrevPropAngleR = this._propAngleR;
     if (cascadesToRender.length === 0) return;
+    const tex0 = typeof gl.TEXTURE0 === 'number' ? gl.TEXTURE0 : 0x84C0;
+    // Unbind shadow depth array from units 1 and 3 before attaching layers (prevents feedback loop!)
+    if (this._shadowTexIsArray) {
+      gl.activeTexture(tex0 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadowFallbackTex);
+      gl.activeTexture(tex0 + 3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this._shadowFallbackTex);
+      gl.activeTexture(tex0);
+    }
+    computeCsmCascadeMatrices({
+      cascades: cascadesToRender,
+      camEye: this._camEyeScratch,
+      camTarget: this._camTargetScratch,
+      camUp: this._debugCamera ? DEBUG_CAM_UP : this._camState.up,
+      fovRad: this._camFovRad,
+      aspect: this._camAspect,
+      near: effNear,
+      sunDir: this._vSunDir,
+      splits: this._csmSplits,
+      shadowSize: this._shadowSize,
+      outLightViewProjFlat: this._csmLightViewProjFlat,
+      outTexelWorld: this._csmTexelWorld,
+    });
+
     for (let ci = 0; ci < cascadesToRender.length; ci++) {
       const c = cascadesToRender[ci];
       this._csmCascEye[c][0] = this._camEyeScratch[0];
@@ -14310,14 +14357,11 @@ export class VTailRenderer {
 
     for (let ci = 0; ci < cascadesToRender.length; ci++) {
       const c = cascadesToRender[ci];
-      const lvpDst = this._csmLightViewProjFlat.subarray(c * 16, c * 16 + 16);
-      lvpDst.set(this._csmTmpLightViewProjFlat.subarray(c * 16, c * 16 + 16));
-      this._csmTexelWorld[c] = this._csmTmpTexelWorld[c];
+      const lvp = this._csmLightViewProjFlat.subarray(c * 16, c * 16 + 16);
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, this._shadowDepthTex, 0, c);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      const lvp = lvpDst;
       gl.uniformMatrix4fv(this._uDepth.lightViewProj, false, lvp);
-      if (isRteShadow) extractFrustumPlanes(lvp, this._csmFrustumPlanes);
+      extractFrustumPlanes(lvp, this._csmFrustumPlanes);
 
       // World geometry casters: skip default runway buildings on RTE_KULLIYESI
       mat4Identity(this._mModel);
@@ -14423,6 +14467,8 @@ export class VTailRenderer {
       tex0,
     } = opts;
 
+    this._mainPlanes = isReflectionPass
+      ? extractFrustumPlanes(viewProj, this._reflectionPlanes) : this._camFrustumPlanes;
     // 1. Bind shadow map array on unit 1 (sky dome is drawn LAST at far depth for early-Z savings)
     gl.activeTexture(tex0 + 1);
     if (this._shadowTexIsArray || useShadowMap) {
@@ -14592,8 +14638,8 @@ export class VTailRenderer {
         if (lodIdx === 0) this._perfStats.lod0Chunks++;
         else if (lodIdx === 1) this._perfStats.lod1Chunks++;
         else this._perfStats.lod2Chunks++;
-        gl.bindVertexArray(lodMesh.vao);
-        gl.drawElements(gl.TRIANGLES, lodMesh.count, ch.indexType, 0);
+        gl.bindVertexArray(ch.vao);
+        gl.drawElements(gl.TRIANGLES, lodMesh.count, ch.indexType, lodMesh.byteOffset || 0);
         this._perfStats.visibleChunks++;
         this._perfStats.drawCalls++;
         this._perfStats.triangles += lodMesh.triCount || 0;
@@ -15077,20 +15123,20 @@ export class VTailRenderer {
         this._perfStats.culledBatches++;
       }
     }
-    // 3) Instanced campus props (frustum culled per group + per-instance distance cull in VS; two-sided foliage disables back-face cull)
+    // 3) Cull and compact before submission, retaining one draw per visible prop group.
     if (this._campusPropsEnabled && typeof gl.drawElementsInstanced === 'function') {
       gl.uniform1f(this._uRte.instanced, 1.0);
       const keys = Object.keys(this._rteInstGroups);
       let cullActive = canBackCull;
       for (let i = 0; i < keys.length; i++) {
         const gKey = keys[i];
-        if (isSimpleMode && (gKey === 'hvac' || gKey === 'skylights' || gKey === 'cars' || gKey === 'solarRacks' || gKey === 'beacons' || gKey === 'mosqueLights' || gKey === 'flagpoles')) {
-          this._perfStats.culledBatches++;
-          continue;
-        }
         const g = this._rteInstGroups[gKey];
         if (!g || !g.instanceCount) continue;
-        if (!aabbIntersectsFrustum(g.boundsMin, g.boundsMax, this._camFrustumPlanes)) {
+        const skipDetail = isSimpleMode && (gKey === 'hvac' || gKey === 'skylights' || gKey === 'cars' || gKey === 'solarRacks' || gKey === 'beacons' || gKey === 'mosqueLights' || gKey === 'flagpoles');
+        const count = skipDetail || !aabbIntersectsFrustum(g.boundsMin, g.boundsMax, this._camFrustumPlanes)
+          ? 0 : this._prepareRteInstances(gl, g, camPos, this._camFrustumPlanes);
+        this._perfStats.culledInstances += g.instanceCount - count;
+        if (!count) {
           this._perfStats.culledBatches++;
           continue;
         }
@@ -15104,9 +15150,10 @@ export class VTailRenderer {
         }
         gl.uniform1f(this._uRte.rtePreset, g.preset);
         gl.bindVertexArray(g.vao);
-        gl.drawElementsInstanced(gl.TRIANGLES, g.count, g.indexType, 0, g.instanceCount);
+        gl.drawElementsInstanced(gl.TRIANGLES, g.count, g.indexType, 0, count);
+        this._perfStats.visibleInstances += count;
         this._perfStats.drawCalls++;
-        this._perfStats.triangles += (g.triCount || 0) * g.instanceCount;
+        this._perfStats.triangles += (g.triCount || 0) * count;
       }
       if (canBackCull && cullActive) gl.disable(gl.CULL_FACE);
     } else if (canBackCull) {
@@ -15524,6 +15571,10 @@ export class VTailRenderer {
   }
 
   _drawMainMesh(gl, mesh, modelMat, tint, emissive, specPower, specStrength, useTexture, fresnelStrength = 0.08, materialKind = 0.0) {
+    if (this.mapId !== 'classic' && mesh.localBounds && !transformedBoxVisible(mesh.localBounds, modelMat, this._mainPlanes)) {
+      this._perfStats.culledBatches++;
+      return;
+    }
     mat3NormalFromMat4(modelMat, this._mNormal);
     gl.uniformMatrix4fv(this._uMain.model, false, modelMat);
     gl.uniformMatrix3fv(this._uMain.normalMat, false, this._mNormal);
@@ -15539,6 +15590,7 @@ export class VTailRenderer {
       gl.uniform1f(this._uMain.materialKind, materialKind);
     }
     gl.bindVertexArray(mesh.vao);
+    if (mesh.treeRanges) return this._drawTreeRanges(gl, mesh, this._mainPlanes);
     gl.drawElements(gl.TRIANGLES, mesh.count, mesh.indexType, 0);
     this._perfStats.drawCalls++;
     this._perfStats.triangles += Math.floor((mesh.count || 0) / 3);
@@ -15650,9 +15702,9 @@ export class VTailRenderer {
 
     ctx.clearRect(0, 0, w, h);
 
-    if (m.cameraMode === CAMERA_MODES.FPV) {
+    if (!this._debugCamera && m.cameraMode === CAMERA_MODES.FPV) {
       this._drawFpvHud(ctx, w, h, m);
-    } else {
+    } else if (!this._debugCamera) {
       this._drawMinimalHud(ctx, w, h, m);
     }
 

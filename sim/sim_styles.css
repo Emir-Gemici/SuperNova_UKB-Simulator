@@ -114,3 +114,75 @@
 @media (max-width: 570px) {
   #secSim .sim-instruments { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* The offline presentation keeps the same live controls and instrument nodes. */
+#secSim:has(.sim-presentation-head):fullscreen { background: #09131e; overflow: auto; }
+#secSim .sim-presentation-head, #secSim .sim-brand, #secSim #simTour {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+#secSim .sim-presentation-head { padding: 12px 0; gap: 12px; font-size: 14px; }
+#secSim .sim-brand { font-size: 22px; letter-spacing: -0.6px; }
+#secSim .sim-brand svg { color: var(--sim-accent); }
+#secSim .sim-brand span { color: var(--sim-accent); font-size: 13px; letter-spacing: 0; }
+#secSim #simPlace { padding-left: 18px; border-left: 1px solid #3f5266; color: #c6d6e6; }
+#secSim #simTourStatus { margin-left: auto; color: var(--sim-accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+#secSim #simTourStatus::before { content: ''; display: inline-block; width: 7px; height: 7px; background: currentColor; border-radius: 50%; margin: 0 8px 2px 0; }
+#secSim #simAutoTour { background: #79dfc1; border-color: #79dfc1; color: #0a2430; font-weight: 700; }
+#secSim #simAutoTour:hover { background: #b4ffec; }
+#secSim #simAutoTour[aria-pressed=true] { background: #f7ca7b; border-color: #f7ca7b; }
+body.sim-showcase { background: #09131e; padding: 0; }
+.sim-showcase .shell { max-width: none; }
+.sim-showcase .toolbar, .sim-showcase #secSim > .sim-panel, .sim-showcase #secSim .sim-panel-controls,
+.sim-showcase #secSim .sim-panel-cockpit > :not(.sim-cockpit-top,.sim-instruments,.sim-stage,.sim-telemetry-grid),
+.sim-showcase #secSim .sim-cockpit-bar > :not(#simReset,:has(#simGraphics)),
+.sim-showcase #secSim .sim-cam-bar :is(.sim-vol-wrap,.sim-gpu-tag,.sim-mode-pill) { display: none; }
+.sim-showcase #secSim { height: 100dvh; display: flex; flex-direction: column; padding: 0 1.35vw 14px; min-height: 470px; }
+.sim-showcase #secSim .sim-workspace { display: flex; flex: 1; align-items: stretch; min-height: 0; }
+.sim-showcase #secSim .sim-panel-cockpit {
+  flex: 1; padding: 0; background: none; border: 0;
+  display: grid; grid-template-columns: 1.1fr 1fr; grid-template-rows: auto minmax(220px,1fr) auto; gap: 10px 1px;
+}
+.sim-showcase #secSim .sim-cockpit-top {
+  grid-column: 1 / -1; flex-direction: row-reverse; gap: 8px; margin: 0;
+  padding: 10px 0 0; border-top: 1px solid #223749;
+}
+.sim-showcase #secSim .sim-cam-bar, .sim-showcase #secSim .sim-cockpit-bar { gap: 6px; }
+.sim-showcase #secSim #simTour { order: -1; padding-right: 11px; border-right: 1px solid #354a5e; margin-right: 5px; gap: 6px; }
+.sim-showcase #secSim button, .sim-showcase #secSim select {
+  border: 1px solid #344b5e; background: #122232; color: #d8e8f6; font: 600 13px "Segoe UI", sans-serif;
+  padding: 6px 12px; min-height: 34px; border-radius: 6px;
+}
+.sim-showcase #secSim button:hover { background: #21384c; }
+.sim-showcase #secSim button[aria-pressed=true] { color: #93f2d9; border-color: #64c8b0; background: #143436; }
+.sim-showcase #secSim button:focus-visible { outline: 2px solid #facc72; outline-offset: 2px; }
+.sim-showcase #secSim #simGraphics { max-width: 195px; }
+.sim-showcase #secSim .sim-stage { grid-column: 1 / -1; grid-row: 2; height: 100%; border-radius: 10px; }
+.sim-showcase #secSim .sim-map-attribution { padding: 4px 8px; font-size: 12px; }
+.sim-showcase #secSim .sim-metrics { grid-row: 3; grid-template-columns: repeat(4, minmax(0,1fr)); background: #283848; gap: 1px; padding: 0; margin: 0; border-radius: 0; }
+.sim-showcase #secSim .sim-instruments { grid-template-columns: 1.5fr 1fr 1fr 1fr; }
+.sim-showcase #secSim .sim-telemetry-grid > div:nth-child(n+5) { display: none; }
+.sim-showcase #secSim .sim-metrics > div { padding: 7px 1vw; background: #101f2e; border: 0; border-radius: 0; }
+.sim-showcase #secSim .sim-metrics dt { font-size: 13px; color: #a3bdcf; }
+.sim-showcase #secSim .sim-metrics dd { font-size: 14px; color: #a3bdcf; }
+.sim-showcase #secSim .sim-metrics output { font-size: clamp(17px,1.45vw,28px); font-weight: 600; color: #f1f7ff; }
+.sim-showcase #secSim .sim-metrics #speed { color: var(--sim-accent); }
+.sim-showcase #secSim .sim-metrics .sim-kmh output { font-size: 13px; color: #b3c6d6; }
+@media (max-width: 1320px) {
+  .sim-showcase #secSim button, .sim-showcase #secSim select { padding: 5px 8px; font-size: 12px; }
+  .sim-showcase #secSim #simGraphics { max-width: 124px; }
+  .sim-showcase #secSim .sim-kmh { display: none; }
+}
+@media (max-width: 1120px) {
+  .sim-showcase #secSim #simPlace { display: none; }
+  .sim-showcase #secSim .sim-cockpit-top { flex-direction: row; }
+  .sim-showcase #secSim .sim-cam-bar { order: -1; }
+  .sim-showcase #secSim .sim-metrics > div { padding: 4px 6px; }
+  .sim-showcase #secSim .sim-metrics dd { font-size: 12px; }
+}
+@media (max-width: 840px) {
+  .sim-showcase #secSim { min-height: 660px; height: auto; }
+  .sim-showcase #secSim .sim-panel-cockpit { grid-template-columns: 1fr; grid-template-rows: auto max(260px,48dvh) auto auto; }
+  .sim-showcase #secSim .sim-telemetry-grid { grid-row: 4; }
+  .sim-showcase #secSim #simTour { border: 0; padding: 0; }
+  .sim-showcase #secSim .sim-map-attribution { font-size: 10px; }
+}

@@ -65,6 +65,7 @@ export function fullPitchSpeed(p) {
       c &&
       c.mc === mc &&
       c.vCruise === vCruise &&
+      c.calibration === p.calibrationSummary &&
       c.rho === p.rho &&
       c.cells === p.batteryCellsS &&
       c.mAh === p.batteryCapacityMah &&
@@ -83,6 +84,7 @@ export function fullPitchSpeed(p) {
     _hwPitchCache = {
       mc,
       vCruise,
+      calibration: p.calibrationSummary,
       rho: p.rho,
       cells: p.batteryCellsS,
       mAh: p.batteryCapacityMah,

@@ -13,19 +13,24 @@ import {
   AIRFRAME_TEMPLATES,
   computeAirframeSummary,
 } from './sim_airframe_calc.js';
+import {
+  benchCsvTemplate, parseReferenceCsv, parseReferenceJson, preparePropulsionCalibration,
+  resolvePropulsionCalibration, PROVENANCE_LABELS_TR,
+} from './sim_calibration.js';
 import { mountDebrief } from './sim_debrief.js';
 import { AIRFIELD_MAPS, GRAPHICS_QUALITIES, VISUAL_WEATHER_PRESETS, RTE_TIME_OF_DAY_PRESETS, resolveMapId, VTailRenderer, hangarAvailable } from './sim_renderer.js';
 import { GamepadSource } from './sim_gamepad.js';
 import { FlightAudio } from './sim_audio.js';
 import { SCENARIOS, getScenariosForScope, FlightLesson, lessonAircraftOverrides } from './sim_scenarios.js';
-import { loadSimControls, mapRcChannelsForSim, formatKeyCode } from './sim_controls.js';
+import { loadSimControls, mapRcChannelsForSim, formatKeyCode, campusTourInput, CAMPUS_TOUR_SECONDS } from './sim_controls.js';
 import { mountSimControlsPanel } from './sim_controls_ui.js';
 import { SimClock, RC_FRESHNESS_MS, isRcPacketFresh } from './sim_clock.js';
-import { SessionRecorder, computeRtePhysicsDataSha256 } from './sim_session.js';
+import { SessionRecorder, computeRtePhysicsDataSha256, createRteTerrainContextFromData } from './sim_session.js';
 
 const root = document.getElementById('secSim');
 const simScope = root?.dataset?.simScope === 'civil' ? 'civil' : 'all';
 const simOnlyMode = root?.dataset?.simMode === 'sim-only';
+const presentationMode = simOnlyMode && new URLSearchParams(location.search).get('sunum') === '1';
 const visibleScenarios = getScenariosForScope(simScope);
 const formatScopeLabel = (label) => (
   simScope === 'civil'
@@ -116,7 +121,7 @@ const comparison = [
 ];
 
 const primaryGauges = [
-  ['alt', 'İrtifa', 'm', s => Number.isFinite(s.pose.agl) ? s.pose.agl : s.pose.up],
+  ['alt', presentationMode ? 'İrtifa (AGL)' : 'İrtifa', 'm', s => Number.isFinite(s.pose.agl) ? s.pose.agl : s.pose.up],
   ['vz', 'Dikey hız', 'm/s', s => s.velocity.verticalSpeedMs],
   ['heading', 'İstikamet', '°', s => s.pose.yawDeg],
 ];
@@ -156,6 +161,15 @@ const enumSelects = list => list.map(([key, label, opts]) =>
   `<label>${label}<select id="sim-${key}">${options(opts)}</select></label>`).join('');
 
 root.innerHTML = `
+${presentationMode ? `<header class="sim-presentation-head">
+  <div class="sim-brand"><svg viewBox="0 0 44 38" width="42" height="36" aria-hidden="true">
+    <path fill="currentColor" d="M2 28 22 2l20 26-20-12z"/><path fill="#e6f6ff" d="m10 34 12-13 12 13-12-6z"/>
+  </svg><strong>SuperNova</strong><span>v2.0</span></div>
+  <div id="simPlace">Marmara Üniversitesi · RTE Külliyesi</div>
+  <output id="simTourStatus" aria-live="off">Kampüs yükleniyor…</output>
+  <button type="button" id="simShowAll">Kokpit ve ayarlar</button>
+  <button type="button" id="simShowFull">Tam ekran</button>
+</header>` : ''}
 <div class="sim-workspace">
   <section class="sim-panel sim-panel-cockpit">
     <div class="sim-cockpit-top">
@@ -179,6 +193,15 @@ root.innerHTML = `
       }).join('')}
         <button type="button" data-review-cam="orbit" class="sim-rv-only-cam" hidden title="İnceleme yörünge kamerası">Yörünge</button>
         <button type="button" data-review-cam="free" class="sim-rv-only-cam" hidden title="İnceleme serbest kamerası">Serbest</button>
+        ${presentationMode ? `<span id="simTour" hidden>
+          <button type="button" data-campus-view="A">Kampüs</button>
+          <button type="button" data-campus-view="B">Fakülte</button>
+          <button type="button" data-campus-view="E">Cephe</button>
+          <button type="button" data-campus-view="C">Pist</button>
+          <button type="button" data-campus-view="D">Gün batımı</button>
+          <button type="button" id="simDemoFlight" title="Serbest uçuşu havada, takip kamerasıyla başlat">Manuel uçuş</button>
+          <button type="button" id="simAutoTour" title="Sanal pilot ile rüzgârsız kampüs turu">Otomatik tur · 60 sn</button>
+        </span>` : ''}
         <button type="button" id="simSound" aria-pressed="false">Sesi aç</button>
         <label class="sim-check sim-vol-wrap">Ses<input id="simVolume" type="range" min="0" max="100" value="100" style="width:72px"><output id="simVolOut">100%</output></label>
         <span id="simStatePill" class="sim-mode-pill" data-state="live">CANLI</span>
@@ -302,6 +325,18 @@ root.innerHTML = `
   <p class="sim-note">Motor KV, batarya seri hücre (S), ESC akım limiti ve pervane ölçülerini girdiğinizde statik itki, yüklü devir, akım ve tam gaz hızları gerçek tork dengesiyle hesaplanır.</p>
   <div class="sim-fields">${fieldInputs(hwPropFields)}</div>
 
+  <details id="simBench"><summary>İtki sehpası kalibrasyonu</summary>
+    <p class="sim-note">Tek motorda ölçülen PWM yüzdesini, yük altındaki paket gerilimini ve akımını, devri ve itkiyi girin. En az üç gaz basamağını fit, ayrı bir basamağı holdout olarak işaretleyin. Sıcaklığı °C, basıncı Pa, itkiyi N cinsinden yazın.</p>
+    <div class="sim-row">
+      <button id="simBenchTemplate">CSV şablonu indir</button>
+      <button id="simBenchImport">CSV veya JSON uygula</button>
+      <input id="simBenchFile" type="file" hidden accept=".csv,.json,text/csv,application/json">
+      <button id="simBenchClear" disabled>Kalibrasyonu kaldır</button>
+    </div>
+    <p class="sim-note" id="simBenchStatus"></p>
+    <p class="sim-status" id="simBenchNotice" role="status"></p>
+  </details>
+
   <details id="simManualOverride"><summary>Gelişmiş: Hesaplanan / Manuel Geçersiz Kılma Değerleri (İtki · Devir · Aerodinamik Katsayılar)</summary>
     <p class="sim-note">Üstteki donanım veya geometri alanları değiştirildiğinde aşağıdaki alanlar otomatik güncellenir; doğrudan buradaki değerleri değiştirirseniz manuel geçersiz kılma etkin olur.</p>
     <div class="sim-fields">${fieldInputs(manualOverrideFields)}</div>
@@ -320,6 +355,27 @@ root.innerHTML = `
 <section class="sim-panel"><details id="simControlsDetails"></details></section>`;
 
 const elements = Object.fromEntries(Array.from(root.querySelectorAll('[id]'), el => [el.id, el]));
+function setPresentationLayout(compact) {
+  document.body.classList.toggle('sim-showcase', compact);
+  elements.simShowAll.textContent = compact ? 'Kokpit ve ayarlar' : 'Sunuma dön';
+}
+if (presentationMode) {
+  setPresentationLayout(true);
+  for (const option of elements.simGraphics.options) {
+    option.title = option.text;
+    option.text = option.value === 'advanced' ? 'Gelişmiş' : 'Basit';
+  }
+  elements.simShowAll.onclick = () => setPresentationLayout(!document.body.classList.contains('sim-showcase'));
+  elements.simShowFull.onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await root.requestFullscreen();
+    } catch { elements.simShowFull.title = 'Tarayıcının tam ekran kısayolunu kullanın'; }
+  };
+  document.addEventListener('fullscreenchange', () => {
+    elements.simShowFull.textContent = document.fullscreenElement ? 'Ekranı küçült' : 'Tam ekran';
+  });
+}
 const show = (id, value) => {
   const el = elements[id];
   if (el && el.textContent !== value) el.textContent = value;
@@ -480,8 +536,12 @@ let reviewRafPrevNow = null;
 let lastReviewRenderKey = '';
 let reviewPendingResetTemporal = false;
 const reviewCamButtons = Array.from(root.querySelectorAll('[data-review-cam]'));
+const tourButtons = Array.from(root.querySelectorAll('[data-campus-view]'));
+let campusView = '';
+let tourFlying = false;
 const syncReviewUiChrome = (rvState) => {
   const inReview = Boolean(rvState?.reviewMode);
+  if (elements.simTour) elements.simTour.hidden = inReview || !sim.getTerrainContext();
   for (const b of reviewCamButtons) b.hidden = !inReview;
   if (elements.simReviewCamControls) elements.simReviewCamControls.hidden = !inReview;
   if (elements.simStatePill) {
@@ -489,6 +549,11 @@ const syncReviewUiChrome = (rvState) => {
     elements.simStatePill.textContent = inReview ? 'KAYIT İNCELEME' : 'CANLI';
   }
   if (inReview && !lastReviewActive) {
+    if (presentationMode) {
+      releaseTourControls();
+      setPresentationLayout(false);
+    }
+    if (campusView) setCamera(camera);
     preReviewLiveCamera = (camera === 'orbit' || camera === 'free') ? 'chase' : camera;
     simClock.pause();
     held.clear();
@@ -631,7 +696,7 @@ try {
 } catch {}
 if (elements.simVsync) elements.simVsync.value = vsyncMode;
 
-let fpsLimitVal = '0';
+let fpsLimitVal = presentationMode ? '60' : '0';
 try {
   const savedFps = localStorage.getItem(fpsLimitKey);
   if (savedFps && VALID_FPS_LIMITS.has(savedFps)) fpsLimitVal = savedFps;
@@ -754,7 +819,7 @@ for (const el of [elements.simOrbitYaw, elements.simOrbitPitch, elements.simOrbi
 const hangarButton = root.querySelector('[data-camera="hangar"]');
 let lastDebriefTime = null, originalTrainingParams = null;
 const audio = new FlightAudio();
-let userMuted = false;
+let userMuted = presentationMode;
 
 function syncSoundButton() {
   elements.simSound.setAttribute('aria-pressed', String(audio.enabled));
@@ -924,7 +989,12 @@ function readProfiles(data) {
     values.aeroMode = params?.aeroMode === 'auto' || params?.aeroMode === 'manual'
       ? params.aeroMode
       : DEFAULT_AIRCRAFT_PARAMS.aeroMode;
+    if (params?.calibrationSummary != null) {
+      values.calibrationSummary = resolvePropulsionCalibration(values, params.calibrationSummary);
+      if (!values.calibrationSummary || values.propulsionMode !== 'hardware') throw Error();
+    }
     const isUntouchedPreviousSuperNova = (
+      !values.calibrationSummary &&
       name === defaultName &&
       (values.surfaceFinish === 'epo_foam' || values.surfaceFinish === 'eps_foam') &&
       Math.abs(values.massKg - 5.5) < 1e-6 &&
@@ -1032,6 +1102,18 @@ function syncFlapUi(hasFlaps) {
 
 function renderDerivedSummary(p) {
   const s = computeAirframeSummary(p);
+  const cal = p.calibrationSummary;
+  elements.simBenchClear.disabled = !cal;
+  show('simBenchStatus', cal
+    ? [
+      PROVENANCE_LABELS_TR[cal.provenance], cal.dataSource,
+      `${cal.fitCount} ayar noktası, ortalama mutlak itki hatası %${cal.fitMaePct}`,
+      `${cal.holdoutCount} bağımsız kontrol noktası, ortalama mutlak itki hatası %${cal.holdoutMaePct}`,
+      `Kontrol RMSE değerleri ${cal.holdoutRmseN} N, ${cal.holdoutRpmRmse} dev/dk, ${cal.holdoutCurrentRmseA} A`,
+      `Ortalama itki sapması ${cal.holdoutBiasN} N (model − ölçüm)`,
+    ].filter(Boolean).join(' · ')
+    : 'Sehpa kalibrasyonu kapalı. Kalibrasyon donanım değiştiğinde kaldırılır.');
+  show('simBenchNotice', '');
   const items = [
     ...(s.payloadMassKg > 0
       ? [['Toplam Kalkış Kütlesi', `${s.effectiveMassKg.toFixed(2)} kg (${Number(p.massKg).toFixed(2)} boş + ${s.payloadMassKg.toFixed(2)} yük)`]]
@@ -1141,7 +1223,7 @@ function loadProfile() {
   elements.simProfile.value = library.selected;
   elements.simDelete.disabled = library.selected === defaultName || isBuiltInSelection(library.selected);
   const p = activeProfile().params;
-  const applied = apply(p);
+  const applied = apply({ calibrationSummary: null, ...p });
   writeFormInputs(applied);
   compare(applied);
   return applied;
@@ -1166,6 +1248,7 @@ function formParams() {
     }
     p[key] = input.valueAsNumber / scale;
   }
+  p.calibrationSummary = resolvePropulsionCalibration(p, live.calibrationSummary);
   return p;
 }
 
@@ -1298,11 +1381,46 @@ elements.simFactory.onclick = () => {
   loadProfile();
   persist('Fabrika değerleri yüklendi.');
 };
-elements.simExport.onclick = () => {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(library, null, 2)], { type: 'application/json' }));
+function downloadProfileFile(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement('a');
-  link.href = url; link.download = 'supernova-profiller.json'; link.click();
+  link.href = url; link.download = name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+elements.simExport.onclick = () => downloadProfileFile('supernova-profiller.json', JSON.stringify(library, null, 2), 'application/json');
+elements.simBenchTemplate.onclick = () => {
+  const cfg = formParams();
+  if (cfg) downloadProfileFile('supernova-itki-sehpasi.csv', benchCsvTemplate(cfg), 'text/csv;charset=utf-8');
+};
+function applyBench(cfg, calibrationSummary) {
+  clearFactoryConfirm();
+  const applied = apply({ ...cfg, propulsionMode: 'hardware', calibrationSummary });
+  writeFormInputs(applied);
+  compare(applied);
+  const note = calibrationSummary ? 'Kalibrasyon uçuşa uygulandı.' : 'Kalibrasyon kaldırıldı.';
+  show('simBenchNotice', note + ' Profilde saklamak için Kaydet / Uygula seçin.');
+}
+elements.simBenchClear.onclick = () => {
+  const cfg = formParams();
+  if (cfg) applyBench(cfg, null);
+};
+elements.simBenchImport.onclick = () => elements.simBenchFile.click();
+elements.simBenchFile.onchange = async () => {
+  const file = elements.simBenchFile.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 1024 * 1024) throw new Error('Dosya 1 MB sınırını aşıyor.');
+    const text = (await file.text()).trim();
+    const cfg = formParams();
+    if (!cfg) throw new Error('Önce profil alanlarını düzeltin.');
+    const dataset = text.startsWith('{') ? parseReferenceJson(text) : parseReferenceCsv(text);
+    const { summary } = preparePropulsionCalibration(cfg, dataset);
+    applyBench(cfg, summary);
+  } catch (err) {
+    show('simBenchNotice', err instanceof SyntaxError ? 'Geçersiz ölçüm JSON dosyası.' : err.message);
+  } finally {
+    elements.simBenchFile.value = '';
+  }
 };
 elements.simImport.onclick = () => { clearFactoryConfirm(); elements.simFile.click(); };
 elements.simFile.onchange = async () => {
@@ -1360,6 +1478,12 @@ loadProfile();
 if (!elements.profileNotice.textContent || needsMigrationPersist) persist(elements.profileNotice.textContent || '');
 
 function setCamera(mode) {
+  if (campusView) {
+    if (campusView === 'D') renderer?.setRteTimeOfDay(elements.simRteTimeOfDay.value);
+    renderer?.setRteCameraPreset('clear');
+    campusView = '';
+    for (const b of tourButtons) b.setAttribute('aria-pressed', 'false');
+  }
   if (mode === 'hangar' && !hangarAvailable(sim.getState())) mode = 'chase';
   camera = mode;
   elements.simHangarHint.hidden = mode !== 'hangar';
@@ -1368,6 +1492,69 @@ function setCamera(mode) {
 }
 elements.simHangarAngle.oninput = () => { if (renderer) renderer.hangarAzimuthDeg = +elements.simHangarAngle.value; };
 for (const b of root.querySelectorAll('[data-camera]')) b.onclick = () => setCamera(b.dataset.camera);
+function showCampusView(preset) {
+  if (tourFlying) returnToPad();
+  if (!presentationMode || !sim.getTerrainContext()) return;
+  if (campusView === 'D' && preset !== 'D') renderer?.setRteTimeOfDay(elements.simRteTimeOfDay.value);
+  if (!renderer?.setRteCameraPreset(preset, { frameCampus: true })) return;
+  campusView = preset;
+  elements.simHangarHint.hidden = true;
+  for (const b of root.querySelectorAll('[data-camera]')) b.setAttribute('aria-pressed', 'false');
+  for (const b of tourButtons) b.setAttribute('aria-pressed', String(b.dataset.campusView === preset));
+  stage.focus({ preventScroll: true });
+}
+for (const b of tourButtons) b.onclick = () => showCampusView(b.dataset.campusView);
+function releaseTourControls() {
+  if (!tourFlying) return;
+  tourFlying = false;
+  elements.simAutoTour.textContent = 'Otomatik tur · 60 sn';
+  elements.simAutoTour.setAttribute('aria-pressed', 'false');
+  elements.simDemoFlight.textContent = 'Manuel uçuş';
+  elements.simDemoFlight.title = 'Serbest uçuşu havada, takip kamerasıyla başlat';
+}
+function returnToPad() {
+  releaseTourControls();
+  elements.simStart.value = 'runway';
+  setCamera('chase');
+  resetFlight();
+}
+function startCampusFlight(automatic) {
+  if (!sim.getTerrainContext()) return;
+  if (tourFlying) {
+    if (automatic) showCampusView('A');
+    else releaseTourControls();
+    stage.focus({ preventScroll: true });
+    return;
+  }
+  if (!virtual()) {
+    elements.simSource.value = 'virtual';
+    configureSource();
+  }
+  autoSwitchedPad = true;
+  if (automatic) {
+    elements.simWind.value = 'calm';
+    elements.simGust.checked = elements.simShear.checked = elements.simThermal.checked = false;
+    windChanged();
+  }
+  elements.simLesson.value = 'free';
+  elements.simStart.value = 'airborne';
+  setCamera('chase');
+  resetFlight();
+  if (automatic) {
+    tourFlying = true;
+    elements.simMode.value = '2';
+    elements.simAutoTour.textContent = 'Turu bitir';
+    elements.simAutoTour.setAttribute('aria-pressed', 'true');
+    elements.simDemoFlight.textContent = 'Kumandayı al';
+    elements.simDemoFlight.title = 'Sanal pilotu kapatıp aynı uçuşa devam et';
+  }
+  stage.focus({ preventScroll: true });
+}
+if (presentationMode) {
+  elements.simDemoFlight.onclick = () => startCampusFlight(false);
+  elements.simAutoTour.onclick = () => startCampusFlight(true);
+  root.querySelector('.sim-panel-controls').addEventListener('input', releaseTourControls, true);
+}
 function stepFlap(dir) {
   if (!sim.getAircraftParams().hasFlaps) return;
   const levels = [0, 0.5, 1.0];
@@ -1393,6 +1580,7 @@ function clearVirtual() {
   syncFlapUi(sim.getAircraftParams().hasFlaps);
 }
 function resetFlight() {
+  releaseTourControls();
   if (displayDebrief.getState().reviewMode) {
     displayDebrief.exitReview();
   }
@@ -1471,7 +1659,7 @@ function resetFlight() {
   });
   lastDisplay = -Infinity;
 }
-elements.simReset.onclick = resetFlight;
+elements.simReset.onclick = () => tourFlying ? showCampusView('A') : resetFlight();
 elements.simStart.onchange = resetFlight;
 elements.simLesson.onchange = resetFlight;
 elements.simYawTrim.oninput = () => show('simYawTrimValue', elements.simYawTrim.value);
@@ -1481,26 +1669,29 @@ try {
   const savedMap = localStorage.getItem(mapKey);
   if (savedMap && Object.hasOwn(AIRFIELD_MAPS, savedMap)) initialMapId = savedMap;
 } catch {}
+if (presentationMode) initialMapId = 'rte_kulliyesi';
 function setMapNotice(msg = '') {
   if (!elements.simMapNotice) return;
   elements.simMapNotice.textContent = msg;
   elements.simMapNotice.hidden = !msg;
 }
 function syncMapAttribution(mapId) {
+  if (presentationMode) {
+    elements.simPlace.textContent = mapId === 'rte_kulliyesi'
+      ? 'Marmara Üniversitesi · RTE Külliyesi' : AIRFIELD_MAPS[mapId]?.label || 'Uçuş sahası';
+  }
   if (!elements.simMapAttribution) return;
   elements.simMapAttribution.hidden = mapId !== 'rte_kulliyesi';
 }
 function syncTerrainContextForMap(mapId, { resetToPad = false } = {}) {
+  if (elements.simTour) elements.simTour.hidden = true;
+  if (campusView) setCamera(camera);
   if (mapId === 'rte_kulliyesi') {
-    if (renderer?.getRteMeta?.()) {
+    const terrain = renderer?.getRtePhysicsDataBundle?.();
+    if (terrain) {
       setMapNotice('');
-      sim.setTerrainContext({
-        mapId: 'rte_kulliyesi',
-        ignoreDefaultBuildings: true,
-        takeoffPad: renderer.getRteTakeoffPad(),
-        getTerrainHeight: (x, z) => renderer.getTerrainHeight(x, z),
-        checkBuildingCollision: (x, y, z, padM) => renderer.checkRteBuildingCollision(x, y, z, padM),
-      });
+      sim.setTerrainContext(createRteTerrainContextFromData(terrain));
+      if (elements.simTour) elements.simTour.hidden = displayDebrief.getState().reviewMode;
       if (resetToPad) resetFlight();
       return true;
     }
@@ -1544,6 +1735,8 @@ const activePadSource = () => {
   return src === 'usb_rc' ? usbRc : src === 'gamepad' ? gamepad : null;
 };
 elements.simArm.onclick = () => {
+  releaseTourControls();
+  if (campusView) setCamera('chase');
   const padSrc = activePadSource();
   if (padSrc) {
     armed = padSrc.toggleArm();
@@ -1568,6 +1761,7 @@ function preferredPadSourceFor(pads) {
   return list.some(p => p.mapping !== 'standard') ? 'usb_rc' : 'gamepad';
 }
 function configureSource() {
+  releaseTourControls();
   clearVirtual();
   const source = elements.simSource.value;
   elements.simVirtual.disabled = source === 'rc';
@@ -1742,18 +1936,21 @@ window.addEventListener('keydown', e => {
   if (e.target === elements.simYawTrim && e.key.startsWith('Arrow')) return;
   const kb = simControls.keyboard;
   const camMap = { [kb.camHangar]: 'hangar', [kb.camLos]: 'los', [kb.camChase]: 'chase', [kb.camFpv]: 'fpv' };
+  if (tourFlying && (isFlightKey(e.code) || [kb.armToggle, kb.flapUp, kb.flapDown].includes(e.code))) releaseTourControls();
   const mode = Object.hasOwn(camMap, e.code) ? camMap[e.code] : '';
   if (mode) { e.preventDefault(); setCamera(mode); }
   else if (elements.simSource.value !== 'rc' && e.code === kb.flapUp && !e.repeat) { e.preventDefault(); stepFlap(1); }
   else if (elements.simSource.value !== 'rc' && e.code === kb.flapDown && !e.repeat) { e.preventDefault(); stepFlap(-1); }
   else if ((virtual() || activePadSource()) && e.code === kb.armToggle && !e.repeat) {
     e.preventDefault();
+    if (campusView) setCamera('chase');
     const padSrc = activePadSource();
     armed = padSrc ? padSrc.toggleArm() : !armed;
     show('simArm', armed ? 'DISARM' : 'ARM');
   } else if (e.code === kb.resetFlight && !e.repeat) {
     e.preventDefault();
-    resetFlight();
+    if (tourFlying) showCampusView('A');
+    else resetFlight();
   } else if (virtual() && isFlightKey(e.code)) {
     e.preventDefault();
     held.add(e.code);
@@ -1816,8 +2013,11 @@ function pollFrameSource() {
   }
   return { source, pitchInverted, motorFactors, yawTrim, padInput, didReset };
 }
-function buildTickInput(frameSource, tickDt) {
+function buildTickInput(frameSource, tickDt, state) {
   const { source, pitchInverted, motorFactors, yawTrim, padInput } = frameSource;
+  if (tourFlying && source === 'virtual') {
+    return { ...campusTourInput(state || sim.getState()), motorFactors };
+  }
   if (source === 'gamepad' || source === 'usb_rc') {
     return { ...padInput, flapPos, modePos: +elements.simMode.value, pitchInverted, motorFactors, yawTrim };
   }
@@ -1895,6 +2095,15 @@ function drawFlightMetrics(s) {
   setTileAlert('simStallPct', s.status.stalled || stallFrac >= 0.85 ? 'crit' : stallFrac >= 0.6 ? 'warn' : '');
 }
 function drawReadouts(s, input) {
+  if (presentationMode) {
+    const seconds = Math.max(0, Math.ceil(CAMPUS_TOUR_SECONDS - s.status.flightTimeS));
+    const label = tourButtons.find(b => b.dataset.campusView === campusView)?.textContent;
+    const loading = elements.simMap.value === 'rte_kulliyesi' && !sim.getTerrainContext();
+    const status = renderer && !renderer.glAvailable ? 'WebGL2 kullanılamıyor' : loading ? 'Kampüs yükleniyor…' : s.status.crashed ? 'Kırım · Uçuşu sıfırla'
+      : tourFlying ? 'Sanal pilot · ' + seconds + ' sn' : label || (s.status.onGround ? 'Yerde' : 'Manuel uçuş');
+    if (elements.simTourStatus.textContent !== status) elements.simTourStatus.textContent = status;
+    if (tourFlying && input) elements.simGaz.value = Math.round(input.throttle * 100);
+  }
   drawFlightMetrics(s);
   show('simCoach', lesson.coach);
   show('simResult', lesson.summary || 'Puan ' + lesson.score + ' / 100');
@@ -1952,13 +2161,19 @@ function drawReadouts(s, input) {
   show('simLink', link);
   controlsUi.updateLiveMeters(gamepad.lastRaw, rcReady() ? packet.ch : null, usbRc.lastRaw);
 }
+function reviewAgl(sample) {
+  if (Number.isFinite(sample.aglM)) return sample.aglM;
+  if (!Number.isFinite(sample.altitudeM)) return NaN;
+  const ground = renderer?.getTerrainHeight?.(sample.eastM ?? 0, -(sample.northM ?? 0));
+  return sample.altitudeM - (Number.isFinite(ground) ? ground : 0);
+}
+
 function buildReviewPresentationSnapshot(sample) {
   const params = sim.getAircraftParams();
   const north = Number.isFinite(sample.northM) ? sample.northM : 0;
   const east = Number.isFinite(sample.eastM) ? sample.eastM : 0;
   const up = Number.isFinite(sample.altitudeM) ? sample.altitudeM : 0;
-  const groundY = renderer?.getTerrainHeight ? renderer.getTerrainHeight(east, -north) : 0;
-  const agl = Number.isFinite(groundY) ? (up - groundY) : up;
+  const agl = reviewAgl(sample);
   const tas = Number.isFinite(sample.tasMs) ? sample.tasMs : 0;
   const throttle = Number.isFinite(sample.throttle) ? sample.throttle : 0;
   return {
@@ -1968,6 +2183,7 @@ function buildReviewPresentationSnapshot(sample) {
       east,
       up,
       agl,
+      altitudeMslM: sample.altitudeMslM,
       webglPos: [east, up, -north],
       rollDeg: Number.isFinite(sample.rollDeg) ? sample.rollDeg : 0,
       pitchDeg: Number.isFinite(sample.pitchDeg) ? sample.pitchDeg : 0,
@@ -1976,30 +2192,31 @@ function buildReviewPresentationSnapshot(sample) {
     velocity: {
       airspeedMs: tas,
       airspeedKmh: tas * 3.6,
-      verticalSpeedMs: 0,
+      verticalSpeedMs: sample.verticalSpeedMs ?? 0,
       aoaDeg: Number.isFinite(sample.aoaDeg) ? sample.aoaDeg : 0,
       gForce: Number.isFinite(sample.nZ) ? sample.nZ : 1,
-      windSpeedMs: 0,
-      windDirDeg: 180,
-      stallProximity: 0,
+      windSpeedMs: sample.windSpeedMs ?? 0,
+      windDirDeg: sample.windDirDeg ?? 180,
+      stallProximity: sample.stallProximity ?? 0,
     },
     surfaces: {
-      propRpm: throttle * 8000,
+      propRpm: sample.propRpm ?? 0,
       throttle,
-      aileron: 0,
-      elevator: 0,
-      rudder: 0,
-      flap: 0,
-      tailLeft: 0,
-      tailRight: 0,
+      leftAileron: sample.leftAileron,
+      rightAileron: sample.rightAileron,
+      leftTaileron: sample.leftTaileron,
+      rightTaileron: sample.rightTaileron,
+      flapPos: sample.flapPos,
     },
     propulsion: {
       packVoltageV: sample.packVoltageV,
       currentA: sample.currentA,
       totalCurrentA: sample.currentA,
-      escCurrentMaxA: null,
-      powerW: null,
-      batteryRemainingPct: null,
+      rotorRpmL: sample.rotorRpmL,
+      rotorRpmR: sample.rotorRpmR,
+      escCurrentMaxA: sample.escCurrentMaxA,
+      powerW: sample.powerW,
+      batteryRemainingPct: sample.batteryRemainingPct,
       escTempMaxC: sample.escTemp,
       motorLayout: params.motorLayout || 'twin_wing',
       motorCount: params.motorCount || 2,
@@ -2014,18 +2231,13 @@ function buildReviewPresentationSnapshot(sample) {
       stallSpeed1gMs: params.stallSpeed1gMs || 11,
     },
     fc: { stateName: 'KAYIT İNCELEME', modeName: 'TEKRAR', armed: false, failsafe: false },
-    status: { onGround: agl <= 0.35, onRunway: agl <= 0.35, crashed: false, stalled: false },
+    status: { onGround: (sample.gearClearanceM ?? (agl - 0.35)) <= 1e-8, onRunway: agl <= 0.35, crashed: false, stalled: false },
   };
 }
 function drawReviewReadouts(sample) {
   show('speed', Number.isFinite(sample.tasMs) ? sample.tasMs.toFixed(1) : '—');
   show('simSpeedKmh', Number.isFinite(sample.tasMs) ? (sample.tasMs * 3.6).toFixed(1) : '—');
-  const northRv = Number.isFinite(sample.northM) ? sample.northM : 0;
-  const eastRv = Number.isFinite(sample.eastM) ? sample.eastM : 0;
-  const gndRv = renderer?.getTerrainHeight ? renderer.getTerrainHeight(eastRv, -northRv) : 0;
-  const altDisplayRv = Number.isFinite(sample.altitudeM)
-    ? (Number.isFinite(gndRv) ? sample.altitudeM - gndRv : sample.altitudeM)
-    : NaN;
+  const altDisplayRv = reviewAgl(sample);
   show('alt', Number.isFinite(altDisplayRv) ? altDisplayRv.toFixed(1) : '—');
   show('heading', Number.isFinite(sample.yawDeg) ? sample.yawDeg.toFixed(1) : '—');
   show('bank', Number.isFinite(sample.rollDeg) ? sample.rollDeg.toFixed(1) : '—');
@@ -2036,9 +2248,16 @@ function drawReviewReadouts(sample) {
   show('simVoltV', Number.isFinite(sample.packVoltageV) ? sample.packVoltageV.toFixed(2) : '—');
   show('simCurrentA', Number.isFinite(sample.currentA) ? sample.currentA.toFixed(1) : '—');
   show('simEscTemp', Number.isFinite(sample.escTemp) ? sample.escTemp.toFixed(1) : '—');
-  for (const id of ['vz', 'simThrustN', 'simRpm', 'windSpeed', 'simPowerW', 'simEscCurrentA', 'simBattPct', 'simStallPct']) {
-    show(id, '—');
-  }
+  const display = (id, value, digits = 1) => show(id, Number.isFinite(value) ? value.toFixed(digits) : '—');
+  display('vz', sample.verticalSpeedMs);
+  display('simThrustN', Number.isFinite(sample.motor1ThrustN) && Number.isFinite(sample.motor2ThrustN)
+    ? sample.motor1ThrustN + sample.motor2ThrustN : null);
+  display('simRpm', sample.propRpm, 0);
+  display('windSpeed', sample.windSpeedMs);
+  display('simPowerW', sample.powerW);
+  display('simEscCurrentA', sample.escCurrentMaxA);
+  display('simBattPct', sample.batteryRemainingPct, 0);
+  display('simStallPct', sample.stallPct, 0);
   for (const [key] of energy) show(key, '—');
   for (const id of ['simBattPct', 'simVoltV', 'simEscTemp', 'simEscCurrentA', 'simStallPct']) {
     setTileAlert(id, '');
@@ -2151,7 +2370,7 @@ function tick(now) {
     for (let i = 0; i < stepInfo.steps; i++) {
       prevSimState = currSimState || s;
       const tickIdx = stepInfo.startTick + i;
-      displayInput = buildTickInput(frameSource, stepInfo.fixedDt);
+      displayInput = buildTickInput(frameSource, stepInfo.fixedDt, s);
       sessionRecorder.recordInput(tickIdx, frameSource.source, displayInput);
       sim.setInput(displayInput);
       sim.step(stepInfo.fixedDt);
@@ -2166,6 +2385,12 @@ function tick(now) {
   if (stepInfo.steps > 0 || frameSource.didReset) {
     renderer.setScenarioObjects(lesson.objects());
   }
+  if (tourFlying && s.status.flightTimeS >= CAMPUS_TOUR_SECONDS) {
+    showCampusView('A');
+    scheduleNextFrame(true);
+    return;
+  }
+  if (tourFlying && s.status.crashed) releaseTourControls();
   const available = hangarAvailable(s);
   hangarButton.disabled = !available;
   if (camera === 'hangar' && !available) setCamera('chase');
@@ -2185,7 +2410,10 @@ function tick(now) {
     const renderState = frameSource.didReset
       ? s
       : interpolateVisualState(prevSimState, s, stepInfo.alpha);
-    renderer.render(renderState, renderDtAcc, { scenarioId: lesson.lesson.id, showStallOverlay: true });
+    renderer.render(renderState, renderDtAcc, {
+      scenarioId: lesson.lesson.id, showStallOverlay: true,
+      closeFollow: presentationMode && document.body.classList.contains('sim-showcase'),
+    });
     audio.update(s, { cameraMode: camera });
     lastRenderAtMs = now;
     renderDtAcc = 0;
@@ -2228,7 +2456,7 @@ function createAndConfigureRenderer(powerPref = gpuPrefVal) {
         return;
       }
     }
-    syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true });
+    if (syncTerrainContextForMap('rte_kulliyesi', { resetToPad: true }) && presentationMode) showCampusView('A');
   });
   r.setOnRteDataError((msg) => {
     if (elements.simMap.value !== 'rte_kulliyesi') return;
@@ -2239,6 +2467,7 @@ function createAndConfigureRenderer(powerPref = gpuPrefVal) {
     setMapNotice(msg);
   });
   show('simGpu', r.glAvailable ? r.gpuName : 'WebGL2 kullanılamıyor');
+  if (presentationMode && !r.glAvailable) setMapNotice('WebGL2 açılamadı. Sunum klasöründeki SuperNova_Ucus.mp4 kaydını kullanabilirsiniz.');
   r.setMap(elements.simMap.value);
   syncMapAttribution(elements.simMap.value);
   syncTerrainContextForMap(elements.simMap.value, { resetToPad: false });

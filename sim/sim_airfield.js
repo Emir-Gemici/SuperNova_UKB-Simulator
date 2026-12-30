@@ -1,3 +1,156 @@
+// Shared by the live renderer, the flight model and headless session replay.
+// RTE map coordinates are in metres, x east, y up and z south.
+function clamp(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+
+/** Optional slope receives the bilinear patch's height derivatives in N/E order. */
+export function sampleRteTerrainHeight(meta, heightsF32, x, z, slope = null) {
+  if (slope) { slope.north = 0; slope.east = 0; }
+  if (!meta || !heightsF32 || !meta.boundsLocalM) return 0.0;
+  const w = Number(meta.gridWidth) | 0;
+  const h = Number(meta.gridHeight) | 0;
+  if (w < 2 || h < 2 || heightsF32.length < w * h) return 0.0;
+  const xMin = Number(meta.boundsLocalM.xMin);
+  const xMax = Number(meta.boundsLocalM.xMax);
+  const zMin = Number(meta.boundsLocalM.zMin);
+  const zMax = Number(meta.boundsLocalM.zMax);
+  const u = clamp(((Number(x) || 0) - xMin) / Math.max(xMax - xMin, 1e-9) * (w - 1), 0, w - 1);
+  const v = clamp(((Number(z) || 0) - zMin) / Math.max(zMax - zMin, 1e-9) * (h - 1), 0, h - 1);
+  const x0 = Math.min(Math.floor(u), w - 2), y0 = Math.min(Math.floor(v), h - 2);
+  const x1 = x0 + 1, y1 = y0 + 1;
+  const fx = u - x0, fy = v - y0;
+  const q00 = heightsF32[y0 * w + x0];
+  const q10 = heightsF32[y0 * w + x1];
+  const q01 = heightsF32[y1 * w + x0];
+  const q11 = heightsF32[y1 * w + x1];
+  if (slope) {
+    if (x >= xMin && x <= xMax && xMax > xMin) {
+      slope.east = ((q10 - q00) * (1 - fy) + (q11 - q01) * fy) * (w - 1) / (xMax - xMin);
+    }
+    if (z >= zMin && z <= zMax && zMax > zMin) {
+      slope.north = -((q01 - q00) * (1 - fx) + (q11 - q10) * fx) * (h - 1) / (zMax - zMin);
+    }
+  }
+  return (q00 * (1 - fx) + q10 * fx) * (1 - fy) + (q01 * (1 - fx) + q11 * fx) * fy;
+}
+
+function pointInRing2dJs(px, pz, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0], zi = ring[i][1];
+    const xj = ring[j][0], zj = ring[j][1];
+    if (((zi > pz) !== (zj > pz)) && (px < (xj - xi) * (pz - zi) / (zj - zi) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointToSegDistSq2dJs(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax, dz = bz - az;
+  const l2 = dx * dx + dz * dz;
+  if (l2 <= 1e-12) {
+    const ex = px - ax, ez = pz - az;
+    return ex * ex + ez * ez;
+  }
+  const t = clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1);
+  const ex = px - (ax + t * dx), ez = pz - (az + t * dz);
+  return ex * ex + ez * ez;
+}
+
+function pointWithinRingEdge2dJs(px, pz, ring, padM) {
+  if (!ring || ring.length < 2 || padM <= 0) return false;
+  const padSq = padM * padM;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    if (pointToSegDistSq2dJs(px, pz, ring[j][0], ring[j][1], ring[i][0], ring[i][1]) <= padSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// boundsOnly is a conservative broad phase. A wing may reach a roof ridge
+// even if the centre of the aircraft is over the eaves or an inner courtyard.
+export function checkRtePointCollision(colliders, x, y, z, padM = 0, boundsOnly = false) {
+  if (!colliders || !colliders.grid || !colliders.buildings) return null;
+  const cs = Number(colliders.cellSizeM) || 32.0;
+  const queryPad = Math.max(0, padM) + 2.1;
+  const cx0 = Math.floor((x - queryPad) / cs);
+  const cx1 = Math.floor((x + queryPad) / cs);
+  const cz0 = Math.floor((z - queryPad) / cs);
+  const cz1 = Math.floor((z + queryPad) / cs);
+  for (let cz = cz0; cz <= cz1; cz++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const cand = colliders.grid[`${cx},${cz}`];
+      if (!cand) continue;
+      for (let k = 0; k < cand.length; k++) {
+        const b = colliders.buildings[cand[k]];
+        if (!b) continue;
+        let topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
+        const eaveOut = Number(b.eaveOutsetM) || 0;
+        if (boundsOnly) {
+          const p = padM + Math.max(0, eaveOut);
+          if (x < b.minX - p || x > b.maxX + p || z < b.minZ - p || z > b.maxZ + p) continue;
+          if (b.gable) topY = Math.max(topY, b.gable.ridgeY, b.gable.eaveY);
+          if (y > topY + padM || y < b.skirtY - padM) continue;
+          return b;
+        }
+        if (b.gable && Number.isFinite(b.gable.eaveY) && Number.isFinite(b.gable.ridgeY)) {
+          const g = b.gable;
+          const dRidge = Math.abs((x - g.cx) * g.vx + (z - g.cz) * g.vz);
+          const tSlope = Math.min(1.0, dRidge / Math.max(Number(g.halfV) || 0.1, 0.1));
+          topY = g.ridgeY - tSlope * (g.ridgeY - g.eaveY);
+        }
+        if (y > topY + padM || y < b.skirtY) continue;
+        const inEaveBand = eaveOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) &&
+          y >= b.eaveMinY - padM && y <= b.eaveMaxY + padM;
+        const horizPad = inEaveBand ? (padM + eaveOut) : padM;
+        if (x < b.minX - horizPad || x > b.maxX + horizPad || z < b.minZ - horizPad || z > b.maxZ + horizPad) continue;
+
+        const insideOuter = pointInRing2dJs(x, z, b.outer);
+        let inHoleDeep = false;
+        if (insideOuter) {
+          const inners = b.inners || [];
+          for (let h = 0; h < inners.length; h++) {
+            if (pointInRing2dJs(x, z, inners[h])) {
+              if (!pointWithinRingEdge2dJs(x, z, inners[h], horizPad)) {
+                inHoleDeep = true;
+              }
+              break;
+            }
+          }
+          if (!inHoleDeep) return b;
+        } else if (pointWithinRingEdge2dJs(x, z, b.outer, horizPad)) {
+          return b;
+        }
+      }
+    }
+  }
+
+  // Solid cylindrical obstacle colliders (mosque domes/minarets, gate canopies, main-campus trees)
+  if (colliders.obstacleGrid && Array.isArray(colliders.obstacles)) {
+    const ocx0 = Math.floor((x - padM) / cs);
+    const ocx1 = Math.floor((x + padM) / cs);
+    const ocz0 = Math.floor((z - padM) / cs);
+    const ocz1 = Math.floor((z + padM) / cs);
+    for (let cz = ocz0; cz <= ocz1; cz++) {
+      for (let cx = ocx0; cx <= ocx1; cx++) {
+        const ocand = colliders.obstacleGrid[`${cx},${cz}`];
+        if (!ocand) continue;
+        for (let k = 0; k < ocand.length; k++) {
+          const obs = colliders.obstacles[ocand[k]];
+          if (!obs) continue;
+          if (y < obs.minY - padM || y > obs.maxY + padM) continue;
+          const rr = (Number(obs.radiusM) || 0) + padM;
+          if (Math.hypot(x - obs.x, z - obs.z) <= rr) return obs;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 // Coordinates are metres in north/east/down order for both drawing and contact.
 function building(id, east, floors, glass) {
   const north = 40, height = floors * 4;

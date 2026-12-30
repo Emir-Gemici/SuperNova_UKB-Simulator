@@ -263,7 +263,9 @@ class TestCivilEntrypointAndDistribution(unittest.TestCase):
             self.assertTrue(res1["ok"])
             self.assertEqual(res1["archiveSha256"], res2["archiveSha256"])
             self.assertEqual(res1["treeSha256"], res2["treeSha256"])
-            self.assertEqual(res1["fileCount"], 25)
+            self.assertEqual(res1["fileCount"], 26)
+            with zipfile.ZipFile(zip1) as archive:
+                self.assertIn("sim/sim_calibration.js", archive.namelist())
 
             ver = civil_dist.verify_civil_archive(zip1)
             self.assertTrue(ver["ok"], f"Civil archive verification failed: {ver}")

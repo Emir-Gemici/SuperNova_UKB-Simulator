@@ -40,7 +40,7 @@ Aygıtsız sivil kipte (`data-sim-mode="sim-only"`, `data-sim-scope="civil"`) ya
 - **Firmware kaynakları ve derleme çıktıları:** `plainFlightController/` kaynak ağacı ve `build/` altındaki `.bin`, `.elf`, `.map`, `flash_args`, `partitions.csv` dosyaları sivil simülasyon arşivine **kesinlikle dahil edilmez**.
 - **Gerçek UKB / GCS arayüzleri:** `imu_web.py`, `ukb_config.py`, `sim/ukb_rc_ui.js`, `imu_viewer.py` ve `read_imu.py` sivil dağıtım arşivinin dışındadır.
 - **Geliştirici ve test dosyaları:** `tests/`, `docs/`, `tools/`, `tmp/`, `sim/*.test.mjs`, `HANDOFF.md`, `TEST_INFRA.md` sivil dağıtım arşivine alınmaz.
-- **Harici büyük RTE Külliyesi harita verileri (`maps/rte_kulliyesi/`):** Arşivin küçük, deterministik (`25` dosya) ve ek Python bağımlılığı (`numpy`/`pillow`/`scipy`) olmadan çalışır kalması için `maps/rte_kulliyesi/` ikili/görüntü dosyaları mühürlü arşive **bilinçli olarak dahil edilmez**. Gömülü `4` harita (`classic`, `modern`, `marmara_kulliye`, `valley`) arşiv içinden kutudan çıktığı gibi çalışır; yerel üretim komutları (`python scripts/fetch_rte_kulliyesi.py`, `python scripts/build_rte_campus.py`, `python scripts/build_rte_details.py`) çalıştırılmadan `rte_kulliyesi` seçilirse simülatör uyarı verip güvenle `modern` haritada kalır.
+- **Harici büyük RTE Külliyesi harita verileri (`maps/rte_kulliyesi/`):** Arşivin küçük, deterministik (`26` dosya) ve ek Python bağımlılığı (`numpy`/`pillow`/`scipy`) olmadan çalışır kalması için `maps/rte_kulliyesi/` ikili/görüntü dosyaları mühürlü arşive **bilinçli olarak dahil edilmez**. Gömülü `4` harita (`classic`, `modern`, `marmara_kulliye`, `valley`) arşiv içinden kutudan çıktığı gibi çalışır; yerel üretim komutları (`python scripts/fetch_rte_kulliyesi.py`, `python scripts/build_rte_campus.py`, `python scripts/build_rte_details.py`) çalıştırılmadan `rte_kulliyesi` seçilirse simülatör uyarı verip güvenle `modern` haritada kalır.
 
 ---
 
@@ -56,15 +56,24 @@ Aygıtsız sivil kipte (`data-sim-mode="sim-only"`, `data-sim-scope="civil"`) ya
 | **CPU SwiftShader · `simple`** *(düşük donanım önerisi)* | `p50≥20`, `max≤300 ms`, `|Δt|≤300 ms`, `p95_in≤120 ms` | `38.50 / 44.82` | `37.53 / 66.7 ms` | `+3.57 ms` (`60.07 Hz`) | `14.60 / 30.76 ms` | **GEÇTİ** |
 | **Düşük Güçlü iGPU Dizüstü / Mobil Tarayıcı** | `simple` üzerinde `p50≥30`, `max≤80 ms`, `glErr=0` | — | — | — | — | **AÇIK** (ayrı cihazda ölçülmedi) |
 
-### Ek: `rte_kulliyesi` `1920×1080` Yerel Veri Kıyaslaması (F6, RTX 5080 D3D11, VSync)
+### RTE Külliyesi yerel veri kıyaslaması
 
-| Kip / Kamera | FPS (`mean / p50`) | `p95 / max` Kare | Draw Call | Üçgen | Görünür Chunk (`LOD 0/1/2`) | Durum |
-|---|---|---|---|---|---|---|
-| **RTX 5080 · `advanced` · CamA (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `223` | `766,710` | `127` (`2 / 38 / 87`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
-| **RTX 5080 · `advanced` · CamB (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `170` | `756,717` | `90` (`7 / 31 / 52`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
-| **RTX 5080 · `simple` · CamA (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `195` | `625,321` | `127` (`0 / 19 / 108`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
-| **RTX 5080 · `simple` · CamB (`noon`)** | `60.00 / 59.88` | `16.8 / 16.8 ms` | `142` | `604,172` | `90` (`2 / 17 / 71`) | **GEÇTİ** (`0` hata, `0` dış ağ) |
-| **Düşük Güçlü iGPU · `simple`** | — | — | — | — | — | **AÇIK (ölçülmedi)** |
+30 Aralık 2026 ölçümünde Chromium 159, ANGLE D3D11, GeForce RTX 5080 Laptop GPU ve 1920×1080 çözünürlük kullanıldı. Karşılaştırma aynı `rte-data-1` verisiyle geliştirme deposundaki `f885174` sürümüne göre yapıldı. Her satır 30 ısınma karesinden sonra 120 kareyi kapsar. Sabit A genel bakış, B fakülte, C kalkış alanıdır. Hareketli kamerada B konumunun doğu bileşeni ±60 m değişir.
+
+| Grafik ve görünüm | İlk üçgen/kare | Son üçgen/kare | Son çizim çağrısı/kare | FPS | Kare süresi p95 |
+|---|---:|---:|---:|---:|---:|
+| Gelişmiş A | 794.754 | 387.346 | 278 | 60,00 | 16,7 ms |
+| Gelişmiş B | 748.256 | 301.088 | 189 | 60,00 | 16,7 ms |
+| Gelişmiş C | 739.260 | 295.120 | 208 | 60,00 | 16,8 ms |
+| Gelişmiş hareketli | 887.726 | 441.558 | 265,5 | 60,01 | 16,7 ms |
+| Basit A | 656.825 | 283.465 | 237 | 60,00 | 16,7 ms |
+| Basit B | 624.571 | 214.695 | 153 | 60,00 | 16,8 ms |
+| Basit C | 626.625 | 216.545 | 175 | 60,00 | 16,8 ms |
+| Basit hareketli | 629.341 | 223.084 | 153,3 | 60,01 | 16,7 ms |
+
+WebGL tampon nesnesi sayısı 2.185’ten 809’a indi. Bu sayım bellek boyutunu ölçmez. VSync her iki sürümde yaklaşık 60 FPS verdi. Hareketli kamerada görünür örnek listesinin güncellenmesi kare başına ortalama 13,6 kB veri aktardı. Sabit kamerada ısınma sonrasında bu aktarım sıfırdı. Sekiz ölçümde de WebGL hatası, bağlam kaybı ve harici ağ isteği görülmedi.
+
+Harita için donanım hızlandırmalı WebGL2 önerilir. Düşük güçlü tümleşik GPU ve mobil cihazdaki performans açık kalıyor. Yukarıdaki gömülü harita sonuçları kampüs için geçerli değildir. Yeniden ölçmek için geliştirme deposunda yerel harita, Playwright ve Chromium ile `python tests/bench_graphics.py --frames 120 --output tmp/rte-final.json` çalıştırın. Sunumdaki yakın kadraj ve canlı sanal pilot ayrı test edilir.
 
 ---
 

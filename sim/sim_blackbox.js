@@ -20,18 +20,31 @@ export class FlightRecorder {
     const isEvent = (status.crashed && this.event?.kind !== 'crash') ||
       (contact && this.event?.contactTime !== contact.timestampS);
     if (!isEvent && t + 1e-8 < this.nextSampleTime) return;
-    const agl = Math.max(0, pose.up || 0);
-    const air = computeIsaAtmosphere((params.fieldElevationM || 0) + agl, (params.airTempC ?? 15) - 0.0065 * agl);
+    // Use the same local air as the pilot-mode force model. Older and
+    // standard states keep the ISA instrument model, including negative up.
+    const up = pose.up || 0;
+    const rt = 287.058 * (s.aero?.airTempC + 273.15);
+    const air = s.realism?.mode === 'pilot' && Number.isFinite(rt) && s.aero?.airDensityKgM3 > 0
+      ? { pressurePa: s.aero.airDensityKgM3 * rt, speedOfSoundMs: Math.sqrt(1.4 * rt) }
+      : computeIsaAtmosphere((params.fieldElevationM || 0) + up, (params.airTempC ?? 15) - 0.0065 * up);
     const mach = velocity.airspeedMs / air.speedOfSoundMs;
     const impactPressure = air.pressurePa * Math.expm1(3.5 * Math.log1p(0.2 * mach ** 2));
     const casMs = 340.294 * Math.sqrt(5 * Math.expm1(Math.log1p(impactPressure / 101325) / 3.5));
     this.rows[this.next] = {
       timeS: t,
       northM: pose.north ?? 0, eastM: pose.east ?? 0, altitudeM: pose.up,
+      altitudeMslM: pose.altitudeMslM, aglM: pose.agl,
+      airDensityKgM3: s.aero?.airDensityKgM3, dynamicPressurePa: s.aero?.dynamicPressurePa,
+      airTempC: s.aero?.airTempC, verticalSpeedMs: velocity.verticalSpeedMs,
+      windSpeedMs: velocity.windSpeedMs, stallProximity: velocity.stallProximity, gearClearanceM: status.gearClearanceM,
+      stallPct: 100 * Math.max(s.aero?.leftStallFrac ?? 0, s.aero?.rightStallFrac ?? 0),
+      windDirDeg: velocity.windDirDeg,
       rollDeg: pose.rollDeg, pitchDeg: pose.pitchDeg, yawDeg: pose.yawDeg ?? 0,
       tasMs: velocity.airspeedMs, casMs, aoaDeg: velocity.aoaDeg, nZ: velocity.gForce,
       contactSinkMs: isEvent ? contact?.verticalSpeedMs ?? status.impact?.verticalSpeedMs ?? null : null,
       currentA: propulsion.currentA, packVoltageV: propulsion.packVoltageV, voltageV: propulsion.packVoltageV,
+      rotorRpmL: propulsion.rotorRpmL, rotorRpmR: propulsion.rotorRpmR, powerW: propulsion.powerW,
+      escCurrentMaxA: propulsion.escCurrentMaxA, batteryRemainingPct: propulsion.batteryRemainingPct,
       escTemp: propulsion.escTempMaxC, ...surfaces,
     };
     this.next = (this.next + 1) % this.rows.length;

@@ -2,6 +2,7 @@
 // Pure zero-DOM ESM module; strictly v2.0; zero external URLs.
 
 import { VTailFlightSim } from './sim_physics.js';
+import { checkRtePointCollision, sampleRteTerrainHeight } from './sim_airfield.js';
 import { computeAirframeSummary } from './sim_airframe_calc.js';
 import { FlightLesson } from './sim_scenarios.js';
 import { FIXED_PHYSICS_DT, FIXED_PHYSICS_HZ } from './sim_clock.js';
@@ -161,108 +162,19 @@ export function computeRtePhysicsDataSha256({ dataVersion = 'rte-data-1', meta, 
   return computeSha256Hex(`${dataVersion}\0${hmHash}\0${colHash}\0${metaHash}`);
 }
 
-function _pointInRing2d(px, pz, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const xi = ring[i][0], zi = ring[i][1];
-    const xj = ring[j][0], zj = ring[j][1];
-    if (((zi > pz) !== (zj > pz)) && (px < (xj - xi) * (pz - zi) / (zj - zi) + xi)) inside = !inside;
-  }
-  return inside;
-}
-
-function _pointWithinRingEdge2d(px, pz, ring, padM) {
-  if (!ring || ring.length < 2 || padM <= 0) return false;
-  const padSq = padM * padM;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const ax = ring[j][0], az = ring[j][1], bx = ring[i][0], bz = ring[i][1];
-    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
-    const t = l2 > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
-    const ex = px - (ax + t * dx), ez = pz - (az + t * dz);
-    if (ex * ex + ez * ez <= padSq) return true;
-  }
-  return false;
-}
-
 export function createRteTerrainContextFromData({ meta, heights, colliders, takeoffPad = null }) {
   const f32 = heights instanceof Float32Array
     ? heights
     : new Float32Array(
       heights instanceof ArrayBuffer ? heights : heights.buffer.slice(heights.byteOffset, heights.byteOffset + heights.byteLength)
     );
-  const w = Number(meta.gridWidth) | 0;
-  const h = Number(meta.gridHeight) | 0;
-  const xMin = Number(meta.boundsLocalM.xMin), xMax = Number(meta.boundsLocalM.xMax);
-  const zMin = Number(meta.boundsLocalM.zMin), zMax = Number(meta.boundsLocalM.zMax);
-  const getTerrainHeight = (x, z) => {
-    if (w < 2 || h < 2 || f32.length < w * h) return 0;
-    const u = Math.max(0, Math.min(w - 1, ((Number(x) || 0) - xMin) / Math.max(xMax - xMin, 1e-9) * (w - 1)));
-    const v = Math.max(0, Math.min(h - 1, ((Number(z) || 0) - zMin) / Math.max(zMax - zMin, 1e-9) * (h - 1)));
-    const x0 = Math.floor(u), y0 = Math.floor(v);
-    const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
-    const fx = u - x0, fy = v - y0;
-    return (f32[y0 * w + x0] * (1 - fx) + f32[y0 * w + x1] * fx) * (1 - fy) +
-           (f32[y1 * w + x0] * (1 - fx) + f32[y1 * w + x1] * fx) * fy;
+  return {
+    mapId: 'rte_kulliyesi', ignoreDefaultBuildings: true, takeoffPad,
+    originElevM: meta.originElevM,
+    getTerrainHeight: (x, z, slope) => sampleRteTerrainHeight(meta, f32, x, z, slope),
+    mayHitStructure: (x, y, z, radius) => !!checkRtePointCollision(colliders, x, y, z, radius, true),
+    checkBuildingCollision: (x, y, z, padM) => checkRtePointCollision(colliders, x, y, z, padM),
   };
-  const checkBuildingCollision = (x, y, z, padM = 0) => {
-    if (!colliders || !colliders.grid || !colliders.buildings) return null;
-    const cs = Number(colliders.cellSizeM) || 32.0;
-    const qPad = Math.max(0, padM) + 2.1;
-    const seen = new Set();
-    for (let cz = Math.floor((z - qPad) / cs); cz <= Math.floor((z + qPad) / cs); cz++) {
-      for (let cx = Math.floor((x - qPad) / cs); cx <= Math.floor((x + qPad) / cs); cx++) {
-        const cand = colliders.grid[`${cx},${cz}`];
-        if (!cand) continue;
-        for (let k = 0; k < cand.length; k++) {
-          const bi = cand[k];
-          if (seen.has(bi)) continue;
-          seen.add(bi);
-          const b = colliders.buildings[bi];
-          if (!b) continue;
-          let topY = Number.isFinite(b.visualTopY) ? b.visualTopY : Math.max(b.roofY, Number.isFinite(b.deckY) ? b.deckY : b.roofY);
-          if (b.gable && Number.isFinite(b.gable.eaveY) && Number.isFinite(b.gable.ridgeY)) {
-            const g = b.gable;
-            const dRidge = Math.abs((x - g.cx) * g.vx + (z - g.cz) * g.vz);
-            const tSlope = Math.min(1.0, dRidge / Math.max(Number(g.halfV) || 0.1, 0.1));
-            topY = g.ridgeY - tSlope * (g.ridgeY - g.eaveY);
-          }
-          if (y > topY + padM || y < b.skirtY) continue;
-          const eOut = Number(b.eaveOutsetM) || 0;
-          const inEave = eOut > 0 && Number.isFinite(b.eaveMinY) && Number.isFinite(b.eaveMaxY) && y >= b.eaveMinY - padM && y <= b.eaveMaxY + padM;
-          const hPad = inEave ? (padM + eOut) : padM;
-          if (x < b.minX - hPad || x > b.maxX + hPad || z < b.minZ - hPad || z > b.maxZ + hPad) continue;
-          if (_pointInRing2d(x, z, b.outer)) {
-            let holeDeep = false;
-            for (const hr of (b.inners || [])) {
-              if (_pointInRing2d(x, z, hr)) { if (!_pointWithinRingEdge2d(x, z, hr, hPad)) holeDeep = true; break; }
-            }
-            if (!holeDeep) return b;
-          } else if (_pointWithinRingEdge2d(x, z, b.outer, hPad)) {
-            return b;
-          }
-        }
-      }
-    }
-    if (colliders.obstacleGrid && Array.isArray(colliders.obstacles)) {
-      const seenObs = new Set();
-      for (let cz = Math.floor((z - padM) / cs); cz <= Math.floor((z + padM) / cs); cz++) {
-        for (let cx = Math.floor((x - padM) / cs); cx <= Math.floor((x + padM) / cs); cx++) {
-          const oc = colliders.obstacleGrid[`${cx},${cz}`];
-          if (!oc) continue;
-          for (let k = 0; k < oc.length; k++) {
-            const oi = oc[k];
-            if (seenObs.has(oi)) continue;
-            seenObs.add(oi);
-            const o = colliders.obstacles[oi];
-            if (!o || y < o.minY - padM || y > o.maxY + padM) continue;
-            if (Math.hypot(x - o.x, z - o.z) <= (Number(o.radiusM) || 0) + padM) return o;
-          }
-        }
-      }
-    }
-    return null;
-  };
-  return { mapId: 'rte_kulliyesi', ignoreDefaultBuildings: true, takeoffPad, getTerrainHeight, checkBuildingCollision };
 }
 
 export const DETERMINISM_BOUNDARY = Object.freeze({
@@ -480,6 +392,10 @@ function lerpAngleDeg180(a, b, t) {
 const PLAYBACK_VALUE_FIELDS = Object.freeze([
   'northM', 'eastM', 'altitudeM', 'rollDeg', 'pitchDeg', 'yawDeg',
   'tasMs', 'casMs', 'aoaDeg', 'nZ', 'packVoltageV', 'currentA', 'escTemp', 'throttle',
+  'altitudeMslM', 'aglM', 'airDensityKgM3', 'dynamicPressurePa', 'airTempC', 'verticalSpeedMs',
+  'leftAileron', 'rightAileron', 'leftTaileron', 'rightTaileron', 'uRoll', 'uElev', 'uRud', 'flapPos',
+  'motor1ThrustN', 'motor2ThrustN', 'propRpm', 'rotorRpmL', 'rotorRpmR', 'powerW',
+  'escCurrentMaxA', 'batteryRemainingPct', 'windSpeedMs', 'windDirDeg', 'stallProximity', 'stallPct', 'gearClearanceM',
 ]);
 
 export function createPlaybackTrack(rawOrParsed) {
@@ -490,23 +406,10 @@ export function createPlaybackTrack(rawOrParsed) {
   const frames = [];
   for (const row of parsed.samples) {
     if (!row || typeof row !== 'object' || !Number.isFinite(row.timeS)) continue;
-    frames.push({
-      timeS: row.timeS,
-      northM: Number.isFinite(row.northM) ? row.northM : null,
-      eastM: Number.isFinite(row.eastM) ? row.eastM : null,
-      altitudeM: Number.isFinite(row.altitudeM) ? row.altitudeM : null,
-      rollDeg: Number.isFinite(row.rollDeg) ? row.rollDeg : null,
-      pitchDeg: Number.isFinite(row.pitchDeg) ? row.pitchDeg : null,
-      yawDeg: Number.isFinite(row.yawDeg) ? row.yawDeg : null,
-      tasMs: Number.isFinite(row.tasMs) ? row.tasMs : null,
-      casMs: Number.isFinite(row.casMs) ? row.casMs : null,
-      aoaDeg: Number.isFinite(row.aoaDeg) ? row.aoaDeg : null,
-      nZ: Number.isFinite(row.nZ) ? row.nZ : null,
-      packVoltageV: Number.isFinite(row.packVoltageV) ? row.packVoltageV : (Number.isFinite(row.voltageV) ? row.voltageV : null),
-      currentA: Number.isFinite(row.currentA) ? row.currentA : null,
-      escTemp: Number.isFinite(row.escTemp) ? row.escTemp : null,
-      throttle: Number.isFinite(row.throttle) ? row.throttle : null,
-    });
+    const frame = { timeS: row.timeS };
+    for (const key of PLAYBACK_VALUE_FIELDS) frame[key] = Number.isFinite(row[key]) ? row[key] : null;
+    if (frame.packVoltageV === null && Number.isFinite(row.voltageV)) frame.packVoltageV = row.voltageV;
+    frames.push(frame);
   }
   frames.sort((a, b) => a.timeS - b.timeS);
 
@@ -576,26 +479,13 @@ export function samplePlaybackAt(track, timeS) {
   if (!(span > 1e-12)) return decorateExact(a, 'measured');
   const alpha = Math.max(0, Math.min(1, (timeS - a.timeS) / span));
 
-  const out = {
-    timeS,
-    northM: lerpNum(a.northM, b.northM, alpha),
-    eastM: lerpNum(a.eastM, b.eastM, alpha),
-    altitudeM: lerpNum(a.altitudeM, b.altitudeM, alpha),
-    rollDeg: lerpAngleDeg180(a.rollDeg, b.rollDeg, alpha),
-    pitchDeg: lerpNum(a.pitchDeg, b.pitchDeg, alpha),
-    yawDeg: lerpAngleDeg360(a.yawDeg, b.yawDeg, alpha),
-    tasMs: lerpNum(a.tasMs, b.tasMs, alpha),
-    casMs: lerpNum(a.casMs, b.casMs, alpha),
-    aoaDeg: lerpNum(a.aoaDeg, b.aoaDeg, alpha),
-    nZ: lerpNum(a.nZ, b.nZ, alpha),
-    packVoltageV: lerpNum(a.packVoltageV, b.packVoltageV, alpha),
-    currentA: lerpNum(a.currentA, b.currentA, alpha),
-    escTemp: lerpNum(a.escTemp, b.escTemp, alpha),
-    throttle: lerpNum(a.throttle, b.throttle, alpha),
-  };
+  const out = { timeS };
   const interpolatedFields = [];
   const missingFields = [];
   for (const k of PLAYBACK_VALUE_FIELDS) {
+    const interpolate = k === 'rollDeg' ? lerpAngleDeg180
+      : (k === 'yawDeg' || k === 'windDirDeg') ? lerpAngleDeg360 : lerpNum;
+    out[k] = interpolate(a[k], b[k], alpha);
     if (out[k] === null) missingFields.push(k);
     else interpolatedFields.push(k);
   }

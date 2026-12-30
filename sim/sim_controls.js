@@ -185,6 +185,23 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+// A virtual pilot for the offline campus demonstration only. The reference
+// altitude is relative to the map origin. Feed these sticks through the regular
+// simulator input path so the flight dynamics and the session log stay active.
+export const CAMPUS_TOUR_SECONDS = 60;
+export function campusTourInput({ pose, velocity, status }) {
+  const bankIn = clamp((status.flightTimeS - 0.8) / 3, 0, 1);
+  const bank = -31 * bankIn - 0.55 * pose.rollDeg;
+  const pitch = 4 + 0.36 * (83 - pose.up) - 1.1 * velocity.verticalSpeedMs - 0.45 * pose.pitchDeg;
+  return {
+    roll: clamp(bank / 55, -0.75, 0),
+    pitch: clamp(-pitch / 55, -0.42, 0.18),
+    throttle: clamp(0.56 + (25 - velocity.airspeedMs) * 0.014, 0, 1),
+    yaw: 0, brake: 0, flapPos: 0, modePos: 2, armedSwitch: !status.crashed,
+    pitchInverted: false, failsafe: false, lostComms: false, yawTrim: 0,
+  };
+}
+
 export function cloneDefaultControls() {
   return structuredClone(DEFAULT_SIM_CONTROLS);
 }

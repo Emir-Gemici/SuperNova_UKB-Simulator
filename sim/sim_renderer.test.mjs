@@ -14,6 +14,8 @@ import {
   computeCameraDepthProfile,
   extractFrustumPlanes,
   aabbIntersectsFrustum,
+  transformedBoxVisible,
+  buildRteTerrainIndices,
   sampleRteTerrainHeight,
   checkRtePointCollision,
   RTE_VERTEX_SHADER_SRC,
@@ -473,6 +475,16 @@ test('T5: Chase damping, ground clamping, teleport snap, and FPV camera alignmen
   // Frame-rate invariance (4 steps at 60Hz vs 8 steps at 120Hz)
   const startState = makeSampleSimState({ pose: { webglPos: [0, 50, 0], forward: [0, 0, -1], right: [1, 0, 0], upVec: [0, 1, 0] } });
   const movedState = makeSampleSimState({ pose: { webglPos: [0, 52, -4], forward: [0, 0, -1], right: [1, 0, 0], upVec: [0, 1, 0] } });
+  const closeUp = (state, previous, dt) =>
+    computeCameraPose(CAMERA_MODES.CHASE, state, previous, dt, null, 1.4, 20, null, null, true);
+  const prior = closeUp(startState, null, 1 / 60);
+  const at30 = closeUp(movedState, prior, 1 / 30);
+  const at144 = closeUp(movedState, prior, 1 / 144);
+  assert.deepEqual(at30.eye, at144.eye);
+  assert.deepEqual(at30.target, at144.target);
+  assert.equal(at30.fovDeg, 48);
+  assert.equal(at30.distanceM, prior.distanceM);
+  assert.equal(chaseGround.fovDeg, 60);
   let cam60 = computeCameraPose(CAMERA_MODES.CHASE, startState, null, 1 / 60);
   for (let i = 0; i < 4; i++) cam60 = computeCameraPose(CAMERA_MODES.CHASE, movedState, cam60, 1 / 60);
 
@@ -1588,6 +1600,18 @@ test('T20: 02 Shadow 4-cascade CSM splits, texel snapping, SHADOWS_ENABLED toggl
     camTarget: [eps, 2, -10],
   });
   assert.equal(csmB.texelWorld[3], csmA.texelWorld[3]);
+  const cached = csmA.lightViewProjFlat.slice();
+  const texels = csmA.texelWorld.slice();
+  const updated = { ...baseArgs, fovRad: 0.6, camEye: [10, 4, 16] };
+  const reference = computeCsmCascadeMatrices(updated);
+  computeCsmCascadeMatrices({
+    ...updated, cascades: [0, 2], outLightViewProjFlat: cached, outTexelWorld: texels,
+  });
+  for (let c = 0; c < 4; c++) {
+    const expected = c % 2 === 0 ? reference : csmA;
+    assert.equal(texels[c], expected.texelWorld[c]);
+    assert.deepEqual(cached.slice(c * 16, c * 16 + 16), expected.lightViewProjFlat.slice(c * 16, c * 16 + 16));
+  }
 
   // 3) CSM-capable mock WebGL2 canvas verifying TEXTURE_2D_ARRAY, 4 layers attached, toggle & classic invariance
   const canvas = makeMockWebGL2Canvas(1280, 720);
@@ -3064,6 +3088,13 @@ test('T33: Deep audit renderer/GLSL/UI invariants (#1, #2, #5, #6, #7, #8, #10, 
     assert.deepEqual(state.layersAttached, [0, 1, 2, 3]);
 
     // setReviewCamera invalidates CSM
+    const rightOnly = { ...baseState, propulsion: { ...baseState.propulsion, rotorRpmL: 0, rotorRpmR: 3500 } };
+    renderer.render(rightOnly, 1 / 60, { sceneTimeS: 1.0 });
+    state.layersAttached.length = 0;
+    renderer.render(rightOnly, 1 / 60, { sceneTimeS: 1.0 });
+    assert.equal(state.layersAttached.length, 0, 'A stationary view at the same time must reuse shadow depth');
+    renderer.render(rightOnly, 1 / 60, { sceneTimeS: 1.01 });
+    assert.ok(state.layersAttached.includes(0), 'A rotating right prop alone invalidates the near shadow');
     renderer.setReviewCamera({ yawDeg: 45 });
     state.layersAttached.length = 0;
     renderer.render(baseState, 1 / 60, { sceneTimeS: 1.016 });
@@ -3366,7 +3397,7 @@ test('T36: F4 visual-aligned collision (eaves, visualTopY, obstacles, multi-cell
   assert.ok(checkRtePointCollision(col, -19.2, 18.0, 10.0, 0.15), 'mosque minaret cylinder must collide');
   assert.equal(checkRtePointCollision(col, -19.2, 31.0, 10.0, 0.15), null, 'above minaret cap must not collide');
 
-  // 5) Terrain chunk LOD creates 3 LOD VAOs per chunk and disposes 100% of buffers/VAOs
+  // 5) Three LOD index ranges per chunk; all GL objects released on disposal.
   const canvas = makeMockWebGL2Canvas(1024, 640);
   const hud = makeHudCanvasSpy(1024, 640);
   const renderer = new VTailRenderer(canvas, hud);
@@ -3385,6 +3416,109 @@ test('T36: F4 visual-aligned collision (eaves, visualTopY, obstacles, multi-cell
   renderer.dispose();
   assert.equal(canvas._stats.buffersDeleted, bufBefore, 'all LOD buffers must be disposed');
   assert.equal(canvas._stats.vaosDeleted, vaoBefore, 'all LOD VAOs must be disposed');
+});
+
+test('Local mesh bounds preserve a partially visible mirrored, sheared wing in each view', () => {
+  const ident = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const planes = extractFrustumPlanes(ident);
+  const wing = [1, 0, 0, 1, 0.1, 0.1];
+  const model = [-1,0,0.5,0, 0,1,0,0, 0,0,1,0, 2.9,0,0,1];
+  assert.equal(transformedBoxVisible(wing, model, planes), true);
+  model[12] = 3.1;
+  assert.equal(transformedBoxVisible(wing, model, planes), false);
+  const otherView = ident.slice();
+  otherView[12] = -2;
+  assert.equal(transformedBoxVisible(wing, model, extractFrustumPlanes(otherView)), true);
+});
+
+test('RTE terrain LOD meshes tile the entire rectangle with the same fine boundary', () => {
+  assert.throws(() => buildRteTerrainIndices(4.2, 6, 2), RangeError);
+  assert.throws(() => buildRteTerrainIndices(4, NaN, 2), RangeError);
+  for (const [rows, cols] of [[65, 65], [13, 65], [10, 12], [6, 7], [3, 17], [17, 2]]) {
+    for (const step of [1, 2, 4]) {
+      const idx = buildRteTerrainIndices(rows, cols, step);
+      const edges = new Set();
+      let area2 = 0;
+      for (let i = 0; i < idx.length; i += 3) {
+        const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+        assert.ok(Math.max(a, b, c) < rows * cols);
+        const ax = a % cols, az = Math.floor(a / cols);
+        const signed = (Math.floor(b / cols) - az) * (c % cols - ax) -
+          (Math.floor(c / cols) - az) * (b % cols - ax);
+        assert.ok(signed > 0, 'all triangles face up and have area');
+        area2 += signed;
+        for (const [p, q] of [[a,b], [b,c], [c,a]]) {
+          if (!edges.delete(q * 65536 + p)) edges.add(p * 65536 + q);
+        }
+      }
+      assert.equal(area2, 2 * (rows - 1) * (cols - 1));
+      assert.equal(edges.size, 2 * (rows + cols - 2));
+      for (const key of edges) {
+        const a = Math.floor(key / 65536), b = key % 65536;
+        const x = a % cols, z = Math.floor(a / cols);
+        assert.ok((Math.abs(b - a) === cols && (x === 0 || x === cols - 1)) ||
+          (Math.abs(b - a) === 1 && (z === 0 || z === rows - 1)), 'no cracks or T-junctions');
+      }
+    }
+  }
+});
+
+test('RTE equal-sized chunks share one index buffer and use a single VAO per chunk', () => {
+  const canvas = makeMockWebGL2Canvas(800, 600);
+  const r = new VTailRenderer(canvas, makeHudCanvasSpy(800, 600));
+  r._rteMeta = { gridWidth: 33, gridHeight: 33, chunkSizeM: 16,
+    boundsLocalM: { xMin: 0, xMax: 32, zMin: 0, zMax: 32 } };
+  r._rteHeights = new Float32Array(33 * 33);
+  const before = r.getMetrics();
+  const chunks = r._buildRteTerrainChunks(r.gl);
+  assert.equal(chunks.length, 4);
+  assert.equal(r.getMetrics().buffers - before.buffers, 5);
+  assert.equal(r.getMetrics().vaos - before.vaos, 4);
+  const [a,b,c] = chunks[0].lods;
+  assert.equal(a.byteOffset, 0);
+  assert.equal(b.byteOffset, a.count * 2);
+  assert.equal(c.byteOffset, (a.count + b.count) * 2);
+  r.dispose();
+  assert.equal(canvas._stats.buffersCreated, canvas._stats.buffersDeleted);
+});
+
+test('RTE compaction keeps partial meshes, rejects hidden instances and uploads only changed slots', () => {
+  const canvas = makeMockWebGL2Canvas(800, 600);
+  const r = new VTailRenderer(canvas, makeHudCanvasSpy(800, 600));
+  const gl = r.gl;
+  const data = new Float32Array([
+    -100, 0, 0, 0, 1, 0,  // entirely behind the left plane
+    -5, 0, 0, 1, 2, 1,    // scaled crown still intersects
+    10, 0, 0, 2, 1, 2,
+    1451, 0, 0, 3, 1, 3,  // beyond tree range
+  ]);
+  const g = r._createInstancedRteGroup(gl, 'tree', data.buffer, {count: 4, offsetBytes: 0});
+  g.preset = 20;
+  const gpu = new Float32Array(data.length);
+  let uploads = 0;
+  gl.bufferSubData = (target, bytes, arr, start, length) => {
+    uploads++;
+    gpu.set(arr.subarray(start, start + length), bytes / 4);
+  };
+  const planes = new Float32Array(24);
+  planes[0] = 1;
+  const select = x => r._prepareRteInstances(gl, g, [x, 0, 0], planes);
+  assert.equal(select(0), 2);
+  assert.deepEqual(gpu.slice(0, 12), data.slice(6, 18));
+  assert.equal(select(0), 2);
+  assert.equal(select(0.1), 2);
+  assert.equal(uploads, 1);
+  assert.equal(select(2), 3);
+  assert.deepEqual(gpu.slice(0, 18), data.slice(6));
+  assert.equal(r.getMetrics().perfStats.instanceUploadBytes, 3 * 24);
+  planes[3] = -100;
+  assert.equal(select(2), 1);
+  assert.deepEqual(gpu.slice(0, 6), data.slice(18));
+  assert.equal(select(0), 0);
+  planes[3] = 200;
+  assert.equal(select(2), 4);
+  assert.deepEqual(gpu, data);
+  r.dispose();
 });
 
 test('T37: RTE architectural presets 6/7/8/9/14/15, towerCrane prop, quarter-res VolFog, powerPreference & setResolutionTarget', () => {
@@ -3419,7 +3553,6 @@ test('T37: RTE architectural presets 6/7/8/9/14/15, towerCrane prop, quarter-res
   assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('isGreenRoof'));
   assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('inLouver'));
   assert.ok(RTE_FRAGMENT_SHADER_SRC.includes('camDist <= 260.0'));
-  assert.ok(RTE_VERTEX_SHADER_SRC.includes('uRtePreset > 26.5 && uRtePreset < 27.5'));
   assert.ok(VOLUMETRIC_FOG_APPLY_FRAGMENT_SHADER_SRC.includes('uFogTexelSize'));
   assert.equal(snapVolumetricFogSteps(12), 12);
 
@@ -3486,6 +3619,12 @@ test('T37: RTE architectural presets 6/7/8/9/14/15, towerCrane prop, quarter-res
   const grp = renderer._createInstancedRteGroup(renderer.gl, 'towerCrane', instArr.buffer, { count: 1, offsetBytes: 0 });
   assert.ok(grp && grp.instanceCount === 1);
   assert.ok(grp.boundsMax[1] >= 50, `towerCrane instanced AABB must cover full mast+apex height, got ${grp.boundsMax[1]}`);
+  grp.preset = 27;
+  gl.bufferSubData = () => {};
+  const planes = new Float32Array(24);
+  planes[1] = 1; planes[3] = -50; // apex visible, crane origin below the frustum
+  assert.equal(renderer._prepareRteInstances(gl, grp, [10, 5, 2380], planes), 1);
+  assert.equal(renderer._prepareRteInstances(gl, grp, [10, 5, 2381], planes), 0);
 
   // 4) setResolutionTarget resizes GL & offscreen FBOs while keeping HUD at native DPR
   const fixedRes = renderer.setResolutionTarget({ width: 2560, height: 1600 });

@@ -16,11 +16,18 @@ export function loadDebriefRecord(raw) {
 
 const traces = [
   ['tasMs', 'TAS (m/s)', '#79dfc1'],
-  ['altitudeM', 'İrtifa (m)', '#8fbafa'],
+  ['altitudeM', 'Yerel irtifa (m)', '#8fbafa'],
   ['aoaDeg', 'AoA (°)', '#ffbf73'],
   ['packVoltageV', 'Pil (V)', '#e5df79'],
   ['currentA', 'Paket akımı (A)', '#d5adfc'],
   ['escTemp', 'En sıcak ESC (°C)', '#ff9393'],
+  ['aglM', 'Yerden yükseklik (m)', '#98e6a7'],
+  ['altitudeMslM', 'Deniz seviyesinden yükseklik (m)', '#91ceff'],
+  ['casMs', 'CAS (m/s)', '#d3b8ff'],
+  ['airDensityKgM3', 'Hava yoğunluğu (kg/m³)', '#a4d2f0'],
+  ['dynamicPressurePa', 'Dinamik basınç (Pa)', '#f1d898'],
+  ['rotorRpmL', 'Sol / tek motor (dev/dk)', '#79dfc1'],
+  ['rotorRpmR', 'Sağ motor (dev/dk)', '#ffbf73'],
 ];
 
 function fmtVal(v, digits = 2, unit = '') {
@@ -291,7 +298,9 @@ export function mountDebrief(panel, callbacks = {}) {
     kindBadge.dataset.kind = k;
     kindBadge.textContent = k === 'interpolated' ? 'Görsel ara değer' : k === 'clamped' ? 'Sınır değeri' : 'Ölçüm';
     readoutBox.textContent =
-      `TAS ${fmtVal(sample.tasMs, 1, 'm/s')} · İrtifa ${fmtVal(sample.altitudeM, 1, 'm')} · ` +
+      `TAS ${fmtVal(sample.tasMs, 1, 'm/s')} · CAS ${fmtVal(sample.casMs, 1, 'm/s')} · ` +
+      (Number.isFinite(sample.aglM) ? `AGL ${fmtVal(sample.aglM, 1, 'm')} · ` : `Yerel irtifa ${fmtVal(sample.altitudeM, 1, 'm')} · `) +
+      (Number.isFinite(sample.altitudeMslM) ? `MSL ${fmtVal(sample.altitudeMslM, 1, 'm')} · ` : '') +
       `AoA ${fmtVal(sample.aoaDeg, 1, '°')} · Yön ${fmtVal(sample.yawDeg, 1, '°')} · ` +
       `Yatış ${fmtVal(sample.rollDeg, 1, '°')} · Yunuslama ${fmtVal(sample.pitchDeg, 1, '°')} · ` +
       `Pil ${fmtVal(sample.packVoltageV, 2, 'V')} · Akım ${fmtVal(sample.currentA, 1, 'A')}`;

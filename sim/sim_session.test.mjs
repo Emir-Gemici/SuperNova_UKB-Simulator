@@ -169,6 +169,28 @@ function recordCivilApproachSession({
   };
 }
 
+test('New CSV and session samples retain signed altitude, actuator state and atmospheric values in review', () => {
+  const samples = [
+    { timeS: 0, altitudeM: -15, aglM: 12, altitudeMslM: 85, airDensityKgM3: 1.21,
+      dynamicPressurePa: 242, rotorRpmL: 0, rotorRpmR: 4800, leftTaileron: -0.5, windDirDeg: 355 },
+    { timeS: 1, altitudeM: -10, aglM: 8, altitudeMslM: 90, airDensityKgM3: 1.20,
+      dynamicPressurePa: 268, rotorRpmL: 0, rotorRpmR: 5300, leftTaileron: 0.5, windDirDeg: 5 },
+  ];
+  for (const source of [blackboxCsv(samples), { format: 'json', samples }]) {
+    const track = createPlaybackTrack(source);
+    const mid = samplePlaybackAt(track, 0.5);
+    assert.equal(mid.altitudeM, -12.5);
+    assert.equal(mid.aglM, 10);
+    assert.equal(mid.altitudeMslM, 87.5);
+    assert.equal(mid.rotorRpmL, 0);
+    assert.equal(mid.rotorRpmR, 5050);
+    assert.equal(mid.leftTaileron, 0);
+    assert.equal(mid.dynamicPressurePa, 255);
+    assert.equal(mid.windDirDeg, 0);
+    assert.ok(mid.missingFields.includes('flapPos'));
+  }
+});
+
 function runFreshChildRecompute(sessionJson) {
   const childScript = `
     import crypto from 'node:crypto';

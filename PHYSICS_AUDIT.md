@@ -72,3 +72,27 @@ Fiziksel model geçerlemesi ancak aşağıdaki üç bağımsız ölçüm paketi 
 1. **Tartım, CG ve Geometri Kaydı (`airframe_mass_cg_geometry`):** Kuru + batarya kütlesi, kanat açıklığı/kord/alan, hücum kenarından CG konumu, kanat ve V-kuyruk dihedrali (terazi/kumpas çözünürlüğü ve ölçüm tarihi ile).
 2. **Statik İtki Sehpası Verisi (`static_propulsion_bench`):** `3115 900 KV + 11×8.5 + 4S 8000 mAh` için gaz basamaklarında itki (`N`), devir (`RPM`), paket gerilimi (`V`), akım (`A`), ortam `T/P` ve hücre sıcaklığı; en az bir çalışma noktası model ayarına katılmadan **hold-out** olarak ayrılmalı ve işaretli artık (`model - ölçüm`) belirsizlik bütçesiyle raporlanmalıdır.
 3. **Sivil Süzülüş & Düz Uçuş Kaydı (`civil_steady_glide_and_trim`):** Motorsuz kararlı süzülüş ve düz seyirde IAS/TAS, çöküş hızı, irtifa, ortam `T/P`, rüzgâr tahmini ve flap/CG konfigürasyonu.
+
+## 5. Arazi, atmosfer ve kara kutu
+
+Kampüste yatay eksenler doğu ve kuzeydir. WebGL konumunda doğu `x`, kuzey `-z`, yukarı `y` olur. Aynı yükseklik ızgarası görselleştirmeye ve temasa veri sağlar. Her tekerin konumunda yükseklik ve iki eğim bileşeni hesaplanır. Yay ve sönüm yerel normale göre, yuvarlanma ve yanal sürtünme teğet düzlemde uygulanır. İki fizik alt adımı arasında kanat boyunca örnekler taranır. Bu yaklaşım, her olası çarpma geometrisini kapsayan tam yüzey kesişim testi değildir.
+
+Pilot kipinde otomatik atmosfer, deniz seviyesine ayarlanmış profilde kampüsün kotunu hesaba katar. Elle girilen yoğunluk ve yükseltilmiş saha profilleri kendi referansını korur. Kara kutudaki `altitudeM` yerel düşey konum, `altitudeMslM` deniz seviyesine göre irtifa, `aglM` o andaki zeminden yüksekliktir. Bir tepenin üzerinden geçerken AGL değişimi tek başına tırmanışı göstermez. `verticalSpeedMs` yukarı yönde pozitiftir. `tasMs` gerçek hava hızı, `casMs` hesaplanan kalibre edilmiş hava hızıdır.
+
+## 6. İtki sehpası verisini uygulama
+
+1. Uçak profilindeki motor, pervane ve bataryayı kontrol edin. **İtki sehpası kalibrasyonu** bölümünden CSV şablonunu indirin. SuperNova için varsayılan profil 900 KV, iki pal, 11×8,5 inç ve 4S kullanır.
+2. Bir ESC ile tek motorun ölçümlerini girin. `packVoltageV` yük altındaki uç gerilimi, `packCurrentA` paket tarafındaki akımdır. İki motorun toplam akımı bu alana girilmez. Gaz yüzdesi, devir, newton cinsinden itki, ortam sıcaklığı ve paskal cinsinden basıncı kaydedin. Kaynak, tarih, ölçüm belirsizliği ve hücre sıcaklığı kaydını saklayın.
+3. En az üç ayrı gaz basamağını `fit`, en az bir farklı basamağı `holdout` olarak işaretleyin. Aynı gaz basamağı iki grupta bulunamaz. Yazılım, direnç kestirimi için en az iki uygun örnek ve her iki grupta en fazla %18 ortalama mutlak yüzdesel itki hatası arar. Bu eşik yalnızca profilin yazılıma kabulü içindir.
+4. Dosyayı arayüzden yükleyin veya `node scripts/eval_propulsion_reference.mjs dosya.csv` ile ham ve ayarlanmış modelin ayrılmış ölçümlerdeki hatalarını karşılaştırın. Bir ayar, farklı motor KV değeri veya farklı pervane ile yeniden kullanılamaz. Tam fiziksel geçerleme için bölüm 4'teki bağımsız veriler de gerekir.
+
+### Mevcut üretici tablosuyla kontrol
+
+`node scripts/eval_propulsion_reference.mjs`, depodaki `3115verileri.png` görselinde yer alan METAK B3115 900 KV motorun 6S çalışma noktalarını okuma amacıyla kodlanmış 12 satırla karşılaştırır. Hesap iki pal, 15 °C, 1,225 kg/m³ ve gaz yüzdesinin doğrudan PWM görev çevrimi olduğu varsayımlarını kullanır. Gerilim yük altında, akım paket tarafında kabul edilmiştir. Devir ölçümü yoktur.
+
+| Pervane | Nokta | İtki RMSE | Ortalama mutlak yüzdesel itki hatası | Akım RMSE |
+|---|---:|---:|---:|---:|
+| 9×4,5 | 6 | 5,114 N | %24,76 | 9,82 A |
+| 10×4,5 | 6 | 6,679 N | %15,97 | 7,74 A |
+
+Bu iki 6S karşılaştırması SuperNova'nın 4S ve 11×8,5 inç profilinden ayrı tutulur. Tablo o profilin katsayılarını değiştirmez. Saha kontrol noktaları ve bağımsız uçuş kayıtları gelene kadar fiziksel geçerleme açıktır.

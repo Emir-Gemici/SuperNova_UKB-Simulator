@@ -745,13 +745,28 @@ export function evalPropAerodynamics(dIn, pIn, blades, nRevS, forwardSpeedMs, sp
   return { D, P, pd, ct0, cp0, j0, J, x, ct: Math.max(0, ctSigned), ctSigned, cp, tipMach };
 }
 
+/** Pack resistance used when a bench row gives open-circuit voltage. */
+export function staticPackResistanceOhm(cfg) {
+  const cells = clamp(Number(cfg?.batteryCellsS) || 6, 2, 14);
+  const mAh = clamp(Number(cfg?.batteryCapacityMah) || 6000, 500, 40000);
+  const chem = ownLookup(BATTERY_CHEMISTRIES, cfg?.batteryChemistry, BATTERY_CHEMISTRIES.lipo);
+  const soh = clamp((Number.isFinite(cfg?.batterySohPct) ? cfg.batterySohPct : 100) / 100, 0.4, 1.0);
+  return cfg?.batteryCellIrMohm > 0
+    ? (cells * (cfg.batteryCellIrMohm * 0.001) + 0.003) / soh
+    : (cells * 0.004 * (5000 / mAh) * chem.defaultIrScale) / soh;
+}
+
+export function motorNoLoadCurrentA(cfg, kv) {
+  const noLoad = cfg?.motorNoLoadCurrentA ?? cfg?.calibrationSummary?.noLoadCurrentA;
+  return Number(noLoad) > 0 ? clamp(Number(noLoad), 0.1, 20) : 1.2 * Math.sqrt(kv / 600);
+}
+
 /**
  * Solve steady torque-balance operating point (motor + LiPo + ESC + UIUC/APC prop)
  * for one active motor in a multi-motor pack at throttle [0..1] and forwardSpeedMs.
  */
 export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.225, activeMotorCount = null, opts = null) {
   const cells = clamp(Number(cfg?.batteryCellsS) || 6, 2, 14);
-  const mAh = clamp(Number(cfg?.batteryCapacityMah) || 6000, 500, 40000);
   const kv = clamp(Number(cfg?.motorKv) || 525, 100, 5000);
   const rm = clamp(Number(cfg?.motorRmOhm) || 0.050, 0.005, 0.5);
   const escMaxA = clamp(Number(cfg?.escMaxCurrentA) || 80, 10, 300);
@@ -780,7 +795,11 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
     ? computeBatteryCellVoc(0.55, chemMeta.id)
     : 3.85;
   const cellVoc = Number.isFinite(opts?.cellVocV) ? clamp(opts.cellVocV, 2.4, 4.4) : cellVocDefault;
-  const voc = cellVoc * cells;
+  // Bench measurements can supply voltage at the ESC under load. That
+  // voltage has already sagged, so battery resistance must not be applied twice.
+  const terminalV = Number.isFinite(opts?.terminalVoltageV) && opts.terminalVoltageV > 0
+    ? opts.terminalVoltageV : null;
+  const voc = terminalV ?? cellVoc * cells;
   if (th <= 0.001 || motorCount <= 0 || (allowBurst && escThermalScale <= 0.001)) {
     return {
       rpm: 0,
@@ -828,20 +847,13 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const qScale = (rhoSafe * d5) / (2 * Math.PI);
   const invSpeedOfSound = 1 / Math.max(100, speedOfSound);
   const piD = Math.PI * D;
-  const sohFrac = clamp((Number.isFinite(cfg?.batterySohPct) ? cfg.batterySohPct : 100) / 100, 0.4, 1.0);
   const rBattScale = Number.isFinite(opts?.rBattScale) ? clamp(opts.rBattScale, 0.5, 4.0) : 1.0;
-  const explicitCellIrOhm = Number(cfg?.batteryCellIrMohm) > 0 ? Number(cfg.batteryCellIrMohm) * 0.001 : 0;
-  const rBattBase = explicitCellIrOhm > 0
-    ? (cells * explicitCellIrOhm + 0.003) / sohFrac
-    : (cells * 0.004 * (5000 / mAh) * chemMeta.defaultIrScale) / sohFrac;
-  const rBatt = rBattBase * rBattScale;
+  const rBatt = terminalV === null ? staticPackResistanceOhm(cfg) * rBattScale : 0;
   const rmEff = Math.max(0.005, rm * (Number.isFinite(opts?.rmScale) ? clamp(opts.rmScale, 0.7, 2.5) : 1.0) + calRmDelta);
   const cfgEscR = Number(cfg?.escResistanceOhm) > 0 ? Number(cfg.escResistanceOhm) : 0;
   const rEsc = Number.isFinite(opts?.rEscOhm) ? Math.max(0, opts.rEscOhm) : cfgEscR;
   const kt = 30 / (Math.PI * kv);
-  const i0 = Number(cfg?.motorNoLoadCurrentA) > 0
-    ? clamp(Number(cfg.motorNoLoadCurrentA), 0.1, 20)
-    : 1.2 * Math.pow(kv / 600, 0.5);
+  const i0 = motorNoLoadCurrentA(cfg, kv);
   const nMaxNoLoad = (voc * th * kv) / 60;
   // PWM buck-effective motor terminal voltage: V_mot = th*(Voc - rBatt*th*motorCount*iMot)
   const invREff = 1 / Math.max(1e-4, rmEff + rEsc + th * th * motorCount * rBatt);
@@ -877,7 +889,7 @@ export function solveBrushlessPropPoint(cfg, throttle, forwardSpeedMs, rho = 1.2
   const thrustPerMotorN = Math.max(0, rhoSafe * nRevS * nRevS * d4 * aero.ct * calCt);
   const totalCurrentA = iMot * motorCount;
   const packCurrentA = totalCurrentA * th;
-  const packVoltageV = Math.max(2.8 * cells, voc - packCurrentA * rBatt);
+  const packVoltageV = terminalV ?? Math.max(2.8 * cells, voc - packCurrentA * rBatt);
   const elecPowerW = packVoltageV * packCurrentA;
   const shaftPowerPerMotorW = 2 * Math.PI * nRevS * qProp;
   const shaftPowerW = shaftPowerPerMotorW * motorCount;

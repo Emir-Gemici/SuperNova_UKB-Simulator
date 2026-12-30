@@ -30,6 +30,7 @@ CIVIL_SIM_ASSETS: tuple[str, ...] = (
     "sim_atmosphere.js",
     "sim_audio.js",
     "sim_blackbox.js",
+    "sim_calibration.js",
     "sim_clock.js",
     "sim_controls.js",
     "sim_controls_ui.js",

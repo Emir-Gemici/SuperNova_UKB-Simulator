@@ -18,7 +18,9 @@ import {
   deriveAeroFromGeometry,
   computeAirframeSummary,
   solveBrushlessPropPoint,
+  motorNoLoadCurrentA,
 } from './sim_airframe_calc.js';
+import { resolvePropulsionCalibration } from './sim_calibration.js';
 import {
   getMotorCount,
   propellerDiskArea,
@@ -43,7 +45,7 @@ import {
 } from './sim_aero.js';
 import { DrydenAtmosphere } from './sim_atmosphere.js';
 import { FlightRecorder } from './sim_blackbox.js';
-import { evaluateLandingGear } from './sim_gear.js';
+import { evaluateLandingGear, sampleGearTerrain } from './sim_gear.js';
 import {
   ServoBank,
   VirtualImu,
@@ -334,19 +336,15 @@ export function buildAircraftParams(overrides, base = DEFAULT_AIRCRAFT_PARAMS) {
   const meanChordM = Number((wingAreaM2 / wingspanM).toFixed(4));
   const aspectRatio = Number(((wingspanM * wingspanM) / wingAreaM2).toFixed(4));
 
+  const hardware = {
+    motorLayout, batteryCellsS, batteryCapacityMah, motorKv, motorRmOhm,
+    escMaxCurrentA, propDiameterIn, propPitchInHw, propBlades, airTempC,
+  };
+  const rawCalibration = Object.hasOwn(src, 'calibrationSummary') ? src.calibrationSummary : b.calibrationSummary;
+  const calibrationSummary = propulsionMode === 'hardware'
+    ? resolvePropulsionCalibration(hardware, rawCalibration) : null;
   if (propulsionMode === 'hardware') {
-    const hwStatic = solveBrushlessPropPoint({
-      motorLayout,
-      batteryCellsS,
-      batteryCapacityMah,
-      motorKv,
-      motorRmOhm,
-      escMaxCurrentA,
-      propDiameterIn,
-      propPitchInHw,
-      propBlades,
-      airTempC,
-    }, 1, 0, rho, motorCount);
+    const hwStatic = solveBrushlessPropPoint({ ...hardware, calibrationSummary }, 1, 0, rho, motorCount);
     maxThrustPerMotorN = Number(clamp(hwStatic.thrustPerMotorN, 1, MAX_STATIC_THRUST_PER_MOTOR_N).toFixed(2));
     propMaxRpm = clamp(hwStatic.rpm || 9500, 500, 60000);
   }
@@ -355,8 +353,7 @@ export function buildAircraftParams(overrides, base = DEFAULT_AIRCRAFT_PARAMS) {
     const autoCruise = computeAirframeSummary({
       massKg, payloadMassKg, totalMassKg, wingspanM, wingAreaM2, clMax, cd0, oswaldE, rho, gravity,
       tailType, motorLayout, motorCount, hasFlaps, cgOffsetMacPct, tailArmRatio, gearType,
-      fieldElevationM, airTempC, batteryCellsS, batteryCapacityMah,
-      motorKv, motorRmOhm, escMaxCurrentA, propDiameterIn, propPitchInHw, propBlades,
+      fieldElevationM, ...hardware, calibrationSummary,
       propulsionMode, maxThrustPerMotorN, propMaxRpm, propPitchIn, cruiseSpeedMs,
     }).optCruiseSpeedMs;
     cruiseSpeedMs = Number(clamp(autoCruise, 8.0, 80.0).toFixed(2));
@@ -458,6 +455,7 @@ export function buildAircraftParams(overrides, base = DEFAULT_AIRCRAFT_PARAMS) {
     propDiameterIn,
     propPitchInHw,
     propBlades,
+    calibrationSummary,
     propulsionMode,
     aeroMode,
     staticMarginPct,
@@ -640,13 +638,6 @@ function stepPidf(pid, setPointCdeg, actualCdeg, kp, ki, kd, kff, dtSub, allowWi
   return clamp(raw, -PIDF_MAX_LIMIT, PIDF_MAX_LIMIT) / PIDF_MAX_LIMIT;
 }
 
-function isaDensityAt(up, P) {
-  if (up <= 1) return P.rho;
-  const t0K = clamp(P.airTempC ?? 15, -40, 55) + 273.15;
-  const ratio = Math.max(0.15, 1 - (0.0065 * Math.min(up, 11000)) / t0K);
-  return P.rho * Math.pow(ratio, 4.25588);
-}
-
 function angularAccel(tauX, tauY, tauZ, omega, P) {
   const [p, q, r] = omega;
   const ixz = P.ixz || 0;
@@ -681,6 +672,33 @@ function onPavedRunway(north, east) {
 function contactFraction(before, after) {
   if (before <= 0) return 0;
   return after <= 0 ? before / (before - after) : Infinity;
+}
+
+// Interpolate each contact separately. The lowest wheel may change during a
+// bank, so interpolating the two minima can give a fictitious touchdown.
+function terrainGearHit(before, after, dt) {
+  let fraction = Infinity, sinkMs = 0;
+  for (let i = 0; i < before.wheels.length; i++) {
+    const a = before.wheels[i], b = after.wheels[i];
+    const t = contactFraction(a.clearance, b.clearance);
+    if (!Number.isFinite(t) || t > fraction) continue;
+    const cosSlope = a.normalScale + t * (b.normalScale - a.normalScale);
+    const closing = Math.max(0, (a.clearance - b.clearance) * cosSlope / dt);
+    sinkMs = t < fraction ? closing : Math.max(sinkMs, closing);
+    fraction = t;
+  }
+  return { fraction, sinkMs };
+}
+
+function wingMountDown(p) {
+  return p.wingMount === 'high' ? -0.040 : p.wingMount === 'low' ? 0.032 : 0;
+}
+
+// Same span, sweep shear and dihedral convention as the rendered panels.
+function wingOffset(p, side, length) {
+  const angle = p.wingDihedralDeg * DEG2RAD;
+  const lateral = length * Math.cos(angle);
+  return [-lateral * Math.tan(p.wingSweepDeg * DEG2RAD), side * lateral, wingMountDown(p) - length * Math.sin(angle)];
 }
 
 function fuselageClearance(up, axes, params, gearCollapsed = false) {
@@ -816,49 +834,71 @@ export class VTailFlightSim {
   }
 
   _checkTerrainBuilding(startPos, endPos, axes, endAxes, params) {
-    if (!this._terrainCtx || typeof this._terrainCtx.checkBuildingCollision !== 'function') return null;
-    const padM = 0.15;
-    const halfSpan = (Number(params?.wingspanM) || 1.4) * 0.5;
-    const sampleOffsets = [
-      [0, 0, 0],            // CG center
-      [0, -halfSpan, 0],    // left wingtip
-      [0, halfSpan, 0],     // right wingtip
-      [0.55, 0, 0],         // nose
-      [-0.50, 0, 0],        // tail
-    ];
-    const dist = Math.hypot(endPos[0] - startPos[0], endPos[1] - startPos[1], endPos[2] - startPos[2]);
-    const steps = Math.max(2, Math.min(12, Math.ceil(dist / 0.5)));
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const cn = startPos[0] + t * (endPos[0] - startPos[0]);
-      const ce = startPos[1] + t * (endPos[1] - startPos[1]);
-      const cd = startPos[2] + t * (endPos[2] - startPos[2]);
-      const frame = t < 0.5 ? (axes || endAxes) : (endAxes || axes);
-      for (let pIdx = 0; pIdx < sampleOffsets.length; pIdx++) {
-        const off = sampleOffsets[pIdx];
-        let n = cn, e = ce, d = cd;
-        if (frame && (off[0] !== 0 || off[1] !== 0 || off[2] !== 0)) {
-          n += off[0] * frame.forward[0] + off[1] * frame.right[0] + off[2] * frame.down[0];
-          e += off[0] * frame.forward[1] + off[1] * frame.right[1] + off[2] * frame.down[1];
-          d += off[0] * frame.forward[2] + off[1] * frame.right[2] + off[2] * frame.down[2];
-        } else if (pIdx > 0) {
-          continue;
+    const ctx = this._terrainCtx;
+    if (typeof ctx?.checkBuildingCollision !== 'function') return null;
+    const pad = 0.15;
+    const span = params.wingspanM * 0.5;
+    const scale = clamp(params.wingspanM / 1.4, 0.4, 3);
+    const dn = endPos[0] - startPos[0], de = endPos[1] - startPos[1], dd = endPos[2] - startPos[2];
+    if (ctx.mayHitStructure) {
+      // 35° maximum sweep, 4 cm mount offset. Include the entire substep
+      // even if both CG endpoints lie in empty grid cells.
+      const radius = Math.max(1.23 * span + 0.04, 0.58 * scale) + pad + 0.5 * Math.hypot(dn, de, dd);
+      if (!ctx.mayHitStructure(startPos[1] + de / 2, -startPos[2] - dd / 2, -startPos[0] - dn / 2, radius)) return null;
+    }
+    let first = null;
+    const startFrame = axes || endAxes, endFrame = endAxes || axes;
+    // Sweep overlapping probes along each panel and fuselage. Interpolate
+    // each probe's world-space endpoints, including rotation during the step.
+    const sweep = body => {
+      const a = startFrame ? bodyToNed(startFrame, body) : body;
+      const b = endFrame ? bodyToNed(endFrame, body) : body;
+      const x = startPos[1] + a[1], y = -startPos[2] - a[2], z = -startPos[0] - a[0];
+      const dx = de + b[1] - a[1], dy = -dd - b[2] + a[2], dz = -dn - b[0] + a[0];
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / pad));
+      const check = t => ctx.checkBuildingCollision(x + t * dx, y + t * dy, z + t * dz, pad);
+      for (let i = 0; i <= steps && (!first || (i - 1) / steps < first.fraction); i++) {
+        let t = i / steps;
+        let hit = check(t);
+        if (!hit) continue;
+        if (i > 0) {
+          let lo = (i - 1) / steps;
+          for (let j = 0; j < 10; j++) {
+            const mid = (lo + t) * 0.5;
+            const earlier = check(mid);
+            if (earlier) { t = mid; hit = earlier; }
+            else lo = mid;
+          }
         }
-        const hit = this._terrainCtx.checkBuildingCollision(e, -d, -n, padM);
-        if (hit) {
-          const cleanName = typeof hit.name === 'string' ? hit.name.trim() : '';
-          return {
-            buildingId: hit.id || cleanName || 'rte',
-            name: cleanName,
-            fraction: t,
-            north: n,
-            east: e,
-            up: -d,
+        if (!first || t < first.fraction) {
+          const name = typeof hit.name === 'string' ? hit.name.trim() : '';
+          first = {
+            buildingId: hit.id ?? (name || 'rte'), name, fraction: t,
+            north: -z - t * dz, east: x + t * dx, up: y + t * dy,
           };
         }
+        return;
+      }
+    };
+    sweep([0, 0, 0]);
+    if (!startFrame || first?.fraction === 0) return first;
+    for (const sign of [-1, 1]) {
+      const tip = wingOffset(params, sign, span * (this._damage[sign < 0 ? 'wingL' : 'wingR'] === 'broken' ? 0.42 : 1));
+      const rootZ = wingMountDown(params);
+      const n = Math.ceil(Math.hypot(tip[0], tip[1], tip[2] - rootZ) / pad);
+      for (let j = 1; j <= n; j++) {
+        const u = j / n;
+        sweep([tip[0] * u, tip[1] * u, rootZ + (tip[2] - rootZ) * u]);
+        if (first?.fraction === 0) return first;
+      }
+      const arm = (sign > 0 ? 0.52 : -0.58) * scale;
+      const count = Math.ceil(Math.abs(arm) / pad);
+      for (let j = 1; j <= count; j++) {
+        sweep([arm * j / count, 0, 0]);
+        if (first?.fraction === 0) return first;
       }
     }
-    return null;
+    return first;
   }
 
   setRealismMode(mode) {
@@ -899,11 +939,21 @@ export class VTailFlightSim {
     return this._params.realismMode || 'standard';
   }
 
-  _effectiveParams(up) {
+  // The profile's density and temperature are reference conditions. A
+  // georeferenced map supplies its datum for automatic sea-level profiles.
+  // Explicit elevated-field lessons and manual rho retain their own datum.
+  _effectiveParams(localUp) {
     const P = this._params;
-    if (P.realismMode !== 'pilot' || up <= 1) return P;
-    this._pEff.rho = isaDensityAt(up, P);
-    return this._pEff;
+    if (P.realismMode !== 'pilot') return P;
+    const origin = this._terrainCtx?.originElevM;
+    const useMap = P.aeroMode === 'auto' && P.fieldElevationM === 0 && Number.isFinite(origin);
+    const dh = clamp(localUp + (useMap ? origin : 0), -1000, 11000 - P.fieldElevationM);
+    const L = 0.0065;
+    const eff = this._pEff;
+    eff.airTempC = P.airTempC - L * dh;
+    const ratio = (eff.airTempC + 273.15) / (P.airTempC + 273.15);
+    eff.rho = P.rho * Math.pow(ratio, 9.80665 / (287.058 * L) - 1);
+    return eff;
   }
 
   _clearTransientFailures() {
@@ -940,7 +990,7 @@ export class VTailFlightSim {
   }
 
   getTrimThrottle(airspeedMs = this._params.cruiseSpeedMs) {
-    return solveCruiseTrimThrottle(this._params, airspeedMs);
+    return solveCruiseTrimThrottle(this._effectiveParams(-this._posNed[2]), airspeedMs);
   }
 
   setAircraftParams(params) {
@@ -1014,7 +1064,8 @@ export class VTailFlightSim {
           : Math.max(groundUpInit + P.gearHeightM, relUpCfg))
       : Math.max(P.gearHeightM, relUpCfg);
     const aglInit = upInit - groundUpInit;
-    const vs1 = Math.max(4, P.stallSpeed1gMs);
+    const initialAir = this._effectiveParams(upInit);
+    const vs1 = Math.max(4, P.stallSpeed1gMs * Math.sqrt(P.rho / initialAir.rho));
     let airspeedInit;
     if (isHandLaunch) {
       airspeedInit = Math.max(12.5, vs1 * (preset === 'hand_launch_drill' ? 1.25 : 0.92));
@@ -1032,7 +1083,7 @@ export class VTailFlightSim {
     const namedAirStart = isStringPreset && !isHandLaunch && aglInit > P.gearHeightM;
     const gamma = preset === 'approach' ? -3 * DEG2RAD : 0;
     const trimCL = ((P.totalMassKg ?? P.massKg) * P.gravity * Math.cos(gamma)) /
-      (0.5 * P.rho * Math.max(1, airspeedInit) ** 2 * P.wingAreaM2);
+      (0.5 * initialAir.rho * Math.max(1, airspeedInit) ** 2 * P.wingAreaM2);
     const trimDeg = clamp(((trimCL - P.cl0) / P.clAlpha) * RAD2DEG, -5, P.stallAlphaDeg - 1.5);
     const groundTailSit = aglInit <= P.gearHeightM && P.gearType === 'taildragger' && rawCfg.pitchDeg === 0 ? 7.5 : null;
     const pitchInit = preset === 'deep_stall'
@@ -1099,7 +1150,7 @@ export class VTailFlightSim {
     this._fcState = initFcState;
     this._lastFcState = initFcState;
 
-    const tAmb = clamp(P.airTempC ?? 15, -20, 55);
+    const tAmb = clamp(initialAir.airTempC, -20, 55);
     this._servos.reset(0);
     this._imu.reset(cfg.rollDeg, cfg.pitchDeg, cfg.yawDeg, imuSeedVal);
     this._rcLink.reset(this._input);
@@ -1119,8 +1170,8 @@ export class VTailFlightSim {
     };
     let initOmegaProp = 0;
     if (P.realismMode === 'pilot' && cfg.armed && trimmed && cfg.airspeedMs > 0 && P.propulsionMode === 'hardware') {
-      const thTrim = clamp(solveCruiseTrimThrottle(P, cfg.airspeedMs), 0, 1);
-      const ptTrim = solveBrushlessPropPoint(P, thTrim, cfg.airspeedMs, P.rho, P.motorCount, { cellVocV: 4.18 });
+      const thTrim = clamp(solveCruiseTrimThrottle(initialAir, cfg.airspeedMs), 0, 1);
+      const ptTrim = solveBrushlessPropPoint(initialAir, thTrim, cfg.airspeedMs, initialAir.rho, P.motorCount, { cellVocV: 4.18 });
       initOmegaProp = (ptTrim.nRevS || 0) * 2 * Math.PI;
     }
     this._rotorDyn = { omegaL: brokenLeftProp ? 0 : initOmegaProp, omegaR: P.motorCount === 2 ? initOmegaProp : 0 };
@@ -1298,10 +1349,10 @@ export class VTailFlightSim {
     this._damage.lastEvent = reason;
   }
 
-  _stepEscThermal(dtSub, prop, airspeed) {
+  _stepEscThermal(dtSub, prop, airspeed, ambientC) {
     const P = this._params;
     if (P.propulsionMode !== 'hardware') return;
-    const tAmb = clamp(P.airTempC ?? 15, -20, 55);
+    const tAmb = clamp(ambientC ?? P.airTempC ?? 15, -20, 55);
     const escMaxA = clamp(P.escMaxCurrentA || 80, 10, 300);
     const count = P.motorCount === 2 ? 2 : 1;
     const isPusher = P.motorLayout === 'single_pusher' || P.motorLayout === 'twin_pusher';
@@ -1440,7 +1491,7 @@ export class VTailFlightSim {
     }
 
     const armedOk = this._fcState < FLIGHT_STATES.WAITING_TO_DISARM;
-    const pEff = this._effectiveParams(up);
+    const pEff = this._effectiveParams(-this._posNed[2]);
     const prop = evaluatePropulsion(
       pEff,
       armedOk ? this._rotorRatioL : 0,
@@ -1840,7 +1891,7 @@ export class VTailFlightSim {
     const A = this._aero;
     const axes = quatToAxesNed(quat);
     const up = -pos[2] - this._groundUpAt(pos[0], pos[1]);
-    const pEff = this._effectiveParams(up);
+    const pEff = this._effectiveParams(-pos[2]);
     const [u, v, w] = nedToBody(axes, [
       vel[0] - windNed[0],
       vel[1] - windNed[1],
@@ -1954,8 +2005,14 @@ export class VTailFlightSim {
     const effGearH = this._damage.gear === 'collapsed' ? Math.min(P.gearHeightM, 0.08) : P.gearHeightM;
     const groundUpStart = this._groundUpAt(startPos[0], startPos[1]);
     const up = -startPos[2] - groundUpStart;
-    const pEff = this._effectiveParams(up);
-    const inGearContact = up <= effGearH;
+    const pEff = this._effectiveParams(-startPos[2]);
+    const ambientC = pEff.airTempC;
+    const gearScale = clamp(P.wingspanM / 1.4, 0.4, 3);
+    const gearProbeHeight = P.gearHeightM + 0.60 * gearScale;
+    const collapsed = this._damage.gear === 'collapsed';
+    const gearStart = this._terrainCtx && up <= gearProbeHeight
+      ? sampleGearTerrain(P, startPos, axes, this._terrainCtx, collapsed) : null;
+    const inGearContact = gearStart ? gearStart.minClearance <= 1e-8 : up <= effGearH;
     if (up > P.gearHeightM + 0.25) this._landingArmed = true;
 
     const vRelApprox = [
@@ -2131,8 +2188,7 @@ export class VTailFlightSim {
     let kProbe = null;
     let fExtProbeNed = null;
     let probeGear = { fGearNed: [0, 0, 0], tauGearBody: [0, 0, 0], totalNormalUp: 0, anyContact: false };
-    const gearScale = clamp(P.wingspanM / 1.4, 0.4, 3);
-    if (up <= P.gearHeightM + 0.60 * gearScale) {
+    if (up <= gearProbeHeight) {
       kProbe = this._evalAirborneDerivative(
         startPos, startVel, startQuat, startOmega,
         windNed, atmo.omegaGustBody, ctrl, activeL, activeR, inGearContact, this._aeroState.stripSepTarget
@@ -2158,6 +2214,7 @@ export class VTailFlightSim {
         gearCollapsed: this._damage.gear === 'collapsed',
         pilotRealism,
         groundDown: -groundUpStart,
+        terrainContact: gearStart,
         dtSub,
       });
     }
@@ -2350,11 +2407,11 @@ export class VTailFlightSim {
       this._damage.gOverloadTimeS = Math.max(0, this._damage.gOverloadTimeS - 2.0 * dtSub);
     }
 
-    this._stepEscThermal(dtSub, finalProp, airspeed);
+    this._stepEscThermal(dtSub, finalProp, airspeed, ambientC);
 
     let battStep = null;
     if (pilotRealism) {
-      const tAmb = clamp(P.airTempC ?? 15, -20, 55);
+      const tAmb = clamp(ambientC, -20, 55);
       battStep = this._battery.step(
         dtSub,
         finalProp.currentA,
@@ -2370,7 +2427,7 @@ export class VTailFlightSim {
       if (P.propulsionMode === 'hardware') {
         const kv = clamp(Number(P.motorKv) || 525, 100, 5000);
         const rm25 = clamp(Number(P.motorRmOhm) || 0.050, 0.005, 0.5);
-        const i0 = 1.2 * Math.pow(kv / 600, 0.5);
+        const i0 = motorNoLoadCurrentA(P, kv);
         stepMotorThermal(
           this._motorTherm,
           finalProp.motorCurrentL || 0,
@@ -2473,32 +2530,31 @@ export class VTailFlightSim {
 
     const groundUpEnd = this._groundUpAt(this._posNed[0], this._posNed[1]);
     const nextUp = -this._posNed[2] - groundUpEnd;
-    const terrainRiseRate = this._terrainCtx && dtSub > 0
-      ? Math.max(0, (groundUpEnd - groundUpStart) / dtSub)
-      : 0;
-    const gearHit = contactFraction(up - effGearH, nextUp - effGearH);
+    const terrainRiseRate = this._terrainCtx ? (groundUpEnd - groundUpStart) / dtSub : 0;
     const halfSpan = P.wingspanM / 2;
     const endAxes = quatToAxesNed(this._quat);
+    const gearEnd = this._terrainCtx && (gearStart || nextUp <= gearProbeHeight)
+      ? sampleGearTerrain(P, this._posNed, endAxes, this._terrainCtx, collapsed) : null;
+    const contact = gearEnd ? terrainGearHit(
+      gearStart ?? sampleGearTerrain(P, startPos, axes, this._terrainCtx, collapsed), gearEnd, dtSub
+    ) : null;
+    const gearHit = contact ? contact.fraction : contactFraction(up - effGearH, nextUp - effGearH);
     if (P.failuresEnabled !== false) {
       this._checkPropStrikes(nextUp, endAxes, airspeed, this._velNed, rL, rR, terrainRiseRate);
     }
-    const mountZ = P.wingMount === 'high' ? -0.040 : P.wingMount === 'low' ? 0.032 : 0.0;
-    const dih = (P.wingDihedralDeg || 0) * DEG2RAD;
-    const spanL = halfSpan * (this._damage.wingL === 'broken' ? 0.45 : 1.0);
-    const spanR = halfSpan * (this._damage.wingR === 'broken' ? 0.45 : 1.0);
-    const tipUp = (pos, h, ax, side, span) => {
-      const yBody = side * span * Math.cos(dih);
-      const zBody = mountZ - span * Math.sin(dih);
-      const dDown = ax.right[2] * yBody + ax.down[2] * zBody;
-      if (!this._terrainCtx) return h - dDown;
-      const tipNorth = pos[0] + ax.right[0] * yBody + ax.down[0] * zBody;
-      const tipEast = pos[1] + ax.right[1] * yBody + ax.down[1] * zBody;
-      return (-pos[2] - dDown) - this._groundUpAt(tipNorth, tipEast);
+    const spanL = halfSpan * (this._damage.wingL === 'broken' ? 0.42 : 1.0);
+    const spanR = halfSpan * (this._damage.wingR === 'broken' ? 0.42 : 1.0);
+    const tipUp = (pos, h, ax, offset) => {
+      const r = bodyToNed(ax, offset);
+      if (!this._terrainCtx) return h - r[2];
+      return -pos[2] - r[2] - this._groundUpAt(pos[0] + r[0], pos[1] + r[1]);
     };
-    const wingLBefore = tipUp(startPos, up, axes, -1, spanL);
-    const wingLAfter = tipUp(this._posNed, nextUp, endAxes, -1, spanL);
-    const wingRBefore = tipUp(startPos, up, axes, 1, spanR);
-    const wingRAfter = tipUp(this._posNed, nextUp, endAxes, 1, spanR);
+    const leftTip = wingOffset(P, -1, spanL);
+    const rightTip = wingOffset(P, 1, spanR);
+    const wingLBefore = tipUp(startPos, up, axes, leftTip);
+    const wingLAfter = tipUp(this._posNed, nextUp, endAxes, leftTip);
+    const wingRBefore = tipUp(startPos, up, axes, rightTip);
+    const wingRAfter = tipUp(this._posNed, nextUp, endAxes, rightTip);
     const wingHitL = contactFraction(wingLBefore, wingLAfter);
     const wingHitR = contactFraction(wingRBefore, wingRAfter);
     const hitRight = wingHitR <= wingHitL;
@@ -2512,37 +2568,22 @@ export class VTailFlightSim {
       : Infinity;
     const newContact = !this._wasOnGround;
     const badAttitude = euler.pitchDeg < -18 || euler.pitchDeg > 55 || Math.abs(euler.rollDeg) > 45;
-    const verticalSpeedAt = terrainRiseRate > 0
-      ? t => Math.max(0, -vUpBefore + t * (this._velNed[2] + vUpBefore) + terrainRiseRate)
-      : t => Math.max(0, -vUpBefore + t * (this._velNed[2] + vUpBefore));
+    const verticalSpeedAt = t => Math.max(0, -vUpBefore + t * (this._velNed[2] + vUpBefore) + terrainRiseRate);
     // Grade the incident descent at the gear reference plane before suspension braking.
     const strutStep = this._landingArmed ? gearNormalUp * dtSub / mEff : 0;
     const gearSinkAt = t => {
+      if (contact) return contact.sinkMs;
       const sink = verticalSpeedAt(t);
       return Math.max(sink, Math.min(this._entrySinkMs ?? sink, sink + this._strutDeltaV + t * strutStep));
     };
     const vGroundHoriz = Math.hypot(this._velNed[0], this._velNed[1]);
     const endEuler = this._extractEulerDeg(endAxes);
     const absRoll = Math.max(Math.abs(euler.rollDeg), Math.abs(endEuler.rollDeg));
-    let wingTipRiseExtra = 0;
-    if (this._terrainCtx && Number.isFinite(wingHit) && dtSub > 0) {
-      const hitSide = hitRight ? 1 : -1;
-      const yBody = hitSide * hitSpan * Math.cos(dih);
-      const zBody = mountZ - hitSpan * Math.sin(dih);
-      const gTipStart = this._groundUpAt(
-        startPos[0] + axes.right[0] * yBody + axes.down[0] * zBody,
-        startPos[1] + axes.right[1] * yBody + axes.down[1] * zBody
-      );
-      const gTipEnd = this._groundUpAt(
-        this._posNed[0] + endAxes.right[0] * yBody + endAxes.down[0] * zBody,
-        this._posNed[1] + endAxes.right[1] * yBody + endAxes.down[1] * zBody
-      );
-      const tipRise = Math.max(0, (gTipEnd - gTipStart) / dtSub);
-      if (tipRise > terrainRiseRate) wingTipRiseExtra = tipRise - terrainRiseRate;
-    }
-    const vTipDown = Number.isFinite(wingHit)
-      ? Math.max(0, verticalSpeedAt(wingHit) + wingTipRiseExtra + Math.abs(this._omegaBody[0]) * hitSpan * Math.abs(Math.cos(absRoll * DEG2RAD)))
-      : 0;
+    // Clearance change includes signed slope, pitch and roll at the actual
+    // contacting panel. A descending flight path parallel to a grade has zero closure.
+    const vTipDown = !Number.isFinite(wingHit) ? 0 : this._terrainCtx
+      ? Math.max(0, (wingBefore - wingAfter) / dtSub)
+      : verticalSpeedAt(wingHit) + Math.abs(this._omegaBody[0]) * hitSpan * Math.abs(Math.cos(absRoll * DEG2RAD));
     const vTipTotal = Math.hypot(vGroundHoriz, vTipDown);
     const gearCrash = Number.isFinite(gearHit) && (
       (badAttitude && (newContact || vGroundHoriz > 5)) ||
@@ -2667,7 +2708,8 @@ export class VTailFlightSim {
     const posUpAfter = -this._posNed[2] - groundUpEnd;
     const effGearAfter = this._damage.gear === 'collapsed' ? Math.min(P.gearHeightM, 0.08) : P.gearHeightM;
     this._strutDeltaV = Math.min(this._entrySinkMs ?? 0, this._strutDeltaV + strutStep);
-    this._wasOnGround = posUpAfter <= effGearAfter;
+    this._wasOnGround = gearEnd && collapsed === (this._damage.gear === 'collapsed')
+      ? gearEnd.minClearance <= 1e-8 : posUpAfter <= effGearAfter;
     this._flightTimeS += dtSub;
     if (inGearContact && this._landingEvent && this._flightTimeS - this._landingEvent.timestampS <= 0.15) {
       this._landingEvent.gForce = Math.max(this._landingEvent.gForce ?? 0, this._gForce);
@@ -2735,11 +2777,14 @@ export class VTailFlightSim {
     const effGroundH = this._damage.gear === 'collapsed' ? Math.min(P.gearHeightM, 0.08) : P.gearHeightM;
     const groundUp = this._groundUpAt(north, east);
     const agl = up - groundUp;
-    const onGround = this._impact?.kind === 'ground' || agl <= effGroundH + 1e-8;
+    const gearClearance = this._terrainCtx && agl <= P.gearHeightM + 0.60 * clamp(P.wingspanM / 1.4, 0.4, 3)
+      ? sampleGearTerrain(P, this._posNed, axes, this._terrainCtx, this._damage.gear === 'collapsed').minClearance
+      : agl - effGroundH;
+    const onGround = this._impact?.kind === 'ground' || gearClearance <= 1e-8;
     const airspeedMs = Math.hypot(u, v, w);
     const groundspeedMs = Math.hypot(this._velNed[0], this._velNed[1]);
     const verticalSpeedMs = -this._velNed[2];
-    const aoaDeg = airflowAlpha(u, v, w, agl <= effGroundH) * RAD2DEG;
+    const aoaDeg = airflowAlpha(u, v, w, onGround) * RAD2DEG;
     const sideslipDeg = airspeedMs > 0.5 ? Math.asin(clamp(v / Math.max(airspeedMs, 0.25), -1, 1)) * RAD2DEG : 0;
     const onRunway = this._onPavedSurface(north, east);
     const inGroundEffect = agl < P.wingspanM;
@@ -2781,10 +2826,13 @@ export class VTailFlightSim {
     const potentialAltM = this._terrainCtx ? up : Math.max(0, up);
     const specificEnergyM = potentialAltM + (airspeedMs * airspeedMs) / (2 * P.gravity);
     const specificExcessPowerMs = (aN * vRelNed[0] + aE * vRelNed[1] + (aD - P.gravity) * vRelNed[2]) / P.gravity;
-    const cornerSpeedMs = this._perfStatic.cornerSpeedMs;
+    const air = this._effectiveParams(up);
+    const tasScale = Math.sqrt(P.rho / air.rho);
+    const stallSpeed1gMs = P.stallSpeed1gMs * tasScale;
+    const cornerSpeedMs = this._perfStatic.cornerSpeedMs * tasScale;
     const wingLoad = this._wingNormalN / ((P.totalMassKg ?? P.massKg) * P.gravity);
     const clLimit = wingLoad >= 0 ? P.clMax : Math.min(1.05, P.clMax);
-    const accelStallSpeedMs = P.stallSpeed1gMs * Math.sqrt((Math.abs(wingLoad) * P.clMax) / clLimit);
+    const accelStallSpeedMs = stallSpeed1gMs * Math.sqrt((Math.abs(wingLoad) * P.clMax) / clLimit);
     const stallMarginMs = airspeedMs - accelStallSpeedMs;
     const groundTrackDeg = normAngleDeg360(Math.atan2(this._velNed[1], this._velNed[0]) * RAD2DEG);
     const flightPathPitchDeg = groundspeedMs > 1.0 ? Math.atan2(verticalSpeedMs, groundspeedMs) * RAD2DEG : euler.pitchDeg;
@@ -2803,6 +2851,7 @@ export class VTailFlightSim {
         east,
         up,
         agl,
+        altitudeMslM: up + (Number.isFinite(this._terrainCtx?.originElevM) ? this._terrainCtx.originElevM : P.fieldElevationM),
         rollDeg: euler.rollDeg,
         pitchDeg: euler.pitchDeg,
         yawDeg: euler.yawDeg,
@@ -2875,6 +2924,9 @@ export class VTailFlightSim {
           : 0,
       },
       aero: {
+        airDensityKgM3: air.rho,
+        airTempC: air.airTempC,
+        dynamicPressurePa: 0.5 * air.rho * airspeedMs * airspeedMs,
         cl: this._lastAero.clMean,
         cd: this._lastAero.cdMean,
         leftStallFrac: this._lastAero.leftStallFrac,
@@ -2911,12 +2963,13 @@ export class VTailFlightSim {
       },
       status: {
         onGround,
+        gearClearanceM: gearClearance,
         onRunway,
         inGroundEffect,
         stalled: stallCuesEnabled && this._stalled,
         stallDir: stallCuesEnabled ? this._stallDir : 0,
         stallAlphaDeg: P.stallAlphaDeg,
-        stallSpeed1gMs: P.stallSpeed1gMs,
+        stallSpeed1gMs,
         stallSeverity: stallCuesEnabled ? this._stallSeverity : 0,
         wingDropDir: stallCuesEnabled ? this._wingDropDir : 0,
         crashed: this._crashed,
